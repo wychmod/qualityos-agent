@@ -423,7 +423,11 @@ public class McpClientService implements McpServerRegistry {
           adapters.add(new McpToolAdapter(client, tool, sanitizer));
         }
         List<String> registered =
-            targetRegistry.registerMcpTools(managed.definition.name(), adapters);
+            targetRegistry.registerMcpTools(
+                managed.definition.name(),
+                adapters,
+                managed.definition.projectId(),
+                managed.definition.targetEnv());
         toolCount = registered.size();
       }
       managed.status = McpServerStatus.AVAILABLE;
@@ -450,7 +454,7 @@ public class McpClientService implements McpServerRegistry {
       return;
     }
     try {
-      urlSandboxCheck.accept(url);
+      checkUrlInDefinitionScope(managed.definition, url);
     } catch (RuntimeException sandboxRejection) {
       markFailed(managed, targetRegistry, sandboxRejection);
       return;
@@ -481,7 +485,14 @@ public class McpClientService implements McpServerRegistry {
         for (McpSchema.Tool tool : tools) {
           adapters.add(new McpToolAdapter(client, tool, effectiveSanitizer));
         }
-        toolCount = targetRegistry.registerMcpTools(managed.definition.name(), adapters).size();
+        toolCount =
+            targetRegistry
+                .registerMcpTools(
+                    managed.definition.name(),
+                    adapters,
+                    managed.definition.projectId(),
+                    managed.definition.targetEnv())
+                .size();
       }
       managed.status = McpServerStatus.AVAILABLE;
       managed.credentialStatus = credentialStatus;
@@ -568,13 +579,31 @@ public class McpClientService implements McpServerRegistry {
     return credentialResolver.resolve(definition.credentialRef());
   }
 
+  private void checkUrlInDefinitionScope(McpServerDefinition definition, String url) {
+    boolean concreteScope =
+        !com.qualityos.core.project.ProjectContext.WILDCARD.equals(definition.projectId())
+            && !com.qualityos.core.project.ProjectContext.WILDCARD.equals(definition.targetEnv());
+    if (!concreteScope) {
+      urlSandboxCheck.accept(url);
+      return;
+    }
+    com.qualityos.core.project.ProjectContext target =
+        new com.qualityos.core.project.ProjectContext(
+            definition.projectId(), definition.targetEnv());
+    try (com.qualityos.core.project.ProjectContextHolder.Scope ignored =
+        com.qualityos.core.project.ProjectContextHolder.open(target)) {
+      urlSandboxCheck.accept(url);
+    }
+  }
+
   private static List<String> toolNamesOf(ToolRegistry registry, String serverName) {
     if (registry == null) {
       return List.of();
     }
+    java.util.Set<String> disabled = registry.disabledTools();
     List<String> names = new ArrayList<>();
     for (String name : registry.toolsOfServer(serverName)) {
-      if (registry.isAvailable(name)) {
+      if (!disabled.contains(name)) {
         names.add(name);
       }
     }
@@ -607,7 +636,9 @@ public class McpClientService implements McpServerRegistry {
         source,
         "yaml",
         now,
-        now);
+        now,
+        config.projectId(),
+        config.targetEnv());
   }
 
   private static McpServerConfig toConfig(McpServerDefinition definition) {
@@ -622,7 +653,9 @@ public class McpClientService implements McpServerRegistry {
         definition.authScheme(),
         definition.enabled(),
         definition.connectTimeoutMs(),
-        definition.readTimeoutMs());
+        definition.readTimeoutMs(),
+        definition.projectId(),
+        definition.targetEnv());
   }
 
   /** 端点安全摘要：只保留 scheme://host[:port]/path，剥离 query 与 userinfo。管理视图与状态快照共用同一实现。 */

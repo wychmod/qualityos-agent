@@ -2,7 +2,7 @@
 <!--
   QualityOS 结构化日志。
   - 默认（开发）：彩色、人类可读的 console pattern，带 traceId/spanId 与 sessionId（MDC）
-  - profile=prod：单行 JSON（LogstashEncoder），输出 MDC 白名单里的 5 个键，便于日志平台检索
+  - profile=prod：单行 JSON（LogstashEncoder），输出 MDC 白名单里的 7 个键（traceId/spanId/sessionId/profileName/channel/projectId/env），便于日志平台检索
   MDC 的写入方是 com.qualityos.core.trace.TraceContext（键名常量见该类）：
   traceId / spanId 由四类入口（HTTP / CLI / 定时 / 异步）开作用域时写入，
   sessionId / profileName / channel 由 AgentService 等业务侧 attachBusiness 写入。
@@ -45,6 +45,8 @@
                 <includeMdcKeyName>sessionId</includeMdcKeyName>
                 <includeMdcKeyName>profileName</includeMdcKeyName>
                 <includeMdcKeyName>channel</includeMdcKeyName>
+                <includeMdcKeyName>projectId</includeMdcKeyName>
+                <includeMdcKeyName>env</includeMdcKeyName>
                 <customFields>{"application":"qualityos-agent"}</customFields>
             </encoder>
         </appender>

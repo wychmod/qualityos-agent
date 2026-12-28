@@ -41,7 +41,13 @@ public record Profile(
     DelegationConfig delegation,
     MemoryExtractionConfig memoryExtraction,
     RepeatedFailureConfig repeatedFailure,
-    List<String> knowledgeBases) {
+    List<String> knowledgeBases,
+    AgentMode mode,
+    boolean allowMemoryInQa) {
+
+  /** PRD-Q02：QA 模式下默认禁用的隐式记忆工具名集合。 */
+  public static final Set<String> QA_RESTRICTED_MEMORY_TOOLS =
+      Set.of("save_memory", "recall_memory", "search_memory");
 
   public Profile {
     // 内联 List.copyOf：SpotBugs 经 helper 间接调用无法识别不可变包装（EI_EXPOSE_REP），勿改回抽方法
@@ -57,6 +63,49 @@ public record Profile(
         (memoryExtraction == null) ? MemoryExtractionConfig.disabled() : memoryExtraction;
     repeatedFailure = (repeatedFailure == null) ? RepeatedFailureConfig.DISABLED : repeatedFailure;
     knowledgeBases = (knowledgeBases == null) ? List.of() : List.copyOf(knowledgeBases);
+    mode = (mode == null) ? AgentMode.GENERAL : mode;
+  }
+
+  /** PRD-Q02：当前 Agent 是否处于 QA 记忆禁入模式（mode == QA 且未显式覆写 allowMemoryInQa=true）。 */
+  public boolean isQaMemoryRestricted() {
+    return mode == AgentMode.QA && !allowMemoryInQa;
+  }
+
+  /** 067 前既有 15 参构造：默认 GENERAL 模式、allowMemoryInQa=false。 */
+  public Profile(
+      String name,
+      String description,
+      Identity identity,
+      ProviderRef provider,
+      List<String> tools,
+      List<String> mcpServers,
+      List<String> channels,
+      List<ScheduleConfig> schedules,
+      List<String> bootstrap,
+      Settings settings,
+      ToolDiscoveryConfig toolDiscovery,
+      DelegationConfig delegation,
+      MemoryExtractionConfig memoryExtraction,
+      RepeatedFailureConfig repeatedFailure,
+      List<String> knowledgeBases) {
+    this(
+        name,
+        description,
+        identity,
+        provider,
+        tools,
+        mcpServers,
+        channels,
+        schedules,
+        bootstrap,
+        settings,
+        toolDiscovery,
+        delegation,
+        memoryExtraction,
+        repeatedFailure,
+        knowledgeBases,
+        AgentMode.GENERAL,
+        false);
   }
 
   /** 063 前既有 14 参构造：知识库绑定默认空集。 */

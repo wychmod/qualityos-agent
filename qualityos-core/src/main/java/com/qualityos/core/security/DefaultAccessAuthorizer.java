@@ -1,6 +1,8 @@
 package com.qualityos.core.security;
 
 import com.qualityos.core.preflight.PreflightSessions;
+import com.qualityos.core.project.ProjectContext;
+import com.qualityos.core.project.ProjectContextHolder;
 import com.qualityos.core.run.RunMode;
 import com.qualityos.core.run.RunRecord;
 import com.qualityos.core.session.Session;
@@ -24,9 +26,12 @@ public final class DefaultAccessAuthorizer implements AccessAuthorizer {
     this.unauthenticatedLocal = unauthenticatedLocal;
   }
 
-  /** 未受保护会话对所有人可见；受保护会话只给属主、管理员或被点名授权的 Agent。 */
+  /** 未受保护会话对同项目/同环境主体可见；受保护会话只给同项目/同环境且有权的属主、管理员或被点名授权的 Agent。 */
   public static boolean visible(Principal principal, Session session) {
     if (session == null || isPreflight(session)) {
+      return false;
+    }
+    if (!matchesProjectScope(principal, session.projectId(), session.env())) {
       return false;
     }
     if (session.visibility() != SessionVisibility.PROTECTED) {
@@ -53,10 +58,13 @@ public final class DefaultAccessAuthorizer implements AccessAuthorizer {
     if (isPreflight(session)) {
       throw new SessionNotFoundException();
     }
+    Principal current = principal == null ? Principal.ANONYMOUS : principal;
+    if (!matchesProjectScope(current, session.projectId(), session.env())) {
+      throw new ForbiddenException("Access denied");
+    }
     if (session.visibility() != SessionVisibility.PROTECTED) {
       return;
     }
-    Principal current = principal == null ? Principal.ANONYMOUS : principal;
     if (!current.isAuthenticated()) {
       throw new UnauthenticatedException("Authentication required");
     }
@@ -76,6 +84,9 @@ public final class DefaultAccessAuthorizer implements AccessAuthorizer {
       throw new IllegalArgumentException("run 不能为空");
     }
     Principal current = requireAuthenticated(principal);
+    if (!matchesProjectScope(current, run.projectId(), run.env())) {
+      throw new ForbiddenException("Access denied");
+    }
     if (run.mode() == RunMode.PREFLIGHT) {
       // 030：试跑运行只对全局管理员和发起人本人开放；范围管理员（allowedAgents）不是属主时同样拒绝。
       boolean globalAdmin = current.isAdmin() && current.allowedAgents().isEmpty();
@@ -150,5 +161,24 @@ public final class DefaultAccessAuthorizer implements AccessAuthorizer {
       return true;
     }
     return profileName != null && principal.allowedAgents().contains(profileName);
+  }
+
+  /** PRD-Q02 对象级项目/环境隔离校验：资源所属 (projectId, env) 必须匹配当前请求作用域，且已认证主体必须拥有对应作用域授权。 */
+  public static boolean matchesProjectScope(
+      Principal principal, String resourceProjectId, String resourceEnv) {
+    String resProject =
+        (resourceProjectId == null || resourceProjectId.isBlank())
+            ? ProjectContext.DEFAULT_PROJECT_ID
+            : resourceProjectId;
+    String resEnv =
+        (resourceEnv == null || resourceEnv.isBlank()) ? ProjectContext.DEFAULT_ENV : resourceEnv;
+    ProjectContext active = ProjectContextHolder.current();
+    if (!active.projectId().equals(resProject) || !active.env().equals(resEnv)) {
+      return false;
+    }
+    if (principal != null && principal.isAuthenticated()) {
+      return principal.permitsProject(resProject, resEnv);
+    }
+    return true;
   }
 }

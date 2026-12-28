@@ -5,6 +5,8 @@ import com.qualityos.core.mcp.McpServerDefinition;
 import com.qualityos.core.mcp.McpServerRegistry;
 import com.qualityos.core.mcp.McpServerSource;
 import com.qualityos.core.mcp.McpTransportType;
+import com.qualityos.core.project.ProjectContext;
+import com.qualityos.core.project.ProjectContextHolder;
 import com.qualityos.core.security.Principal;
 import com.qualityos.core.security.PrincipalContext;
 import com.qualityos.tool.sandbox.ActionType;
@@ -15,9 +17,11 @@ import com.qualityos.web.api.dto.McpServerUpsertRequest;
 import com.qualityos.web.api.dto.McpServerView;
 import com.qualityos.web.common.ApiResponse;
 import com.qualityos.web.error.ResourceNotFoundException;
+import com.qualityos.web.project.ProjectScopeRequestSupport;
 import edu.umd.cs.findbugs.annotations.SuppressFBWarnings;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
+import jakarta.servlet.http.HttpServletRequest;
 import java.net.URI;
 import java.time.Instant;
 import java.util.List;
@@ -82,28 +86,42 @@ public class McpServerAdminApiController {
     this.authorizer = authorizer;
   }
 
-  /** 列出全部 MCP 服务配置（含来源，零明文凭据）。 */
+  /** 列出当前项目/环境作用域可见的 MCP 服务配置（含来源，零明文凭据）。 */
   @Operation(summary = "列出 MCP 服务配置")
   @GetMapping
   public ApiResponse<List<McpServerView>> list() {
-    requireAdmin();
-    return ApiResponse.ok(registry.listDefinitions().stream().map(McpServerView::from).toList());
+    Principal principal = requireAdmin();
+    return ApiResponse.ok(
+        registry.listDefinitions().stream()
+            .filter(def -> canReadServer(principal, def))
+            .map(McpServerView::from)
+            .toList());
   }
 
-  /** 分服务状态快照（只读，零网络 IO）。 */
+  /** 分服务状态快照（只读，零网络 IO，按当前项目/环境作用域过滤）。 */
   @Operation(summary = "查看 MCP 服务状态")
   @GetMapping("/status")
   public ApiResponse<List<McpServerStatusView>> status() {
-    requireAdmin();
-    return ApiResponse.ok(registry.listStatuses().stream().map(McpServerStatusView::from).toList());
+    Principal principal = requireAdmin();
+    return ApiResponse.ok(
+        registry.listStatuses().stream()
+            .filter(
+                snap ->
+                    registry
+                        .findDefinition(snap.serverName())
+                        .map(def -> canReadServer(principal, def))
+                        .orElse(true))
+            .map(McpServerStatusView::from)
+            .toList());
   }
 
   /** 新增 MCP 服务配置；可选立即连接。 */
   @Operation(summary = "新增 MCP 服务")
   @PostMapping
-  public ApiResponse<McpServerStatusView> create(@RequestBody McpServerUpsertRequest request) {
+  public ApiResponse<McpServerStatusView> create(
+      @RequestBody McpServerUpsertRequest request, HttpServletRequest httpRequest) {
     Principal principal = requireAdmin();
-    McpServerDefinition definition = toDefinition(request, principal);
+    McpServerDefinition definition = toDefinition(request, principal, httpRequest);
     if (registry.findDefinition(definition.name()).isPresent()) {
       // 契约：重复创建是 409（不是 400）。
       throw new com.qualityos.web.error.ConflictException("MCP 服务已存在: " + definition.name());
@@ -116,12 +134,14 @@ public class McpServerAdminApiController {
   @Operation(summary = "更新 MCP 服务")
   @PutMapping("/{name}")
   public ApiResponse<McpServerStatusView> update(
-      @PathVariable String name, @RequestBody McpServerUpsertRequest request) {
+      @PathVariable String name,
+      @RequestBody McpServerUpsertRequest request,
+      HttpServletRequest httpRequest) {
     Principal principal = requireAdmin();
-    if (registry.findDefinition(name).isEmpty()) {
-      throw new ResourceNotFoundException("MCP 服务不存在: " + name);
-    }
-    McpServerDefinition definition = toDefinition(withName(request, name), principal);
+    McpServerDefinition existing = requireExists(name);
+    ProjectScopeRequestSupport.requireManageableTargetScope(
+        httpRequest, principal, true, existing.projectId(), existing.targetEnv());
+    McpServerDefinition definition = toDefinition(withName(request, name), principal, httpRequest);
     boolean connectNow = request.connectNow() == null || request.connectNow();
     return ApiResponse.ok(McpServerStatusView.from(registry.upsertServer(definition, connectNow)));
   }
@@ -129,11 +149,11 @@ public class McpServerAdminApiController {
   /** 删除 MCP 服务：断连、注销归属工具并删除数据库配置。 */
   @Operation(summary = "删除 MCP 服务")
   @DeleteMapping("/{name}")
-  public ApiResponse<Void> delete(@PathVariable String name) {
-    requireAdmin();
-    if (registry.findDefinition(name).isEmpty()) {
-      throw new ResourceNotFoundException("MCP 服务不存在: " + name);
-    }
+  public ApiResponse<Void> delete(@PathVariable String name, HttpServletRequest httpRequest) {
+    Principal principal = requireAdmin();
+    McpServerDefinition existing = requireExists(name);
+    ProjectScopeRequestSupport.requireManageableTargetScope(
+        httpRequest, principal, true, existing.projectId(), existing.targetEnv());
     registry.removeServer(name);
     return ApiResponse.ok(null);
   }
@@ -141,25 +161,40 @@ public class McpServerAdminApiController {
   /** 显式重连并刷新单台服务。 */
   @Operation(summary = "刷新 MCP 服务")
   @PostMapping("/{name}/refresh")
-  public ApiResponse<McpServerStatusView> refresh(@PathVariable String name) {
-    requireAdmin();
-    requireExists(name);
+  public ApiResponse<McpServerStatusView> refresh(
+      @PathVariable String name, HttpServletRequest httpRequest) {
+    Principal principal = requireAdmin();
+    McpServerDefinition existing = requireExists(name);
+    ProjectScopeRequestSupport.requireManageableTargetScope(
+        httpRequest, principal, true, existing.projectId(), existing.targetEnv());
     return ApiResponse.ok(McpServerStatusView.from(registry.refreshServer(name)));
   }
 
   /** 显式断开单台服务（归属工具标记不可用）。 */
   @Operation(summary = "断开 MCP 服务")
   @PostMapping("/{name}/disconnect")
-  public ApiResponse<McpServerStatusView> disconnect(@PathVariable String name) {
-    requireAdmin();
-    requireExists(name);
+  public ApiResponse<McpServerStatusView> disconnect(
+      @PathVariable String name, HttpServletRequest httpRequest) {
+    Principal principal = requireAdmin();
+    McpServerDefinition existing = requireExists(name);
+    ProjectScopeRequestSupport.requireManageableTargetScope(
+        httpRequest, principal, true, existing.projectId(), existing.targetEnv());
     return ApiResponse.ok(McpServerStatusView.from(registry.disconnectServer(name)));
   }
 
-  private void requireExists(String name) {
-    if (registry.findDefinition(name).isEmpty()) {
-      throw new ResourceNotFoundException("MCP 服务不存在: " + name);
+  private McpServerDefinition requireExists(String name) {
+    return registry
+        .findDefinition(name)
+        .orElseThrow(() -> new ResourceNotFoundException("MCP 服务不存在: " + name));
+  }
+
+  private boolean canReadServer(Principal principal, McpServerDefinition def) {
+    ProjectContext active = ProjectContextHolder.current();
+    if (active.isDefaultLocal() && ProjectScopeRequestSupport.hasGlobalScopeGrant(principal)) {
+      return true;
     }
+    return ProjectScopeRequestSupport.isReadableInScope(
+        principal, true, def.projectId(), def.targetEnv());
   }
 
   private Principal requireAdmin() {
@@ -178,13 +213,20 @@ public class McpServerAdminApiController {
         request.authScheme(),
         request.connectTimeoutMs(),
         request.readTimeoutMs(),
-        request.connectNow());
+        request.connectNow(),
+        request.projectId(),
+        request.env());
   }
 
-  private McpServerDefinition toDefinition(McpServerUpsertRequest request, Principal principal) {
+  private McpServerDefinition toDefinition(
+      McpServerUpsertRequest request, Principal principal, HttpServletRequest httpRequest) {
     if (request == null) {
       throw new IllegalArgumentException("请求体不能为空");
     }
+    String[] scope = resolveAndAuthorizeTargetScope(request, principal, httpRequest);
+    String normProject = scope[0];
+    String normEnv = scope[1];
+
     // name / credentialRef 是受控标识，只做格式校验；url / command 是功能性配置，绝不能脱敏后落库
     // （否则合法的 ?api_key=xxx 会被改写成 [REDACTED]，服务直接连不上）。
     String name = request.name() == null ? null : request.name().trim();
@@ -203,7 +245,7 @@ public class McpServerAdminApiController {
     String authHeaderName = requireHeaderToken(request.authHeaderName(), "authHeaderName");
     String authScheme = requireHeaderToken(request.authScheme(), "authScheme");
     if (transport == McpTransportType.STREAMABLE_HTTP) {
-      validateRemoteUrl(url);
+      validateRemoteUrl(url, normProject, normEnv);
       command = null;
     } else {
       if (command == null || command.isBlank()) {
@@ -233,7 +275,31 @@ public class McpServerAdminApiController {
         McpServerSource.DATABASE,
         principal == null ? "" : principal.id(),
         now,
-        now);
+        now,
+        normProject,
+        normEnv);
+  }
+
+  private static String[] resolveAndAuthorizeTargetScope(
+      McpServerUpsertRequest request, Principal principal, HttpServletRequest httpRequest) {
+    ProjectContext active = ProjectContextHolder.current();
+    boolean noProject = request.projectId() == null || request.projectId().isBlank();
+    boolean noEnv = request.env() == null || request.env().isBlank();
+    boolean bodyScopeOmitted = noProject && noEnv;
+    String targetProject =
+        bodyScopeOmitted
+            ? (active.isDefaultLocal() ? ProjectContext.WILDCARD : active.projectId())
+            : request.projectId();
+    String targetEnv =
+        bodyScopeOmitted
+            ? (active.isDefaultLocal() ? ProjectContext.WILDCARD : active.env())
+            : request.env();
+    ProjectScopeRequestSupport.requireManageableTargetScope(
+        httpRequest, principal, true, targetProject, targetEnv);
+    return new String[] {
+      ProjectContext.validateScopeOrWildcard("projectId", targetProject),
+      ProjectContext.validateScopeOrWildcard("env", targetEnv)
+    };
   }
 
   /** 认证头名 / scheme 只允许安全字符且长度受控；超长会在 DB 的 VARCHAR 上溢出成 500。 */
@@ -266,7 +332,7 @@ public class McpServerAdminApiController {
       justification =
           "确认误报：只把 URL scheme 与 http / https 两个 ASCII 字面量做忽略大小写比较，"
               + "不用于权限或路径判定；域名白名单由 Sandbox 强制校验。撤销条件：改用归一化结果做权限比较。")
-  private void validateRemoteUrl(String url) {
+  private void validateRemoteUrl(String url, String targetProjectId, String targetEnv) {
     if (url == null || url.isBlank()) {
       throw new IllegalArgumentException("streamable_http 服务必须提供 url");
     }
@@ -288,7 +354,17 @@ public class McpServerAdminApiController {
     if (uri.getUserInfo() != null) {
       throw new IllegalArgumentException("url 严禁包含 userInfo 凭据");
     }
-    // 保存即过沙箱：不在部署者允许连接范围 → 403（SandboxViolationException）。
+    // 保存即按目标 MCP 的作用域过沙箱：不在目标项目/环境允许连接范围 → 403（SandboxViolationException）。
+    boolean concreteScope =
+        !ProjectContext.WILDCARD.equals(targetProjectId)
+            && !ProjectContext.WILDCARD.equals(targetEnv);
+    if (concreteScope) {
+      try (ProjectContextHolder.Scope ignored =
+          ProjectContextHolder.open(new ProjectContext(targetProjectId, targetEnv))) {
+        sandbox.enforce(new SandboxAction(ActionType.HTTP_REQUEST, url));
+      }
+      return;
+    }
     sandbox.enforce(new SandboxAction(ActionType.HTTP_REQUEST, url));
   }
 }

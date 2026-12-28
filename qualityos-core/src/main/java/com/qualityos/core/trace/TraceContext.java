@@ -16,8 +16,9 @@ import org.slf4j.MDC;
  * <p><b>实现约束</b>：全链路无锁——只用 {@code ThreadLocal} 与不可变 Map 的整体替换。JDK 21 下在 {@code synchronized}
  * 里阻塞会钉住载体线程（AGENTS.md §5.2），本类处于所有请求的热路径上，绝不能引入锁。
  *
- * <p><b>MDC 只投影 5 个键</b>：内部状态存在 {@link TraceSnapshot}（因为出站注入需要 sampled / tracestate 这类结构信息， MDC
- * 存不下），MDC 仅作为日志投影。清理时只移除本类管理的 5 个键，不碰其他代码放进 MDC 的内容。
+ * <p><b>MDC 投影共 7 个键</b>：本类管理链路与业务 5 键（{@code traceId / spanId / sessionId / profileName /
+ * channel}），内部状态存在 {@link TraceSnapshot}；项目与环境 2 键（{@code projectId / env}）由 {@code
+ * ProjectContextHolder} 独立管理生命周期。本类清理时只移除自己管理的 5 个键，不碰其他键。
  */
 public final class TraceContext {
 
@@ -35,6 +36,12 @@ public final class TraceContext {
 
   /** MDC 键：触发渠道（web / cli / scheduler）。 */
   public static final String MDC_CHANNEL = "channel";
+
+  /** MDC 键：业务项目标识（PRD-Q02，由 {@code ProjectContextHolder} 管理投影生命周期）。 */
+  public static final String MDC_PROJECT_ID = "projectId";
+
+  /** MDC 键：目标环境标识（PRD-Q02，由 {@code ProjectContextHolder} 管理投影生命周期）。 */
+  public static final String MDC_ENV = "env";
 
   /** 渠道取值：HTTP 入口。 */
   public static final String CHANNEL_WEB = "web";

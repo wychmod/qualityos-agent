@@ -1,10 +1,13 @@
 package com.qualityos.storage;
 
+import com.qualityos.core.project.ProjectContext;
+import com.qualityos.core.project.ProjectContextHolder;
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
 import jakarta.persistence.Id;
 import jakarta.persistence.PostLoad;
 import jakarta.persistence.PostPersist;
+import jakarta.persistence.PrePersist;
 import jakarta.persistence.Table;
 import jakarta.persistence.Transient;
 import java.time.Instant;
@@ -78,7 +81,24 @@ public class RunEntity implements Persistable<String> {
   @Column(name = "suspended_state_json")
   private String suspendedStateJson;
 
+  @Column(name = "project_id", nullable = false, length = 64)
+  private String projectId;
+
+  @Column(name = "env", nullable = false, length = 64)
+  private String env;
+
   protected RunEntity() {}
+
+  @PrePersist
+  void fillProjectScope() {
+    ProjectContext ctx = ProjectContextHolder.current();
+    if (projectId == null || projectId.isBlank()) {
+      projectId = ctx.projectId();
+    }
+    if (env == null || env.isBlank()) {
+      env = ctx.env();
+    }
+  }
 
   public void insertAsNew() {
     this.insertPending = true;
@@ -258,5 +278,21 @@ public class RunEntity implements Persistable<String> {
 
   public void setSuspendedStateJson(String suspendedStateJson) {
     this.suspendedStateJson = suspendedStateJson;
+  }
+
+  public String getProjectId() {
+    return projectId;
+  }
+
+  public void setProjectId(String projectId) {
+    this.projectId = projectId;
+  }
+
+  public String getEnv() {
+    return env;
+  }
+
+  public void setEnv(String env) {
+    this.env = env;
   }
 }

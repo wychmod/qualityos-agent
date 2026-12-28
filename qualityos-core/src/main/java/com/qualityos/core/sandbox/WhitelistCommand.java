@@ -1,13 +1,31 @@
 package com.qualityos.core.sandbox;
 
+import com.qualityos.core.project.ProjectContext;
+
 /**
  * 写入白名单的意图（新增或更新的入参）。
- *
- * <p>{@code value} 是**原始输入**，归一由 {@link SandboxWhitelistAdmin} 的实现层负责——core
- * 只表达"要写什么"，不承载校验规则（规则依赖运行时的匹配语义，见 specs/008 的 research D-06）。
  *
  * @param type 类型
  * @param value 原始输入值
  * @param description 可选说明
+ * @param projectId 作用域项目（缺省 {@code *}）
+ * @param env 作用域环境（缺省 {@code *}）
  */
-public record WhitelistCommand(WhitelistType type, String value, String description) {}
+public record WhitelistCommand(
+    WhitelistType type, String value, String description, String projectId, String env) {
+
+  public WhitelistCommand {
+    projectId = ProjectContext.validateScopeOrWildcard("projectId", projectId);
+    env = ProjectContext.validateScopeOrWildcard("env", env);
+    boolean projectWildcard = ProjectContext.WILDCARD.equals(projectId);
+    boolean envWildcard = ProjectContext.WILDCARD.equals(env);
+    if (projectWildcard != envWildcard) {
+      throw new IllegalArgumentException("projectId 与 env 必须同时为 '*'（全局基线）或同时指定具体标识");
+    }
+  }
+
+  /** 067 前既有 3 参构造：默认归属全局基线（* / *）。 */
+  public WhitelistCommand(WhitelistType type, String value, String description) {
+    this(type, value, description, ProjectContext.WILDCARD, ProjectContext.WILDCARD);
+  }
+}

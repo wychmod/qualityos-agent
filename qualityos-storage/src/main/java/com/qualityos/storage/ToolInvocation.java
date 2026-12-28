@@ -1,5 +1,7 @@
 package com.qualityos.storage;
 
+import com.qualityos.core.project.ProjectContext;
+import com.qualityos.core.project.ProjectContextHolder;
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
 import jakarta.persistence.GeneratedValue;
@@ -58,6 +60,12 @@ public class ToolInvocation {
   @Column(name = "created_at", nullable = false)
   private Instant createdAt;
 
+  @Column(name = "project_id", nullable = false, length = 64)
+  private String projectId;
+
+  @Column(name = "env", nullable = false, length = 64)
+  private String env;
+
   /** JPA 要求的无参构造。 */
   protected ToolInvocation() {}
 
@@ -65,6 +73,13 @@ public class ToolInvocation {
   void fillCreatedAt() {
     if (createdAt == null) {
       createdAt = Instant.now();
+    }
+    ProjectContext ctx = ProjectContextHolder.current();
+    if (projectId == null || projectId.isBlank()) {
+      projectId = ctx.projectId();
+    }
+    if (env == null || env.isBlank()) {
+      env = ctx.env();
     }
   }
 
@@ -162,5 +177,21 @@ public class ToolInvocation {
 
   public Instant getCreatedAt() {
     return createdAt;
+  }
+
+  public String getProjectId() {
+    return projectId;
+  }
+
+  public void setProjectId(String projectId) {
+    this.projectId = projectId;
+  }
+
+  public String getEnv() {
+    return env;
+  }
+
+  public void setEnv(String env) {
+    this.env = env;
   }
 }

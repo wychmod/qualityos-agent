@@ -1,5 +1,7 @@
 package com.qualityos.storage;
 
+import com.qualityos.core.project.ProjectContext;
+import com.qualityos.core.project.ProjectContextHolder;
 import com.qualityos.core.session.SessionCursorCodec;
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
@@ -76,6 +78,12 @@ public class SessionEntity implements Persistable<String> {
   @Column(name = "history_version", nullable = false)
   private long historyVersion;
 
+  @Column(name = "project_id", nullable = false, length = 64)
+  private String projectId;
+
+  @Column(name = "env", nullable = false, length = 64)
+  private String env;
+
   /** JPA 要求的无参构造。 */
   protected SessionEntity() {}
 
@@ -117,6 +125,13 @@ public class SessionEntity implements Persistable<String> {
     }
     if (visibility == null || visibility.isBlank()) {
       visibility = "unprotected";
+    }
+    ProjectContext ctx = ProjectContextHolder.current();
+    if (projectId == null || projectId.isBlank()) {
+      projectId = ctx.projectId();
+    }
+    if (env == null || env.isBlank()) {
+      env = ctx.env();
     }
     normalizeLastActiveAt();
   }
@@ -221,5 +236,21 @@ public class SessionEntity implements Persistable<String> {
 
   public void setHistoryVersion(long historyVersion) {
     this.historyVersion = historyVersion;
+  }
+
+  public String getProjectId() {
+    return projectId;
+  }
+
+  public void setProjectId(String projectId) {
+    this.projectId = projectId;
+  }
+
+  public String getEnv() {
+    return env;
+  }
+
+  public void setEnv(String env) {
+    this.env = env;
   }
 }

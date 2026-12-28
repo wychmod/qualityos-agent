@@ -1,4 +1,4 @@
-import { API_BASE, ApiError, bearerToken } from './client'
+import { API_BASE, ApiError, bearerToken, scopeHeaders } from './client'
 import type { ApiEnvelope, RunEvent } from '../types/api'
 
 export interface LiveRunHandlers {
@@ -14,6 +14,7 @@ export async function readEventStream(
   const headers: Record<string, string> = {
     Accept: 'text/event-stream',
     ...authHeader(),
+    ...scopeHeaders(),
   }
   if (init.body !== undefined) {
     headers['Content-Type'] = 'application/json'

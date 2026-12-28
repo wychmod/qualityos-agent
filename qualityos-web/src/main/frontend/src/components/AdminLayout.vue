@@ -14,7 +14,14 @@ import {
 } from '../composables/useSystemStatus'
 import { pushToast, reportError } from '../composables/useUiFeedback'
 import { locale, t, toggleLocale } from '../i18n'
-import { bearerToken, setBearerToken } from '../api/client'
+import {
+  bearerToken,
+  projectId,
+  setBearerToken,
+  setProjectId,
+  setTargetEnv,
+  targetEnv,
+} from '../api/client'
 import { formatClock } from '../utils/format'
 
 interface NavItem {
@@ -46,6 +53,20 @@ const refreshing = ref(false)
 const menuButton = ref<HTMLButtonElement | null>(null)
 const sidebar = ref<HTMLElement | null>(null)
 const tokenDraft = ref(bearerToken())
+const projectDraft = ref(projectId())
+const envDraft = ref(targetEnv())
+
+function applyProjectScope(): void {
+  const projectOk = setProjectId(projectDraft.value)
+  const envOk = setTargetEnv(envDraft.value)
+  projectDraft.value = projectId()
+  envDraft.value = targetEnv()
+  if (!projectOk || !envOk) {
+    pushToast(t('项目或环境标识格式非法（仅允许小写字母、数字、_ 和 -，长度 1~64）'), 'error')
+    return
+  }
+  signalRefresh()
+}
 
 /**
  * 诊断路由不走 `/info`：该端点会主动探测全部 Provider，031 要求诊断页只读取诊断 GET。
@@ -172,6 +193,28 @@ onMounted(() => {
       </div>
 
       <div class="topbar__actions">
+        <label class="token-field">
+          <span class="token-field__label">{{ t('项目') }}</span>
+          <input
+            v-model="projectDraft"
+            class="scope-field__input"
+            type="text"
+            autocomplete="off"
+            placeholder="default"
+            @change="applyProjectScope"
+          />
+        </label>
+        <label class="token-field">
+          <span class="token-field__label">{{ t('环境') }}</span>
+          <input
+            v-model="envDraft"
+            class="scope-field__input"
+            type="text"
+            autocomplete="off"
+            placeholder="local"
+            @change="applyProjectScope"
+          />
+        </label>
         <label class="token-field">
           <span class="token-field__label">{{ t('访问令牌') }}</span>
           <input
@@ -307,6 +350,11 @@ onMounted(() => {
 
 .token-field__input {
   width: 9rem;
+  min-height: 28px;
+}
+
+.scope-field__input {
+  width: 5.5rem;
   min-height: 28px;
 }
 

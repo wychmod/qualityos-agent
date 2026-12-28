@@ -1,10 +1,11 @@
 package com.qualityos.core.mcp;
 
+import com.qualityos.core.project.ProjectContext;
 import java.time.Instant;
 import java.util.Map;
 
 /**
- * 一个 MCP 服务的配置定义（028，不可变）。只保存受控凭据引用 {@code credentialRef}，<b>零明文</b>。
+ * 一个 MCP 服务的配置定义（028 + PRD-Q02，不可变）。只保存受控凭据引用 {@code credentialRef}，<b>零明文</b>。
  *
  * @param name 全局唯一名
  * @param transport 传输类型
@@ -21,6 +22,8 @@ import java.util.Map;
  * @param createdBy 创建者
  * @param createdAt 创建时间
  * @param updatedAt 更新时间
+ * @param projectId 所属项目标识（{@code *} 表示 SHARED 全局共享）
+ * @param targetEnv 所属环境标识（{@code *} 表示 SHARED 全局共享）
  */
 public record McpServerDefinition(
     String name,
@@ -37,7 +40,9 @@ public record McpServerDefinition(
     McpServerSource source,
     String createdBy,
     Instant createdAt,
-    Instant updatedAt) {
+    Instant updatedAt,
+    String projectId,
+    String targetEnv) {
 
   /** 默认连接超时。 */
   public static final int DEFAULT_CONNECT_TIMEOUT_MS = 10_000;
@@ -58,5 +63,57 @@ public record McpServerDefinition(
     authScheme = (authScheme == null) ? DEFAULT_AUTH_SCHEME : authScheme;
     transport = (transport == null) ? McpTransportType.STDIO : transport;
     source = (source == null) ? McpServerSource.DATABASE : source;
+    projectId = ProjectContext.validateScopeOrWildcard("projectId", projectId);
+    targetEnv = ProjectContext.validateScopeOrWildcard("env", targetEnv);
+  }
+
+  /** 067 前既有 15 参构造：默认 SHARED（* / *）。 */
+  public McpServerDefinition(
+      String name,
+      McpTransportType transport,
+      boolean enabled,
+      String command,
+      Map<String, String> env,
+      String url,
+      String credentialRef,
+      String authHeaderName,
+      String authScheme,
+      int connectTimeoutMs,
+      int readTimeoutMs,
+      McpServerSource source,
+      String createdBy,
+      Instant createdAt,
+      Instant updatedAt) {
+    this(
+        name,
+        transport,
+        enabled,
+        command,
+        env,
+        url,
+        credentialRef,
+        authHeaderName,
+        authScheme,
+        connectTimeoutMs,
+        readTimeoutMs,
+        source,
+        createdBy,
+        createdAt,
+        updatedAt,
+        ProjectContext.WILDCARD,
+        ProjectContext.WILDCARD);
+  }
+
+  /** 是否在指定活动项目上下文下可见：SHARED（全通配）或严格匹配 (projectId, env)。 */
+  public boolean isVisibleIn(ProjectContext active) {
+    if (ProjectContext.WILDCARD.equals(projectId) && ProjectContext.WILDCARD.equals(targetEnv)) {
+      return true;
+    }
+    ProjectContext effective = active == null ? ProjectContext.DEFAULT : active;
+    boolean projectMatch =
+        ProjectContext.WILDCARD.equals(projectId) || projectId.equals(effective.projectId());
+    boolean envMatch =
+        ProjectContext.WILDCARD.equals(targetEnv) || targetEnv.equals(effective.env());
+    return projectMatch && envMatch;
   }
 }

@@ -5,6 +5,10 @@
  * 与英文表 en.ts 成对维护。
  */
 export const zh: Record<string, string> = {
+  '项目': '项目',
+  '环境': '环境',
+  '项目或环境标识格式非法（仅允许小写字母、数字、_ 和 -，长度 1~64）':
+    '项目或环境标识格式非法（仅允许小写字母、数字、_ 和 -，长度 1~64）',
   'Embedding provider（可选）': 'Embedding provider（可选）',
   'Embedding 模型（可选）': 'Embedding 模型（可选）',
   '上传中…': '上传中…',

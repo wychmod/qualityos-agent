@@ -8,6 +8,8 @@ import com.qualityos.core.interaction.InteractionResumeScheduler;
 import com.qualityos.core.interaction.InteractionStore;
 import com.qualityos.core.interaction.RunInteraction;
 import com.qualityos.core.interaction.SuspendedRunState;
+import com.qualityos.core.project.ProjectContext;
+import com.qualityos.core.project.ProjectContextHolder;
 import com.qualityos.core.run.RunContext;
 import com.qualityos.core.run.RunCoordinator;
 import com.qualityos.core.run.RunRecord;
@@ -99,7 +101,10 @@ public final class InteractionResumeSchedulerImpl implements InteractionResumeSc
             .orElseThrow(() -> new IllegalStateException("恢复运行的会话不存在"));
     runCoordinator.ensureActive(record);
     runCoordinator.bindWorker(runId, Thread.currentThread());
-    try (RunContext.Scope ignored = RunContext.open(runCoordinator.context(runId));
+    try (ProjectContextHolder.Scope projectScope =
+            ProjectContextHolder.open(
+                ProjectContext.ofOrDefault(record.projectId(), record.env()));
+        RunContext.Scope ignored = RunContext.open(runCoordinator.context(runId));
         TraceContext.Scope trace = TraceContext.openIfAbsent()) {
       agentService.resume(session, state, interaction);
     }

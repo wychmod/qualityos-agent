@@ -250,7 +250,14 @@ public final class ProviderBackedSessionSummarizer implements SessionSummarizer 
         profile.channels(),
         profile.schedules(),
         profile.bootstrap(),
-        profile.settings());
+        profile.settings(),
+        profile.toolDiscovery(),
+        profile.delegation(),
+        profile.memoryExtraction(),
+        profile.repeatedFailure(),
+        profile.knowledgeBases(),
+        profile.mode(),
+        profile.allowMemoryInQa());
   }
 
   private static String providerName(Profile profile) {

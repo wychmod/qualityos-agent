@@ -28,6 +28,11 @@ public interface ToolCatalog {
     return find(name) != null;
   }
 
+  /** PRD-Q02：工具是否因归属 MCP 服务的 {@code (projectId, env)} 作用域与当前活动项目上下文不匹配而被屏蔽。 */
+  default boolean isBlockedByProjectScope(String name) {
+    return false;
+  }
+
   /** 按名集合过滤（021，保序，忽略未注册项），供授权与发现服务复用。 */
   default List<QualityTool> findAll(Collection<String> names) {
     if (names == null || names.isEmpty()) {

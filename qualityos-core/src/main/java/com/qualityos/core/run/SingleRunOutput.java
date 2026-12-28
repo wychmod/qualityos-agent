@@ -45,7 +45,71 @@ public record SingleRunOutput(
     String terminalReason,
     RunSummary summary,
     RunCostReport cost,
-    SingleRunOutcomeDetail outcome) {
+    SingleRunOutcomeDetail outcome,
+    String projectId,
+    String env) {
+
+  /** 067 前既有 16 参兼容构造：未显式附带项目/环境。 */
+  public SingleRunOutput(
+      String status,
+      int exitCode,
+      String agent,
+      String runId,
+      String sessionId,
+      String traceId,
+      String reply,
+      SingleRunError error,
+      SingleRunUsage usage,
+      long durationMs,
+      boolean partialOutputIncomplete,
+      Instant finishedAt,
+      String terminalReason,
+      RunSummary summary,
+      RunCostReport cost,
+      SingleRunOutcomeDetail outcome) {
+    this(
+        status,
+        exitCode,
+        agent,
+        runId,
+        sessionId,
+        traceId,
+        reply,
+        error,
+        usage,
+        durationMs,
+        partialOutputIncomplete,
+        finishedAt,
+        terminalReason,
+        summary,
+        cost,
+        outcome,
+        null,
+        null);
+  }
+
+  /** PRD-Q02：返回附带 projectId 与 env 的副本。 */
+  public SingleRunOutput withProjectScope(String scopedProjectId, String scopedEnv) {
+    return new SingleRunOutput(
+        status,
+        exitCode,
+        agent,
+        runId,
+        sessionId,
+        traceId,
+        reply,
+        error,
+        usage,
+        durationMs,
+        partialOutputIncomplete,
+        finishedAt,
+        terminalReason,
+        summary,
+        cost,
+        outcome,
+        scopedProjectId,
+        scopedEnv);
+  }
 
   /** 033 既有构造兼容（无终态原因、无运行摘要）。 */
   public SingleRunOutput(

@@ -55,6 +55,19 @@ public class GlobalExceptionHandler {
     return error(HttpStatus.FORBIDDEN, "Access denied");
   }
 
+  /** 400 / 403 — PRD-Q02 项目与环境作用域校验或越权。 */
+  @ExceptionHandler(com.qualityos.core.project.ProjectScopeViolationException.class)
+  public ResponseEntity<ApiResponse<Void>> handleProjectScopeViolation(
+      com.qualityos.core.project.ProjectScopeViolationException ex) {
+    LOG.warn("Project scope violation: {}", sanitize(ex.reasonCode() + " - " + ex.getMessage()));
+    HttpStatus status =
+        ex.httpStatus()
+                == com.qualityos.core.project.ProjectScopeViolationException.STATUS_FORBIDDEN
+            ? HttpStatus.FORBIDDEN
+            : HttpStatus.BAD_REQUEST;
+    return error(status, sanitize(ex.getMessage()));
+  }
+
   /**
    * 400 — 会话搜索游标失效（026）。
    *

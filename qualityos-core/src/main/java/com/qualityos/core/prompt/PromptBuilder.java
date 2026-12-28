@@ -723,6 +723,9 @@ public final class PromptBuilder {
     if (memoryProvider == null) {
       return null;
     }
+    if (profile != null && profile.isQaMemoryRestricted()) {
+      return null;
+    }
     if (lastUser < 0) {
       return memoryProvider.memorySection(profile);
     }

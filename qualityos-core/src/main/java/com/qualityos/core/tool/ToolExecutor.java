@@ -1193,6 +1193,13 @@ public final class ToolExecutor {
     return (note == null || note.isBlank()) ? "审批已拒绝" : "审批已拒绝：" + note;
   }
 
+  private static boolean isQaMemoryToolDenied(Profile profile, String toolName) {
+    if (profile == null || !profile.isQaMemoryRestricted()) {
+      return false;
+    }
+    return Profile.QA_RESTRICTED_MEMORY_TOOLS.contains(toolName);
+  }
+
   private static String toJson(Object value) {
     try {
       return MAPPER.writeValueAsString(value);
@@ -1201,12 +1208,22 @@ public final class ToolExecutor {
     }
   }
 
-  /** 021：执行前授权裁决。没有授权服务或没有当前 Profile（纯单测 / 轻量上下文）时放行，保持既有行为。 */
+  /** 021：执行前授权裁决。没有授权服务或没有当前 Profile（纯单测 / 轻量上下文）时放行，保持既有行为；QA 模式记忆工具与跨项目 MCP 工具始终拦截。 */
   private ToolAuthorizationDecision authorize(String toolName, ToolGrant grantOverride) {
+    Profile profile = ProfileContext.current();
+    if (isQaMemoryToolDenied(profile, toolName)) {
+      return ToolAuthorizationDecision.deny(
+          ToolDenialReason.QA_MODE_MEMORY_DENIED,
+          "[DENIED:QA_MODE_MEMORY_DENIED] QA 模式已禁用记忆工具：" + toolName);
+    }
+    if (toolCatalog != null && toolCatalog.isBlockedByProjectScope(toolName)) {
+      return ToolAuthorizationDecision.deny(
+          ToolDenialReason.PROJECT_SCOPE_DENIED,
+          "[DENIED:PROJECT_SCOPE_DENIED] 工具不属于当前项目/环境作用域：" + toolName);
+    }
     if (authorizationService == null) {
       return ToolAuthorizationDecision.allow();
     }
-    Profile profile = ProfileContext.current();
     if (profile == null) {
       return ToolAuthorizationDecision.allow();
     }

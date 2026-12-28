@@ -12,11 +12,8 @@ import com.qualityos.tool.sandbox.ShellSandboxProperties;
 import com.qualityos.tool.sandbox.WhitelistPolicy;
 import com.qualityos.tool.sandbox.WhitelistRules;
 import com.qualityos.tool.sandbox.WhitelistSandbox;
-import java.nio.file.Path;
 import java.util.ArrayList;
-import java.util.LinkedHashSet;
 import java.util.List;
-import java.util.Set;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.core.env.Environment;
@@ -122,26 +119,7 @@ public final class SandboxWhitelistBootstrap {
   }
 
   private static WhitelistPolicy toPolicy(List<WhitelistEntry> entries) {
-    List<Path> roots = new ArrayList<>();
-    Set<String> commands = new LinkedHashSet<>();
-    List<String> domains = new ArrayList<>();
-    for (WhitelistEntry entry : entries) {
-      // 传统 switch（colon + break）：P3C SwitchStatementRule 不认增强 switch 的 arrow 形态
-      switch (entry.type()) {
-        case FILE_PATH:
-          roots.add(Path.of(entry.value()).toAbsolutePath().normalize());
-          break;
-        case SHELL_COMMAND:
-          commands.add(entry.value());
-          break;
-        case HTTP_DOMAIN:
-          domains.add(entry.value());
-          break;
-        default:
-          throw new IllegalStateException("未知的白名单类型：" + entry.type());
-      }
-    }
-    return new WhitelistPolicy(roots, commands, domains);
+    return WhitelistPolicy.fromEntries(entries);
   }
 
   private static void warnIfAdminEnabled(boolean enabled) {

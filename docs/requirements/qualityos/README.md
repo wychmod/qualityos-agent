@@ -28,7 +28,7 @@ flowchart LR
 | 序号 | PRD 文档 | 阶段 | 一句话定位 | 前置依赖 | Flyway 迁移 | Spec-Kit 包 | 状态 |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | **Q01** | [Q01-slim-and-rebrand.md](./Q01-slim-and-rebrand.md) | Phase 0 | 基于上游 063 批次清理原课程/冲突包袱，11 模块全线更名 `QualityOS`，保留 Vue 调试台、知识库与角色库 | 无 | **V24**（删冗余表） | [066](../../../specs/066-qualityos-slim-rebrand/) | `[x]` 已验收 |
-| **Q02** | [Q02-dual-mode-and-project-isolation.md](./Q02-dual-mode-and-project-isolation.md) | Phase 1 | 建立 `qa / general` 双模式隔离与 `(projectId, env)` 多空间隔离 | Q01 | **V25** | [067](../../../specs/067-dual-mode-project-isolation/) | `[ ]` 规格就绪 |
+| **Q02** | [Q02-dual-mode-and-project-isolation.md](./Q02-dual-mode-and-project-isolation.md) | Phase 1 | 建立 `qa / general` 双模式隔离与 `(projectId, env)` 多空间隔离 | Q01 | **V25** | [067](../../../specs/067-dual-mode-project-isolation/) | `[x]` 已验收 |
 | **Q03** | [Q03-structured-output-contract.md](./Q03-structured-output-contract.md) | Phase 1 | 为 Provider 与 ReAct 补齐 JSON Schema 强约束结构化输出及自纠 | Q02 | 无（复用运行与审计表） | [068](../../../specs/068-structured-output-contract/) | `[ ]` 规格就绪 |
 | **Q04** | [Q04-multimodal-vision-runtime.md](./Q04-multimodal-vision-runtime.md) | Phase 1 | 支持图文多模态消息、工具截图附件、视觉能力门禁与 Vue 预览 | Q02 | **V26** | [069](../../../specs/069-multimodal-vision-runtime/) | `[ ]` 规格就绪 |
 | **Q05** | [Q05-async-long-run-and-webhook.md](./Q05-async-long-run-and-webhook.md) | Phase 1 | 解除 60s/10 轮限制，支持异步长任务、签名 Webhook 回调与证据永久归档 | Q02 | **V27** | [070](../../../specs/070-async-long-run-webhook/) | `[ ]` 规格就绪 |

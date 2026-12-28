@@ -73,7 +73,9 @@ public class McpConfigLoader {
         entry.containsKey("auth_scheme") ? asStringOrEmpty(entry.get("auth_scheme")) : null,
         asBoolean(entry.get("enabled")),
         asInt(entry.get("connect_timeout_ms"), 10_000),
-        asInt(entry.get("read_timeout_ms"), 30_000));
+        asInt(entry.get("read_timeout_ms"), 30_000),
+        asString(entry.get("project_id")),
+        asString(entry.get("target_env")));
   }
 
   private static String asStringOrEmpty(Object value) {

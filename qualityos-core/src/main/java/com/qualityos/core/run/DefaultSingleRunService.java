@@ -7,6 +7,8 @@ import com.qualityos.core.cost.RunCostReport;
 import com.qualityos.core.interaction.SessionBusyException;
 import com.qualityos.core.profile.Profile;
 import com.qualityos.core.profile.ProfileRegistry;
+import com.qualityos.core.project.ProjectContext;
+import com.qualityos.core.project.ProjectContextHolder;
 import com.qualityos.core.prompt.BudgetExceededException;
 import com.qualityos.core.provider.Usage;
 import com.qualityos.core.security.SensitiveDataSanitizer;
@@ -299,6 +301,26 @@ public final class DefaultSingleRunService implements SingleRunService {
       CancellationToken externalCancellation,
       Consumer<RunEvent> eventListener) {
     Objects.requireNonNull(request, "request 不能为空");
+    if (hasExplicitProjectScope(request)) {
+      ProjectContext scope = ProjectContext.ofOrDefault(request.projectId(), request.env());
+      try (ProjectContextHolder.Scope ignored = ProjectContextHolder.open(scope)) {
+        SingleRunOutput result = executeInternal(request, externalCancellation, eventListener);
+        return result.withProjectScope(scope.projectId(), scope.env());
+      }
+    }
+    return executeInternal(request, externalCancellation, eventListener);
+  }
+
+  private static boolean hasExplicitProjectScope(SingleRunRequest request) {
+    boolean hasProject = request.projectId() != null && !request.projectId().isBlank();
+    boolean hasEnv = request.env() != null && !request.env().isBlank();
+    return hasProject || hasEnv;
+  }
+
+  private SingleRunOutput executeInternal(
+      SingleRunRequest request,
+      CancellationToken externalCancellation,
+      Consumer<RunEvent> eventListener) {
     if (request.resume()) {
       return executeResume(request, externalCancellation, eventListener);
     }
@@ -449,7 +471,37 @@ public final class DefaultSingleRunService implements SingleRunService {
     Duration budget = Duration.ofMillis(plan.remainingBudgetMs());
     CancellationToken cancellation =
         externalCancellation == null ? new CancellationToken() : externalCancellation;
-    try (TraceContext.Scope trace = TraceContext.openRoot(TraceContext.CHANNEL_CLI_RUN)) {
+    ProjectContext originalScope = originalScopeOf(plan);
+    if (hasExplicitProjectScope(request)
+        && !ProjectContext.ofOrDefault(request.projectId(), request.env()).equals(originalScope)) {
+      return rejected(
+          agentName,
+          SingleRunError.INVALID_ARGUMENT,
+          "恢复运行的项目/环境作用域与原运行不一致：" + originalScope.projectId() + "/" + originalScope.env());
+    }
+    return runResumedInScope(
+        request, plan, agentName, budget, cancellation, eventListener, originalScope);
+  }
+
+  private static ProjectContext originalScopeOf(
+      com.qualityos.core.checkpoint.RunResumePlanner.Planned plan) {
+    if (plan.originalRecord() == null) {
+      return ProjectContext.DEFAULT;
+    }
+    return ProjectContext.ofOrDefault(
+        plan.originalRecord().projectId(), plan.originalRecord().env());
+  }
+
+  private SingleRunOutput runResumedInScope(
+      SingleRunRequest request,
+      com.qualityos.core.checkpoint.RunResumePlanner.Planned plan,
+      String agentName,
+      Duration budget,
+      CancellationToken cancellation,
+      Consumer<RunEvent> eventListener,
+      ProjectContext originalScope) {
+    try (ProjectContextHolder.Scope projectScope = ProjectContextHolder.open(originalScope);
+        TraceContext.Scope trace = TraceContext.openRoot(TraceContext.CHANNEL_CLI_RUN)) {
       String owner =
           plan.originalRecord() == null || plan.originalRecord().ownerPrincipalId() == null
               ? OPERATOR_PREFIX + request.operatorId()
@@ -466,7 +518,9 @@ public final class DefaultSingleRunService implements SingleRunService {
               request.skills(),
               true,
               plan.originalRunId(),
-              request.exitOnPartial());
+              request.exitOnPartial(),
+              originalScope.projectId(),
+              originalScope.env());
       String runId;
       try {
         runId =
@@ -485,23 +539,26 @@ public final class DefaultSingleRunService implements SingleRunService {
       } catch (SessionBusyException busy) {
         return rejected(agentName, SingleRunError.SESSION_BUSY, busy.getMessage());
       }
-      // 057：认领必须发生在继承进度与驱动之前。两个恢复都可能先完成只读 plan()，这里只允许一个拿到原运行。
       if (!recordResumeHandoff(plan, runId)) {
         failAcceptedResume(runId);
         return rejected(
             agentName, DefaultResumePreflight.REASON_NOT_RESUMABLE, "该运行已被另一次恢复接手，已有确定结论，不能再次恢复");
       }
-      // 057：先把已确认进度继承给新运行——重放拦截按「当前运行」判定，不继承就会把已完成的写入再执行一次。
       inheritProgress(plan.originalRunId(), runId);
-      return drive(
-          runId,
-          plan.session(),
-          resumed,
-          List.of(),
-          plan.unconfirmedToolCallIds(),
-          cancellation,
-          eventListener,
-          trace.traceId());
+      SingleRunOutput resumedOutput =
+          drive(
+              runId,
+              plan.session(),
+              resumed,
+              List.of(),
+              plan.unconfirmedToolCallIds(),
+              cancellation,
+              eventListener,
+              trace.traceId());
+      if (!originalScope.isDefaultLocal() || hasExplicitProjectScope(request)) {
+        return resumedOutput.withProjectScope(originalScope.projectId(), originalScope.env());
+      }
+      return resumedOutput;
     }
   }
 

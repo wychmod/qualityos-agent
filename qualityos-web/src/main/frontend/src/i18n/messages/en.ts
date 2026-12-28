@@ -7,6 +7,10 @@
 export const en: Record<string, string> = {
   // 运行详情与生命周期规则
   '运行详情': 'Run details',
+  '项目': 'Project',
+  '环境': 'Env',
+  '项目或环境标识格式非法（仅允许小写字母、数字、_ 和 -，长度 1~64）':
+    'Invalid project or env identifier (lowercase letters, digits, _ and -, length 1-64)',
   'Hook 规则': 'Hook rules',
   '查看运行详情': 'View run details',
   '恢复校验': 'Resume checks',

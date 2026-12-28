@@ -452,6 +452,10 @@ public final class AgentService {
     if (memoryExtractionListener == null) {
       return;
     }
+    if (profile != null && profile.isQaMemoryRestricted()) {
+      // PRD-Q02：QA 模式硬排除终态自动记忆候选提取，防止隐式长期状态污染后续测试回归。
+      return;
+    }
     RunContext context = RunContext.current();
     RunMode mode = context == null ? RunMode.NORMAL : context.mode();
     if (mode == RunMode.PREFLIGHT) {

@@ -138,6 +138,9 @@ public class LlmMemoryExtractor implements MemoryExtractor {
       return SubmitOutcome.SKIPPED_DISABLED;
     }
     Profile profile = request.profile();
+    if (profile.isQaMemoryRestricted()) {
+      return SubmitOutcome.SKIPPED_SCOPE_EXCLUDED;
+    }
     MemoryExtractionConfig config = profile.memoryExtraction();
     if (config == null || !config.enabled()) {
       return SubmitOutcome.SKIPPED_DISABLED;
@@ -259,6 +262,7 @@ public class LlmMemoryExtractor implements MemoryExtractor {
       return providerService.chat(sessionId, callProfile, request);
     }
     // 提取路径自带超时，不再叠加主运行的取消令牌（两者语义不同：主运行可能已终结）。
+    RuntimeContextSnapshot snapshot = RuntimeContextSnapshot.capture();
     java.util.concurrent.CompletableFuture<ProviderResponse> future =
         new java.util.concurrent.CompletableFuture<>();
     Thread worker =
@@ -266,7 +270,7 @@ public class LlmMemoryExtractor implements MemoryExtractor {
             .name("qualityos-memory-extract-call")
             .start(
                 () -> {
-                  try {
+                  try (RuntimeContextSnapshot.Scope ignored = snapshot.openInCurrentThread()) {
                     future.complete(providerService.chat(sessionId, callProfile, request));
                   } catch (Throwable callFailure) {
                     future.completeExceptionally(callFailure);

@@ -32,7 +32,9 @@ public record SingleRunRequest(
     List<String> skills,
     boolean resume,
     String resumeRunId,
-    Boolean exitOnPartial) {
+    Boolean exitOnPartial,
+    String projectId,
+    String env) {
 
   /** 消息长度上限，与 API 约束一致。 */
   public static final int MAX_MESSAGE_CHARS = 32768;
@@ -50,6 +52,35 @@ public record SingleRunRequest(
     outputFormat = outputFormat == null ? SingleRunOutputFormat.TEXT : outputFormat;
     timeout = timeout == null ? DEFAULT_TIMEOUT : timeout;
     skills = (skills == null) ? List.of() : List.copyOf(skills);
+  }
+
+  /** 067 前既有 11 参兼容构造：未显式指定项目/环境。 */
+  public SingleRunRequest(
+      String agentName,
+      String message,
+      SingleRunOutputFormat outputFormat,
+      Duration timeout,
+      String sessionId,
+      String operatorId,
+      Boolean cost,
+      List<String> skills,
+      boolean resume,
+      String resumeRunId,
+      Boolean exitOnPartial) {
+    this(
+        agentName,
+        message,
+        outputFormat,
+        timeout,
+        sessionId,
+        operatorId,
+        cost,
+        skills,
+        resume,
+        resumeRunId,
+        exitOnPartial,
+        null,
+        null);
   }
 
   /** 033 既有 6 参兼容构造：费用跟随部署默认、不点名 Skill、不是恢复、不要求部分完成退出码。 */
@@ -179,6 +210,17 @@ public record SingleRunRequest(
    */
   public static SingleRunRequest resumeOf(
       String agentName, String resumeRunId, SingleRunOutputFormat outputFormat, String operatorId) {
+    return resumeOf(agentName, resumeRunId, outputFormat, operatorId, null, null);
+  }
+
+  /** 057 / PRD-Q02：构造带项目与环境参数的恢复请求。 */
+  public static SingleRunRequest resumeOf(
+      String agentName,
+      String resumeRunId,
+      SingleRunOutputFormat outputFormat,
+      String operatorId,
+      String projectId,
+      String env) {
     return new SingleRunRequest(
         agentName,
         null,
@@ -190,7 +232,9 @@ public record SingleRunRequest(
         List.of(),
         true,
         resumeRunId,
-        null);
+        null,
+        projectId,
+        env);
   }
 
   /** 本次请求是否要估算费用：显式值优先，未指定时为 {@code false}（由装配层用部署默认补齐）。 */

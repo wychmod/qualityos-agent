@@ -26,15 +26,35 @@ public interface SandboxWhitelistStore {
   /** 按标识查单条；不存在返回空。 */
   Optional<WhitelistEntry> findById(long id);
 
-  /** 按类型与归一后的值查重。 */
+  /** 按类型与归一后的值查重（默认查全局基线 * / *）。 */
   Optional<WhitelistEntry> findByTypeAndValue(WhitelistType type, String normalizedValue);
 
+  /** 按项目、环境、类型与归一后的值精确查重（PRD-Q02）。 */
+  default Optional<WhitelistEntry> findByScopeAndTypeAndValue(
+      String projectId, String env, WhitelistType type, String normalizedValue) {
+    return findByTypeAndValue(type, normalizedValue);
+  }
+
   /**
-   * 新增一条。
+   * 新增一条（默认全局基线 * / *）。
    *
-   * @throws WhitelistDuplicateException {@code (type, normalizedValue)} 已存在
+   * @throws WhitelistDuplicateException {@code (projectId, env, type, normalizedValue)} 已存在
    */
   WhitelistEntry insert(WhitelistType type, String normalizedValue, String description);
+
+  /**
+   * 新增一条带项目与环境作用域的条目（PRD-Q02）。
+   *
+   * @throws WhitelistDuplicateException 同一作用域下 {@code (type, normalizedValue)} 已存在
+   */
+  default WhitelistEntry insert(
+      WhitelistType type,
+      String normalizedValue,
+      String description,
+      String projectId,
+      String env) {
+    return insert(type, normalizedValue, description);
+  }
 
   /**
    * 更新一条的值与说明（类型不可变）。
@@ -79,4 +99,9 @@ public interface SandboxWhitelistStore {
 
   /** 某类型当前条目数，用于上限校验。 */
   long countByType(WhitelistType type);
+
+  /** 某项目/环境作用域下某类型当前条目数（PRD-Q02 配额隔离）。 */
+  default long countByScopeAndType(String projectId, String env, WhitelistType type) {
+    return countByType(type);
+  }
 }

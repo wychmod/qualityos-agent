@@ -1,6 +1,7 @@
 package com.qualityos.web.api;
 
 import com.qualityos.core.profile.ProfileRegistry;
+import com.qualityos.core.project.ProjectContextHolder;
 import com.qualityos.core.security.AccessAuthorizer;
 import com.qualityos.core.security.DefaultAccessAuthorizer;
 import com.qualityos.core.security.Principal;
@@ -24,8 +25,10 @@ import com.qualityos.web.api.dto.SessionSummaryView;
 import com.qualityos.web.api.dto.SessionView;
 import com.qualityos.web.common.ApiResponse;
 import com.qualityos.web.error.ResourceNotFoundException;
+import com.qualityos.web.project.ProjectScopeRequestSupport;
 import com.qualityos.web.security.SecurityProperties;
 import edu.umd.cs.findbugs.annotations.SuppressFBWarnings;
+import jakarta.servlet.http.HttpServletRequest;
 import java.time.Instant;
 import java.util.List;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -133,9 +136,10 @@ public class SessionApiController {
     this.toolDiscoveryState = toolDiscoveryState;
   }
 
-  /** 建会话：默认接着活动的粘性会话；{@code newConversation=true} 时另开一条空历史。 */
+  /** 建会话：默认接着活动的粘性会话；{@code newConversation=true} 时另开一条空历史。支持与请求头对账 projectId/env（冲突 400）。 */
   @PostMapping
-  public ApiResponse<SessionView> create(@RequestBody CreateSessionRequest request) {
+  public ApiResponse<SessionView> create(
+      @RequestBody CreateSessionRequest request, HttpServletRequest httpRequest) {
     if (request == null || request.profile() == null || request.profile().isBlank()) {
       throw new IllegalArgumentException("profile 不能为空");
     }
@@ -147,20 +151,24 @@ public class SessionApiController {
     if (enforced) {
       principal = authorizer.requireAuthenticated(principal);
     }
-    String requestedUser =
-        (request.userId() == null || request.userId().isBlank())
-            ? ApiConstraints.DEFAULT_USER
-            : request.userId();
-    String userId = principal.isAuthenticated() ? principal.id() : requestedUser;
-    OpenIntent intent =
-        Boolean.TRUE.equals(request.newConversation()) ? OpenIntent.NEW : OpenIntent.USAGE;
-    SessionVisibility visibility =
-        principal.isAuthenticated() ? SessionVisibility.PROTECTED : SessionVisibility.UNPROTECTED;
-    String owner = principal.isAuthenticated() ? principal.id() : null;
-    return ApiResponse.ok(
-        toView(
-            sessionManager.openOwned(
-                ApiConstraints.CHANNEL_WEB, userId, profile, intent, owner, visibility)));
+    try (ProjectContextHolder.Scope ignored =
+        ProjectScopeRequestSupport.reconcile(
+            httpRequest, request.projectId(), request.env(), principal, enforced)) {
+      String requestedUser =
+          (request.userId() == null || request.userId().isBlank())
+              ? ApiConstraints.DEFAULT_USER
+              : request.userId();
+      String userId = principal.isAuthenticated() ? principal.id() : requestedUser;
+      OpenIntent intent =
+          Boolean.TRUE.equals(request.newConversation()) ? OpenIntent.NEW : OpenIntent.USAGE;
+      SessionVisibility visibility =
+          principal.isAuthenticated() ? SessionVisibility.PROTECTED : SessionVisibility.UNPROTECTED;
+      String owner = principal.isAuthenticated() ? principal.id() : null;
+      return ApiResponse.ok(
+          toView(
+              sessionManager.openOwned(
+                  ApiConstraints.CHANNEL_WEB, userId, profile, intent, owner, visibility)));
+    }
   }
 
   /** 发消息：校验 32KB 上限与会话存在性，处理权交给与 CLI 相同的入口。 */
@@ -177,10 +185,14 @@ public class SessionApiController {
   @GetMapping
   public ApiResponse<List<SessionSummaryView>> list(
       @RequestParam(name = "status", required = false) String status) {
+    Principal principal = PrincipalContext.current();
+    if (enforced) {
+      principal = authorizer.requireAuthenticated(principal);
+    }
     String wanted = (status == null || status.isBlank()) ? null : status.trim();
     return ApiResponse.ok(
         sessionManager
-            .listRecentVisible(ApiConstraints.MAX_SESSION_LIST, wanted, PrincipalContext.current())
+            .listRecentVisible(ApiConstraints.MAX_SESSION_LIST, wanted, principal)
             .stream()
             .map(SessionApiController::toSummary)
             .toList());

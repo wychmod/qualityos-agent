@@ -10,9 +10,14 @@ public interface SandboxWhitelistEntryRepository
 
   Optional<SandboxWhitelistEntryEntity> findByTypeAndValue(String type, String value);
 
+  Optional<SandboxWhitelistEntryEntity> findByProjectIdAndEnvAndTypeAndValue(
+      String projectId, String env, String type, String value);
+
   List<SandboxWhitelistEntryEntity> findAllByOrderByTypeAscValueAsc();
 
   List<SandboxWhitelistEntryEntity> findAllByTypeOrderByValueAsc(String type);
 
   long countByType(String type);
+
+  long countByProjectIdAndEnvAndType(String projectId, String env, String type);
 }

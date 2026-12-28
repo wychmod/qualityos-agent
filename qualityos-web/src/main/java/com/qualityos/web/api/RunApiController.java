@@ -6,6 +6,7 @@ import com.qualityos.core.interaction.InteractionPolicy;
 import com.qualityos.core.interaction.InteractionService;
 import com.qualityos.core.interaction.SessionBusyException;
 import com.qualityos.core.profile.ProfileRegistry;
+import com.qualityos.core.project.ProjectContextHolder;
 import com.qualityos.core.run.RunAuditReader;
 import com.qualityos.core.run.RunCoordinator;
 import com.qualityos.core.run.RunEvent;
@@ -31,8 +32,10 @@ import com.qualityos.web.api.dto.StartRunRequest;
 import com.qualityos.web.api.dto.ToolInvocationAuditView;
 import com.qualityos.web.common.ApiResponse;
 import com.qualityos.web.error.ResourceNotFoundException;
+import com.qualityos.web.project.ProjectScopeRequestSupport;
 import com.qualityos.web.security.SecurityProperties;
 import edu.umd.cs.findbugs.annotations.SuppressFBWarnings;
+import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import java.io.IOException;
 import java.time.Duration;
@@ -520,14 +523,23 @@ public class RunApiController {
       path = "/api/v1/sessions/{id}/runs/stream",
       produces = MediaType.TEXT_EVENT_STREAM_VALUE)
   public SseEmitter streamSession(
-      @PathVariable String id, @RequestBody StartRunRequest request, HttpServletResponse response) {
+      @PathVariable String id,
+      @RequestBody StartRunRequest request,
+      HttpServletRequest httpRequest,
+      HttpServletResponse response) {
     Principal principal = authorizer.requireAuthenticated(PrincipalContext.current());
     String content =
         ApiConstraints.requireMessage(request == null ? null : request.content(), "消息");
-    Session session =
-        sessionManager.get(id).orElseThrow(() -> new ResourceNotFoundException("会话不存在: " + id));
-    authorizer.requireSessionAccess(principal, session, SessionAction.RUN);
-    return start(session, content, "web_stream", principal, response, request);
+    String bodyProject = request == null ? null : request.projectId();
+    String bodyEnv = request == null ? null : request.env();
+    try (ProjectContextHolder.Scope ignored =
+        ProjectScopeRequestSupport.reconcile(
+            httpRequest, bodyProject, bodyEnv, principal, enforced)) {
+      Session session =
+          sessionManager.get(id).orElseThrow(() -> new ResourceNotFoundException("会话不存在: " + id));
+      authorizer.requireSessionAccess(principal, session, SessionAction.RUN);
+      return start(session, content, "web_stream", principal, response, request);
+    }
   }
 
   @PostMapping(
@@ -536,6 +548,7 @@ public class RunApiController {
   public SseEmitter streamAgentSession(
       @PathVariable String name,
       @RequestBody StartRunRequest request,
+      HttpServletRequest httpRequest,
       HttpServletResponse response) {
     Principal principal = authorizer.requireAuthenticated(PrincipalContext.current());
     if (!profileRegistry.exists(name)) {
@@ -543,11 +556,17 @@ public class RunApiController {
     }
     String content =
         ApiConstraints.requireMessage(request == null ? null : request.content(), "消息");
-    // 与 AgentApiController 同口径：enforced 时写共享哨兵属主，local 时保持未保护，避免同一条固定会话
-    // 在「流式入口」（硬编码保护）与「旧入口」（跟随模式）之间出现可见性翻转。
-    Session session = AdminConsoleSession.open(sessionManager, name, enforced);
-    authorizer.requireSessionAccess(principal, session, SessionAction.RUN);
-    return start(session, content, "web_admin_stream", principal, response, request);
+    String bodyProject = request == null ? null : request.projectId();
+    String bodyEnv = request == null ? null : request.env();
+    try (ProjectContextHolder.Scope ignored =
+        ProjectScopeRequestSupport.reconcile(
+            httpRequest, bodyProject, bodyEnv, principal, enforced)) {
+      // 与 AgentApiController 同口径：enforced 时写共享哨兵属主，local 时保持未保护，避免同一条固定会话
+      // 在「流式入口」（硬编码保护）与「旧入口」（跟随模式）之间出现可见性翻转。
+      Session session = AdminConsoleSession.open(sessionManager, name, enforced);
+      authorizer.requireSessionAccess(principal, session, SessionAction.RUN);
+      return start(session, content, "web_admin_stream", principal, response, request);
+    }
   }
 
   @GetMapping(path = "/api/v1/runs/{runId}/events", produces = MediaType.TEXT_EVENT_STREAM_VALUE)

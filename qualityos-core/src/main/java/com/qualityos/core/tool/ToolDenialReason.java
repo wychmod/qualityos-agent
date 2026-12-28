@@ -11,5 +11,9 @@ public enum ToolDenialReason {
   /** 运行期已被显式撤销。 */
   TOOL_REVOKED,
   /** 工具当前被禁用或依赖服务不可用。 */
-  TOOL_UNAVAILABLE
+  TOOL_UNAVAILABLE,
+  /** PRD-Q02：QA 模式下隐式长期记忆工具被默认禁用。 */
+  QA_MODE_MEMORY_DENIED,
+  /** PRD-Q02：目标 MCP 工具不属于当前活动 (projectId, env) 或 SHARED 作用域。 */
+  PROJECT_SCOPE_DENIED
 }

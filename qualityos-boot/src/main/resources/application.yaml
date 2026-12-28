@@ -105,9 +105,16 @@ management:
       application: qualityos-agent
 
 # --- 链路标识（traceId / spanId；对外契约见 AGENTS.md §5.1 响应信封 traceId 字段）---
-# MDC 共 5 个键：traceId / spanId / sessionId / profileName / channel；
+# MDC 共 7 个键：traceId / spanId / sessionId / profileName / channel / projectId / env；
 # prod 档的 JSON 输出走 logback-spring.xml 里 LogstashEncoder 的 includeMdcKeyName 白名单，新增键必须同步两处。
 qualityos:
+  # --- 项目与环境多空间隔离（PRD-Q02）---
+  # enforce-explicit=false 保持单机默认 default/local 向后兼容；多项目生产模式设为 true 则要求 X-Project-Id / X-Env 必传且未配白名单的令牌默认拒绝。
+  project:
+    enforce-explicit: ${QUALITYOS_PROJECT_ENFORCE_EXPLICIT:false}
+    default-project-id: ${QUALITYOS_PROJECT_DEFAULT_ID:default}
+    default-env: ${QUALITYOS_PROJECT_DEFAULT_ENV:local}
+
   # --- 提示词时区 ---
   # 提示词里「当前时间」所用时区（IANA 名，如 Asia/Shanghai）。
   # 留空 = 回落 JVM 默认时区；容器常为 UTC，与定时任务用的 profile.zone 错位时

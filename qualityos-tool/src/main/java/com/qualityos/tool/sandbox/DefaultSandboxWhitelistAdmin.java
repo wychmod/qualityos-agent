@@ -8,10 +8,7 @@ import com.qualityos.core.sandbox.WhitelistEntryNotFoundException;
 import com.qualityos.core.sandbox.WhitelistType;
 import com.qualityos.core.sandbox.WhitelistValidationException;
 import edu.umd.cs.findbugs.annotations.SuppressFBWarnings;
-import java.nio.file.Path;
-import java.util.LinkedHashSet;
 import java.util.List;
-import java.util.Set;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -56,8 +53,10 @@ public class DefaultSandboxWhitelistAdmin implements SandboxWhitelistAdmin {
   @Override
   public WhitelistEntry add(WhitelistCommand command) {
     String normalized = WhitelistRules.normalize(command.type(), command.value());
-    requireCapacity(command.type());
-    WhitelistEntry created = store.insert(command.type(), normalized, command.description());
+    requireCapacity(command.projectId(), command.env(), command.type());
+    WhitelistEntry created =
+        store.insert(
+            command.type(), normalized, command.description(), command.projectId(), command.env());
     refreshPolicy();
     logChange("create", created);
     return created;
@@ -81,31 +80,15 @@ public class DefaultSandboxWhitelistAdmin implements SandboxWhitelistAdmin {
     logChange("delete", existing);
   }
 
-  private void requireCapacity(WhitelistType type) {
-    if (store.countByType(type) >= MAX_ENTRIES_PER_TYPE) {
+  private void requireCapacity(String projectId, String env, WhitelistType type) {
+    if (store.countByScopeAndType(projectId, env, type) >= MAX_ENTRIES_PER_TYPE) {
       throw new WhitelistValidationException(type + " 类型条目数已达上限 " + MAX_ENTRIES_PER_TYPE);
     }
   }
 
   /** 从库重建整份策略并发布；失败即抛出，旧快照保持不变。 */
   private void refreshPolicy() {
-    List<WhitelistEntry> all = store.findAll(null);
-
-    List<Path> roots =
-        all.stream()
-            .filter(e -> e.type() == WhitelistType.FILE_PATH)
-            .map(e -> Path.of(e.value()).toAbsolutePath().normalize())
-            .toList();
-    Set<String> commands = new LinkedHashSet<>();
-    List<String> domains = new java.util.ArrayList<>();
-    for (WhitelistEntry entry : all) {
-      if (entry.type() == WhitelistType.SHELL_COMMAND) {
-        commands.add(entry.value());
-      } else if (entry.type() == WhitelistType.HTTP_DOMAIN) {
-        domains.add(entry.value());
-      }
-    }
-    sandbox.refresh(new WhitelistPolicy(roots, commands, domains));
+    sandbox.refresh(WhitelistPolicy.fromEntries(store.findAll(null)));
   }
 
   /**

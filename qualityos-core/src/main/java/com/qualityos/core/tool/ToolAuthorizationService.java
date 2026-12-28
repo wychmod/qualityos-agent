@@ -52,6 +52,9 @@ public interface ToolAuthorizationService {
     public ToolAuthorizationDecision authorizeExecution(
         Profile profile, ToolGrant grant, String toolName) {
       ToolGrant effectiveGrant = (grant == null ? new ToolGrant(null, null, null, null) : grant);
+      if (isQaMemoryToolDenied(profile, toolName)) {
+        return deny(ToolDenialReason.QA_MODE_MEMORY_DENIED, "QA 模式已禁用记忆工具：", toolName);
+      }
       if (catalog.find(toolName) == null) {
         return deny(ToolDenialReason.UNKNOWN_TOOL, "未注册的工具：", toolName);
       }
@@ -63,6 +66,9 @@ public interface ToolAuthorizationService {
       }
       if (effectiveGrant.revokedTools().contains(toolName)) {
         return deny(ToolDenialReason.TOOL_REVOKED, "工具已被撤销权限：", toolName);
+      }
+      if (catalog.isBlockedByProjectScope(toolName)) {
+        return deny(ToolDenialReason.PROJECT_SCOPE_DENIED, "MCP 工具不属于当前项目/环境作用域：", toolName);
       }
       if (!catalog.isAvailable(toolName)) {
         return deny(ToolDenialReason.TOOL_UNAVAILABLE, "工具当前已禁用或依赖服务不可用：", toolName);
@@ -82,6 +88,9 @@ public interface ToolAuthorizationService {
       Set<String> declared = new LinkedHashSet<>(profile.allDeclaredTools());
       Set<String> allDirect = new LinkedHashSet<>();
       for (String name : declared) {
+        if (profile.isQaMemoryRestricted() && Profile.QA_RESTRICTED_MEMORY_TOOLS.contains(name)) {
+          continue;
+        }
         if (activeDirect.contains(name) && catalog.isAvailable(name)) {
           allDirect.add(name);
         }
@@ -142,6 +151,13 @@ public interface ToolAuthorizationService {
         }
       }
       return catalog.findAll(visible);
+    }
+
+    private static boolean isQaMemoryToolDenied(Profile profile, String toolName) {
+      if (profile == null || !profile.isQaMemoryRestricted()) {
+        return false;
+      }
+      return Profile.QA_RESTRICTED_MEMORY_TOOLS.contains(toolName);
     }
 
     private static ToolAuthorizationDecision deny(

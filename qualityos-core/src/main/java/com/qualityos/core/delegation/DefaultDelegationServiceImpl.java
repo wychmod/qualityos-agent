@@ -11,6 +11,7 @@ import com.qualityos.core.interaction.InteractionService;
 import com.qualityos.core.profile.Profile;
 import com.qualityos.core.profile.ProfileContext;
 import com.qualityos.core.profile.ProfileRegistry;
+import com.qualityos.core.project.ProjectContextHolder;
 import com.qualityos.core.provider.Usage;
 import com.qualityos.core.run.CancellationToken;
 import com.qualityos.core.run.RunAuditReader;
@@ -690,7 +691,8 @@ public final class DefaultDelegationServiceImpl
             target.name(),
             PrincipalContext.currentOrNull(),
             childContext,
-            workspace);
+            workspace,
+            ProjectContextHolder.currentOrNull());
     Thread.ofVirtual()
         .name(CHILD_THREAD_PREFIX + childSession.id())
         .start(

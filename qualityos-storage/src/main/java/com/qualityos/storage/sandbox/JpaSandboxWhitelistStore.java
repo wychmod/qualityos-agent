@@ -1,5 +1,6 @@
 package com.qualityos.storage.sandbox;
 
+import com.qualityos.core.project.ProjectContext;
 import com.qualityos.core.sandbox.SandboxWhitelistStore;
 import com.qualityos.core.sandbox.WhitelistDuplicateException;
 import com.qualityos.core.sandbox.WhitelistEntry;
@@ -52,18 +53,38 @@ public class JpaSandboxWhitelistStore implements SandboxWhitelistStore {
 
   @Override
   public Optional<WhitelistEntry> findByTypeAndValue(WhitelistType type, String normalizedValue) {
+    return findByScopeAndTypeAndValue(
+        ProjectContext.WILDCARD, ProjectContext.WILDCARD, type, normalizedValue);
+  }
+
+  @Override
+  public Optional<WhitelistEntry> findByScopeAndTypeAndValue(
+      String projectId, String env, WhitelistType type, String normalizedValue) {
     return entryRepository
-        .findByTypeAndValue(type.name(), normalizedValue)
+        .findByProjectIdAndEnvAndTypeAndValue(projectId, env, type.name(), normalizedValue)
         .map(JpaSandboxWhitelistStore::toEntry);
   }
 
   @Override
   @Transactional(rollbackFor = Exception.class)
   public WhitelistEntry insert(WhitelistType type, String normalizedValue, String description) {
+    return insert(
+        type, normalizedValue, description, ProjectContext.WILDCARD, ProjectContext.WILDCARD);
+  }
+
+  @Override
+  @Transactional(rollbackFor = Exception.class)
+  public WhitelistEntry insert(
+      WhitelistType type,
+      String normalizedValue,
+      String description,
+      String projectId,
+      String env) {
     try {
       SandboxWhitelistEntryEntity saved =
           entryRepository.saveAndFlush(
-              new SandboxWhitelistEntryEntity(type.name(), normalizedValue, description));
+              new SandboxWhitelistEntryEntity(
+                  type.name(), normalizedValue, description, projectId, env));
       return toEntry(saved);
     } catch (DataAccessException e) {
       throw translateDuplicate(e, type, normalizedValue);
@@ -75,9 +96,10 @@ public class JpaSandboxWhitelistStore implements SandboxWhitelistStore {
   public WhitelistEntry update(long id, String normalizedValue, String description) {
     SandboxWhitelistEntryEntity entity =
         entryRepository.findById(id).orElseThrow(() -> new WhitelistEntryNotFoundException(id));
-    // 同一类型下撞到别的条目（排除自身）才算重复；改回自己的原值不算
+    // 同一作用域、同一类型下撞到别的条目（排除自身）才算重复；改回自己的原值不算
     entryRepository
-        .findByTypeAndValue(entity.getType(), normalizedValue)
+        .findByProjectIdAndEnvAndTypeAndValue(
+            entity.getProjectId(), entity.getEnv(), entity.getType(), normalizedValue)
         .filter(other -> !other.getId().equals(id))
         .ifPresent(
             other -> {
@@ -117,7 +139,11 @@ public class JpaSandboxWhitelistStore implements SandboxWhitelistStore {
     if (entries != null) {
       for (SeedEntry entry : entries) {
         if (entryRepository
-            .findByTypeAndValue(entry.type().name(), entry.normalizedValue())
+            .findByProjectIdAndEnvAndTypeAndValue(
+                ProjectContext.WILDCARD,
+                ProjectContext.WILDCARD,
+                entry.type().name(),
+                entry.normalizedValue())
             .isPresent()) {
           continue;
         }
@@ -144,6 +170,11 @@ public class JpaSandboxWhitelistStore implements SandboxWhitelistStore {
     return entryRepository.countByType(type.name());
   }
 
+  @Override
+  public long countByScopeAndType(String projectId, String env, WhitelistType type) {
+    return entryRepository.countByProjectIdAndEnvAndType(projectId, env, type.name());
+  }
+
   private static WhitelistEntry toEntry(SandboxWhitelistEntryEntity entity) {
     return new WhitelistEntry(
         entity.getId(),
@@ -151,7 +182,9 @@ public class JpaSandboxWhitelistStore implements SandboxWhitelistStore {
         entity.getValue(),
         entity.getDescription(),
         entity.getCreatedAt(),
-        entity.getUpdatedAt());
+        entity.getUpdatedAt(),
+        entity.getProjectId(),
+        entity.getEnv());
   }
 
   private static RuntimeException translateDuplicate(

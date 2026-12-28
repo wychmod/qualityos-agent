@@ -51,6 +51,9 @@ public class MemoryTools {
     if (profile == null) {
       throw new IllegalStateException("当前无 Agent 上下文，无法操作长期记忆");
     }
+    if (profile.isQaMemoryRestricted()) {
+      throw new IllegalStateException("QA 模式已禁用长期记忆工具");
+    }
     return profile;
   }
 

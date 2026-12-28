@@ -1,5 +1,7 @@
 package com.qualityos.tool.sandbox;
 
+import com.qualityos.core.project.ProjectContext;
+import com.qualityos.core.project.ProjectContextHolder;
 import java.net.URI;
 import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
@@ -122,25 +124,29 @@ public class WhitelistSandbox implements Sandbox {
     if (action == null || action.type() == null) {
       throw new SandboxViolationException("沙箱动作缺少类型");
     }
-    // 一次调用只读一次：本方法之后的所有判断都基于这同一个版本
+    // 一次调用只读一次：本方法之后的所有判断都基于这同一个版本与活动项目上下文
     WhitelistPolicy current = policy.get();
+    ProjectContext active = ProjectContextHolder.current();
     switch (action.type()) {
       case FILE_READ:
+        checkFilePath(current, active, action.target(), true);
+        break;
       case FILE_WRITE:
-        checkFilePath(current, action.target());
+        checkFilePath(current, active, action.target(), false);
         break;
       case SHELL_COMMAND:
-        checkShellCommand(current, action.target(), action.arguments());
+        checkShellCommand(current, active, action.target(), action.arguments());
         break;
       case HTTP_REQUEST:
-        checkHttpUrl(current, action.target());
+        checkHttpUrl(current, active, action.target());
         break;
       default:
         throw new IllegalStateException("未知的动作类型：" + action.type());
     }
   }
 
-  private void checkFilePath(WhitelistPolicy current, String rawPath) {
+  private void checkFilePath(
+      WhitelistPolicy current, ProjectContext active, String rawPath, boolean readOnly) {
     if (rawPath == null || rawPath.isBlank()) {
       throw new SandboxViolationException("路径为空，无法校验");
     }
@@ -150,30 +156,32 @@ public class WhitelistSandbox implements Sandbox {
     } catch (InvalidPathException e) {
       throw new SandboxViolationException("路径无法解析: " + rawPath);
     }
-    // 必须解析符号链接后再判定。normalize() 只是字符串层面的规约，不碰文件系统：
-    // 白名单目录下的一个软链若指向白名单外，normalize 后仍然落在白名单里，而
-    // 后续 Files.readString/writeString 会跟随软链读到真实目标——这是沙箱逃逸。
-    // 与策略根的解析共用同一函数（WhitelistPolicy#resolveRealPath），两侧形态才一致。
     Path resolved = WhitelistPolicy.resolveRealPath(target);
-    boolean allowed = current.allowedRoots().stream().anyMatch(resolved::startsWith);
+    WhitelistPolicy.ScopedRules scoped = current.scopedRulesFor(active.projectId(), active.env());
+    boolean allowed = scoped.allowedRoots().stream().anyMatch(resolved::startsWith);
+    // 全局基线：单机 default/local 兼容全部动作；非本地多环境仅允许作为只读基线，写操作必须命中显式 (projectId, env) 规则。
+    boolean allowGlobalBaseline = active.isDefaultLocal() || readOnly;
+    if (!allowed && allowGlobalBaseline) {
+      allowed = current.allowedRoots().stream().anyMatch(resolved::startsWith);
+    }
     if (!allowed) {
       throw new SandboxViolationException("路径不在白名单内: " + rawPath);
     }
   }
 
-  /**
-   * Shell 命令：先比程序白名单（既有语义不变），有参数信息时再做参数级判定（043）。
-   *
-   * <p>两段顺序固定：程序名没过就不该再讨论参数；参数策略拒绝时抛 {@link SandboxViolationException}，进程零启动。 {@code arguments ==
-   * null} 表示调用方没有带参数信息（既有二参 {@link SandboxAction}），只比程序名——这正是 {@code SandboxInteractionChecker}
-   * 等既有调用点的形态，行为与 043 之前逐项等价。
-   */
-  private void checkShellCommand(WhitelistPolicy current, String command, List<String> arguments) {
+  /** Shell 命令：先比程序白名单（按活动项目环境隔离），有参数信息时再做参数级判定（043）。 */
+  private void checkShellCommand(
+      WhitelistPolicy current, ProjectContext active, String command, List<String> arguments) {
     if (command == null || command.isBlank()) {
       throw new SandboxViolationException("命令为空，无法校验");
     }
     String firstToken = command.strip().split("\\s+")[0];
-    if (!current.allowedCommands().contains(firstToken)) {
+    WhitelistPolicy.ScopedRules scoped = current.scopedRulesFor(active.projectId(), active.env());
+    boolean allowed = scoped.allowedCommands().contains(firstToken);
+    if (!allowed && active.isDefaultLocal()) {
+      allowed = current.allowedCommands().contains(firstToken);
+    }
+    if (!allowed) {
       throw new SandboxViolationException("命令不在白名单内: " + firstToken);
     }
     if (arguments == null) {
@@ -185,7 +193,7 @@ public class WhitelistSandbox implements Sandbox {
     }
   }
 
-  private void checkHttpUrl(WhitelistPolicy current, String rawUrl) {
+  private void checkHttpUrl(WhitelistPolicy current, ProjectContext active, String rawUrl) {
     if (rawUrl == null || rawUrl.isBlank()) {
       throw new SandboxViolationException("URL 为空，无法校验");
     }
@@ -204,9 +212,15 @@ public class WhitelistSandbox implements Sandbox {
       throw new SandboxViolationException("URL 缺少主机名: " + rawUrl);
     }
     String normalizedHost = host.toLowerCase(Locale.ROOT);
+    WhitelistPolicy.ScopedRules scoped = current.scopedRulesFor(active.projectId(), active.env());
     boolean allowed =
-        current.allowedDomainPatterns().stream()
+        scoped.allowedDomainPatterns().stream()
             .anyMatch(pattern -> matchesDomain(normalizedHost, pattern));
+    if (!allowed && active.isDefaultLocal()) {
+      allowed =
+          current.allowedDomainPatterns().stream()
+              .anyMatch(pattern -> matchesDomain(normalizedHost, pattern));
+    }
     if (!allowed) {
       throw new SandboxViolationException("域名不在白名单内: " + host);
     }

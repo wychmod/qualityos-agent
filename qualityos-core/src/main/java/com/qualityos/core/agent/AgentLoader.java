@@ -2,6 +2,7 @@ package com.qualityos.core.agent;
 
 import com.qualityos.core.memory.MemoryExtractionConfig;
 import com.qualityos.core.memory.SensitiveExtractionPolicy;
+import com.qualityos.core.profile.AgentMode;
 import com.qualityos.core.profile.Profile;
 import com.qualityos.core.profile.ProfileRegistry;
 import java.io.IOException;
@@ -209,6 +210,9 @@ public class AgentLoader {
         parseMemoryExtraction(frontmatter.get("memory_extraction"), name);
     Profile.RepeatedFailureConfig repeatedFailure =
         parseRepeatedFailure(frontmatter.get("repeated_failure"), name);
+    AgentMode mode = parseAgentMode(frontmatter.get("mode"), name);
+    boolean allowMemoryInQa =
+        parseBooleanFlag(frontmatter.get("allow_memory_in_qa"), "allow_memory_in_qa", name);
 
     return new Profile(
         name,
@@ -225,7 +229,29 @@ public class AgentLoader {
         delegation,
         memoryExtraction,
         repeatedFailure,
-        asTextList(frontmatter.get("knowledge_bases")));
+        asTextList(frontmatter.get("knowledge_bases")),
+        mode,
+        allowMemoryInQa);
+  }
+
+  private static AgentMode parseAgentMode(Object value, String agentName) {
+    if (value == null) {
+      return AgentMode.GENERAL;
+    }
+    if (!(value instanceof String text)) {
+      throw new IllegalArgumentException("Agent " + agentName + " 的 mode 必须是字符串（qa 或 general）");
+    }
+    return AgentMode.parse(text);
+  }
+
+  private static boolean parseBooleanFlag(Object value, String key, String agentName) {
+    if (value == null) {
+      return false;
+    }
+    if (value instanceof Boolean flag) {
+      return flag;
+    }
+    throw new IllegalArgumentException("Agent " + agentName + " 的 " + key + " 必须是布尔值");
   }
 
   /** {@code repeated_failure} 段键名（PMD 常量规则；全类只此一处拼写）。 */

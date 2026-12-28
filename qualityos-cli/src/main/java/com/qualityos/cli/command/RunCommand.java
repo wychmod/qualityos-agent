@@ -5,6 +5,8 @@ import com.qualityos.cli.run.RunCostTextRenderer;
 import com.qualityos.cli.run.SingleRunOutputWriter;
 import com.qualityos.cli.run.SingleRunShutdownHook;
 import com.qualityos.core.interaction.SessionBusyException;
+import com.qualityos.core.project.ProjectContext;
+import com.qualityos.core.project.ProjectScopeViolationException;
 import com.qualityos.core.run.CancellationToken;
 import com.qualityos.core.run.RunEvent;
 import com.qualityos.core.run.SingleRunError;
@@ -105,6 +107,14 @@ public class RunCommand implements Callable<Integer> {
   @Option(names = "--skill", split = ",", description = "本轮点名的已绑定 Skill（可重复或用逗号分隔）")
   List<String> skills = List.of();
 
+  /** PRD-Q02：可选项目标识（缺省 default）。 */
+  @Option(names = "--project", description = "业务项目标识（仅允许 [a-z0-9][a-z0-9_-]{0,63}）")
+  String projectId;
+
+  /** PRD-Q02：可选目标环境标识（缺省 local）。 */
+  @Option(names = "--env", description = "目标环境标识（仅允许 [a-z0-9][a-z0-9_-]{0,63}）")
+  String env;
+
   private final Duration defaultTimeout;
   private final Duration maxTimeout;
   private final Duration shutdownGrace;
@@ -152,6 +162,10 @@ public class RunCommand implements Callable<Integer> {
     PrintStream machineOut = new PrintStream(System.out, true, StandardCharsets.UTF_8);
     if (stage.error() != null) {
       return reject(machineOut, stage, stage.error());
+    }
+    SingleRunError scopeError = validateProjectScopeStageA(projectId, env);
+    if (scopeError != null) {
+      return reject(machineOut, stage, scopeError);
     }
 
     SingleRunRequest request = toRequest(stage);
@@ -222,7 +236,7 @@ public class RunCommand implements Callable<Integer> {
     String operatorId = System.getProperty("user.name", "unknown");
     if (stage.resume()) {
       return SingleRunRequest.resumeOf(
-          stage.agent(), stage.resumeRunId(), stage.format(), operatorId);
+          stage.agent(), stage.resumeRunId(), stage.format(), operatorId, projectId, env);
     }
     return new SingleRunRequest(
         stage.agent(),
@@ -235,7 +249,38 @@ public class RunCommand implements Callable<Integer> {
         stage.skills(),
         false,
         null,
-        exitOnPartial ? Boolean.TRUE : null);
+        exitOnPartial ? Boolean.TRUE : null,
+        projectId,
+        env);
+  }
+
+  /** PRD-Q02：阶段 A（零 Spring）校验 --project 与 --env 格式及多项目强制模式。 */
+  static SingleRunError validateProjectScopeStageA(String rawProject, String rawEnv) {
+    boolean noProject = rawProject == null || rawProject.isBlank();
+    boolean noEnv = rawEnv == null || rawEnv.isBlank();
+    boolean missingAny = noProject || noEnv;
+    boolean enforceExplicit = isEnforceExplicitProjectEnabled();
+    if (enforceExplicit && missingAny) {
+      return new SingleRunError(SingleRunError.INVALID_ARGUMENT, "多项目强制模式下 --project 与 --env 均为必填");
+    }
+    if (noProject && noEnv) {
+      return null;
+    }
+    try {
+      ProjectContext.ofOrDefault(rawProject, rawEnv);
+      return null;
+    } catch (ProjectScopeViolationException ex) {
+      return new SingleRunError(SingleRunError.INVALID_ARGUMENT, ex.getMessage());
+    }
+  }
+
+  private static boolean isEnforceExplicitProjectEnabled() {
+    String prop = System.getProperty("qualityos.project.enforce-explicit");
+    if (prop != null && !prop.isBlank()) {
+      return Boolean.parseBoolean(prop.trim());
+    }
+    String envVar = System.getenv("QUALITYOS_PROJECT_ENFORCE_EXPLICIT");
+    return envVar != null && Boolean.parseBoolean(envVar.trim());
   }
 
   /**

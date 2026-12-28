@@ -225,6 +225,10 @@ public final class SingleRunOutputWriter {
     node.put("durationMs", output.durationMs());
     node.put("partialOutputIncomplete", output.partialOutputIncomplete());
     putInstant(node, "finishedAt", output.finishedAt());
+    if (output.projectId() != null || output.env() != null) {
+      putNullable(node, "projectId", output.projectId());
+      putNullable(node, "env", output.env());
+    }
     return node;
   }
 

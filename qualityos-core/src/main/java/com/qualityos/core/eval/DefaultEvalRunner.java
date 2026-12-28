@@ -8,6 +8,7 @@ import com.qualityos.core.filechange.FileChangeStore;
 import com.qualityos.core.filechange.TaskWorkspaceService;
 import com.qualityos.core.profile.Profile;
 import com.qualityos.core.profile.ProfileRegistry;
+import com.qualityos.core.project.ProjectContextHolder;
 import com.qualityos.core.recovery.RecoveryReasonCode;
 import com.qualityos.core.run.DefaultSingleRunService;
 import com.qualityos.core.run.RunAuditReader;
@@ -353,7 +354,8 @@ public final class DefaultEvalRunner implements EvalRunner {
               profileName,
               owner,
               coordinator.context(runId),
-              workspace.record());
+              workspace.record(),
+              ProjectContextHolder.currentOrNull());
       coordinator.publishAccepted(runId);
       String reply;
       try {
@@ -700,7 +702,10 @@ public final class DefaultEvalRunner implements EvalRunner {
         new Profile.ToolDiscoveryConfig(false, List.of()),
         Profile.DelegationConfig.DISABLED,
         base.memoryExtraction(),
-        Profile.RepeatedFailureConfig.DISABLED);
+        Profile.RepeatedFailureConfig.DISABLED,
+        base.knowledgeBases(),
+        base.mode(),
+        base.allowMemoryInQa());
   }
 
   private EvalEnvironment environment(EvalRunPlan plan, Profile base) {

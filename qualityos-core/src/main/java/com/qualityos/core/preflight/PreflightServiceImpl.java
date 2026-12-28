@@ -5,6 +5,7 @@ import com.qualityos.core.context.ContextLoader;
 import com.qualityos.core.hook.HookExecutionAuditor;
 import com.qualityos.core.profile.Profile;
 import com.qualityos.core.profile.ProfileRegistry;
+import com.qualityos.core.project.ProjectContextHolder;
 import com.qualityos.core.run.RunAuditReader;
 import com.qualityos.core.run.RunCoordinator;
 import com.qualityos.core.run.RunIds;
@@ -233,7 +234,8 @@ public final class PreflightServiceImpl implements PreflightService {
             snapshot.profile().name(),
             actor,
             coordinator.context(runId),
-            null);
+            null,
+            ProjectContextHolder.currentOrNull());
     coordinator.publishAccepted(runId);
     Thread.ofVirtual()
         .name("qualityos-preflight-" + runId)

@@ -2,6 +2,80 @@ import { t } from '../i18n'
 import type { ApiEnvelope } from '../types/api'
 
 const TOKEN_KEY = 'qualityos.admin.token'
+const PROJECT_KEY = 'qualityos.projectId'
+const ENV_KEY = 'qualityos.env'
+const SCOPE_IDENTIFIER_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/
+
+export function isValidScopeIdentifier(value: string): boolean {
+  return SCOPE_IDENTIFIER_RE.test(value.trim())
+}
+
+export function projectId(): string {
+  try {
+    const raw = window.localStorage.getItem(PROJECT_KEY)?.trim() ?? ''
+    return isValidScopeIdentifier(raw) ? raw : 'default'
+  } catch {
+    return 'default'
+  }
+}
+
+export function setProjectId(value: string): boolean {
+  const next = value.trim()
+  if (next.length === 0 || next === 'default') {
+    try {
+      window.localStorage.removeItem(PROJECT_KEY)
+    } catch {
+      // 隐私模式降级
+    }
+    return true
+  }
+  if (!isValidScopeIdentifier(next)) {
+    return false
+  }
+  try {
+    window.localStorage.setItem(PROJECT_KEY, next)
+  } catch {
+    // 隐私模式降级
+  }
+  return true
+}
+
+export function targetEnv(): string {
+  try {
+    const raw = window.localStorage.getItem(ENV_KEY)?.trim() ?? ''
+    return isValidScopeIdentifier(raw) ? raw : 'local'
+  } catch {
+    return 'local'
+  }
+}
+
+export function setTargetEnv(value: string): boolean {
+  const next = value.trim()
+  if (next.length === 0 || next === 'local') {
+    try {
+      window.localStorage.removeItem(ENV_KEY)
+    } catch {
+      // 隐私模式降级
+    }
+    return true
+  }
+  if (!isValidScopeIdentifier(next)) {
+    return false
+  }
+  try {
+    window.localStorage.setItem(ENV_KEY, next)
+  } catch {
+    // 隐私模式降级
+  }
+  return true
+}
+
+export function scopeHeaders(): Record<string, string> {
+  return {
+    'X-Project-Id': projectId(),
+    'X-Env': targetEnv(),
+  }
+}
 
 export function bearerToken(): string {
   try {
@@ -96,7 +170,7 @@ export async function request<T>(path: string, options: RequestOptions = {}): Pr
   }, timeoutMs)
 
   try {
-    const headers: Record<string, string> = { ...authHeaders() }
+    const headers: Record<string, string> = { ...authHeaders(), ...scopeHeaders() }
     // FormData must let the browser set the multipart boundary; never set Content-Type here.
     if (options.form === undefined && options.body !== undefined) {
       headers['Content-Type'] = 'application/json'

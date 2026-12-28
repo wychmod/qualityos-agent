@@ -1,5 +1,7 @@
 package com.qualityos.core.session;
 
+import com.qualityos.core.project.ProjectContext;
+import com.qualityos.core.project.ProjectContextHolder;
 import com.qualityos.core.provider.ProviderResponse;
 import com.qualityos.core.security.SessionVisibility;
 import com.qualityos.core.tool.ToolResult;
@@ -32,6 +34,8 @@ public final class Session {
   private String ownerPrincipalId;
   private SessionVisibility visibility;
   private long historyVersion;
+  private final String projectId;
+  private final String env;
 
   /**
    * 新建一个 {@code active} 空历史会话。
@@ -54,7 +58,9 @@ public final class Session {
         List.of(),
         null,
         SessionVisibility.UNPROTECTED,
-        0L);
+        0L,
+        ProjectContextHolder.current().projectId(),
+        ProjectContextHolder.current().env());
   }
 
   /**
@@ -113,6 +119,37 @@ public final class Session {
       String ownerPrincipalId,
       SessionVisibility visibility,
       long historyVersion) {
+    return rehydrate(
+        id,
+        profileName,
+        channel,
+        userId,
+        status,
+        createdAt,
+        lastActiveAt,
+        messages,
+        ownerPrincipalId,
+        visibility,
+        historyVersion,
+        ProjectContext.DEFAULT_PROJECT_ID,
+        ProjectContext.DEFAULT_ENV);
+  }
+
+  /** 从持久化态重建，含项目与环境作用域（PRD-Q02）。 */
+  public static Session rehydrate(
+      String id,
+      String profileName,
+      String channel,
+      String userId,
+      String status,
+      Instant createdAt,
+      Instant lastActiveAt,
+      List<SessionMessage> messages,
+      String ownerPrincipalId,
+      SessionVisibility visibility,
+      long historyVersion,
+      String projectId,
+      String env) {
     return new Session(
         id,
         profileName,
@@ -124,7 +161,9 @@ public final class Session {
         messages,
         ownerPrincipalId,
         visibility,
-        historyVersion);
+        historyVersion,
+        projectId,
+        env);
   }
 
   private Session(
@@ -138,7 +177,9 @@ public final class Session {
       List<SessionMessage> messages,
       String ownerPrincipalId,
       SessionVisibility visibility,
-      long historyVersion) {
+      long historyVersion,
+      String projectId,
+      String env) {
     this.id = Objects.requireNonNull(id, "id 不能为空");
     this.profileName = Objects.requireNonNull(profileName, "profileName 不能为空");
     this.channel = channel;
@@ -150,6 +191,9 @@ public final class Session {
     this.ownerPrincipalId = ownerPrincipalId;
     this.visibility = visibility == null ? SessionVisibility.UNPROTECTED : visibility;
     this.historyVersion = historyVersion;
+    this.projectId =
+        (projectId == null || projectId.isBlank()) ? ProjectContext.DEFAULT_PROJECT_ID : projectId;
+    this.env = (env == null || env.isBlank()) ? ProjectContext.DEFAULT_ENV : env;
   }
 
   public String id() {
@@ -193,6 +237,16 @@ public final class Session {
   /** 对话历史版本。每次成功保存后由存储层递增。 */
   public long historyVersion() {
     return historyVersion;
+  }
+
+  /** 所属业务项目标识（PRD-Q02）。 */
+  public String projectId() {
+    return projectId;
+  }
+
+  /** 所属目标环境标识（PRD-Q02）。 */
+  public String env() {
+    return env;
   }
 
   /** 022：存储层保存成功后回写新的历史版本，供挂起快照记录并校验恢复边界。 */

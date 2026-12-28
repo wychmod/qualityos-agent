@@ -1,6 +1,8 @@
 package com.qualityos.tool;
 
 import com.qualityos.core.profile.Profile;
+import com.qualityos.core.project.ProjectContext;
+import com.qualityos.core.project.ProjectContextHolder;
 import com.qualityos.core.tool.QualityTool;
 import com.qualityos.core.tool.ToolAttributes;
 import com.qualityos.core.tool.ToolCatalog;
@@ -40,6 +42,22 @@ public class ToolRegistry implements ToolCatalog {
 
   /** 028：工具 → 归属 MCP 服务名。非 MCP 工具不在表内。 */
   private final Map<String, String> toolOwners = new ConcurrentHashMap<>();
+
+  /** PRD-Q02：MCP 服务名 → (projectId, env) 作用域（默认 * / * 表示 SHARED）。 */
+  private final Map<String, ServerProjectScope> serverScopes = new ConcurrentHashMap<>();
+
+  private record ServerProjectScope(String projectId, String env) {
+    boolean visibleIn(ProjectContext active) {
+      if (ProjectContext.WILDCARD.equals(projectId) && ProjectContext.WILDCARD.equals(env)) {
+        return true;
+      }
+      ProjectContext effective = active == null ? ProjectContext.DEFAULT : active;
+      boolean pMatch =
+          ProjectContext.WILDCARD.equals(projectId) || projectId.equals(effective.projectId());
+      boolean eMatch = ProjectContext.WILDCARD.equals(env) || env.equals(effective.env());
+      return pMatch && eMatch;
+    }
+  }
 
   /** 028：MCP 工具集合同步的互斥锁（纯内存操作，不用 {@code synchronized} 以免与虚拟线程纪律混淆）。 */
   private final java.util.concurrent.locks.ReentrantLock mcpSyncLock =
@@ -97,8 +115,20 @@ public class ToolRegistry implements ToolCatalog {
    * @return 实际可用（成功注册且未被禁用）的工具名列表
    */
   public List<String> registerMcpTools(String serverName, List<QualityTool> serverTools) {
+    return registerMcpTools(
+        serverName, serverTools, ProjectContext.WILDCARD, ProjectContext.WILDCARD);
+  }
+
+  /** PRD-Q02：按项目与环境作用域原子同步 MCP 服务工具集合。 */
+  public List<String> registerMcpTools(
+      String serverName, List<QualityTool> serverTools, String projectId, String env) {
     mcpSyncLock.lock();
     try {
+      serverScopes.put(
+          serverName,
+          new ServerProjectScope(
+              ProjectContext.validateScopeOrWildcard("projectId", projectId),
+              ProjectContext.validateScopeOrWildcard("env", env)));
       return syncMcpTools(serverName, serverTools);
     } finally {
       mcpSyncLock.unlock();
@@ -140,21 +170,32 @@ public class ToolRegistry implements ToolCatalog {
 
   /** 028：把某服务归属的全部工具标记为不可用（保留归属，便于授权层给出 TOOL_UNAVAILABLE）。 */
   public void markServerUnavailable(String serverName) {
-    for (Map.Entry<String, String> entry : toolOwners.entrySet()) {
-      if (serverName.equals(entry.getValue())) {
-        disabledTools.add(entry.getKey());
+    mcpSyncLock.lock();
+    try {
+      for (Map.Entry<String, String> entry : toolOwners.entrySet()) {
+        if (serverName.equals(entry.getValue())) {
+          disabledTools.add(entry.getKey());
+        }
       }
+    } finally {
+      mcpSyncLock.unlock();
     }
   }
 
-  /** 028：物理移除某服务归属的全部工具（用于 removeServer）。 */
+  /** 028：物理移除某服务归属的全部工具（用于 removeServer）。先移除工具再移作用域，持有 mcpSyncLock 防止并发竞态。 */
   public void unregisterServerTools(String serverName) {
-    for (String name : List.copyOf(toolOwners.keySet())) {
-      if (serverName.equals(toolOwners.get(name))) {
-        tools.remove(name);
-        toolOwners.remove(name);
-        disabledTools.remove(name);
+    mcpSyncLock.lock();
+    try {
+      for (String name : List.copyOf(toolOwners.keySet())) {
+        if (serverName.equals(toolOwners.get(name))) {
+          tools.remove(name);
+          toolOwners.remove(name);
+          disabledTools.remove(name);
+        }
       }
+      serverScopes.remove(serverName);
+    } finally {
+      mcpSyncLock.unlock();
     }
   }
 
@@ -177,7 +218,23 @@ public class ToolRegistry implements ToolCatalog {
 
   @Override
   public boolean isAvailable(String name) {
-    return tools.containsKey(name) && !disabledTools.contains(name);
+    return tools.containsKey(name)
+        && !disabledTools.contains(name)
+        && !isBlockedByProjectScope(name);
+  }
+
+  @Override
+  public boolean isBlockedByProjectScope(String name) {
+    if (name == null) {
+      return false;
+    }
+    String owner = toolOwners.get(name);
+    if (owner == null) {
+      return false;
+    }
+    ServerProjectScope scope = serverScopes.get(owner);
+    // fail-closed：归属某 MCP 服务但作用域记录缺失时一律视作不可见，防止注销窗口或异常状态跨项目泄漏。
+    return scope == null || !scope.visibleIn(ProjectContextHolder.current());
   }
 
   public boolean contains(String name) {
@@ -199,7 +256,7 @@ public class ToolRegistry implements ToolCatalog {
     List<QualityTool> filtered = new ArrayList<>();
     for (String name : names) {
       QualityTool tool = tools.get(name);
-      if (tool != null && !disabledTools.contains(name)) {
+      if (tool != null && isAvailable(name)) {
         filtered.add(tool);
       }
     }
@@ -225,7 +282,14 @@ public class ToolRegistry implements ToolCatalog {
 
   @Override
   public List<QualityTool> toolsFor(Profile profile) {
-    return filterByNames(profile.tools());
+    if (profile == null) {
+      return List.of();
+    }
+    List<String> names = profile.tools();
+    if (profile.isQaMemoryRestricted()) {
+      names = names.stream().filter(n -> !Profile.QA_RESTRICTED_MEMORY_TOOLS.contains(n)).toList();
+    }
+    return filterByNames(names);
   }
 
   @Override

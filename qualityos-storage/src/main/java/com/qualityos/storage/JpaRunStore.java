@@ -68,6 +68,8 @@ public class JpaRunStore implements RunStore {
     entity.setUpdatedAt(record.updatedAt());
     entity.setWaitingRequestId(record.waitingRequestId());
     entity.setSuspendedStateJson(record.suspendedStateJson());
+    entity.setProjectId(record.projectId());
+    entity.setEnv(record.env());
     entity.insertAsNew();
     repository.save(entity);
   }
@@ -208,7 +210,9 @@ public class JpaRunStore implements RunStore {
         entity.getFinishedAt(),
         entity.getUpdatedAt(),
         entity.getWaitingRequestId(),
-        entity.getSuspendedStateJson());
+        entity.getSuspendedStateJson(),
+        entity.getProjectId(),
+        entity.getEnv());
   }
 
   private static RunMode mode(String value) {

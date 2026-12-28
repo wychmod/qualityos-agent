@@ -1,5 +1,6 @@
 package com.qualityos.web.security;
 
+import com.qualityos.core.project.ProjectContext;
 import com.qualityos.core.security.AuthenticationResolver;
 import com.qualityos.core.security.Principal;
 import com.qualityos.core.security.PrincipalType;
@@ -30,9 +31,15 @@ public final class WebAuthenticationResolver implements AuthenticationResolver {
   static final String CERTIFICATES = "jakarta.servlet.request.X509Certificate";
 
   private final SecurityProperties properties;
+  private final boolean enforceExplicitProject;
 
   public WebAuthenticationResolver(SecurityProperties properties) {
+    this(properties, false);
+  }
+
+  public WebAuthenticationResolver(SecurityProperties properties, boolean enforceExplicitProject) {
     this.properties = properties;
+    this.enforceExplicitProject = enforceExplicitProject;
   }
 
   @Override
@@ -73,7 +80,9 @@ public final class WebAuthenticationResolver implements AuthenticationResolver {
             token.id(),
             typeOf(token.type(), token.roles()),
             setOf(token.roles()),
-            setOf(token.allowedAgents()));
+            setOf(token.allowedAgents()),
+            resolveScopeGrant(token.allowedProjects(), enforceExplicitProject),
+            resolveScopeGrant(token.allowedEnvs(), enforceExplicitProject));
       }
     }
     return null;
@@ -103,10 +112,16 @@ public final class WebAuthenticationResolver implements AuthenticationResolver {
       throw new UnauthenticatedException("Authentication required");
     }
     Set<String> roleSet = splitRoles(roles);
-    return new Principal(principal.trim(), typeOf(null, roleSet), roleSet, Set.of());
+    return new Principal(
+        principal.trim(),
+        typeOf(null, roleSet),
+        roleSet,
+        Set.of(),
+        resolveScopeGrant(null, enforceExplicitProject),
+        resolveScopeGrant(null, enforceExplicitProject));
   }
 
-  private static Principal fromCertificate(Object attribute) {
+  private Principal fromCertificate(Object attribute) {
     if (!(attribute instanceof X509Certificate[] certificates) || certificates.length == 0) {
       return null;
     }
@@ -114,7 +129,13 @@ public final class WebAuthenticationResolver implements AuthenticationResolver {
     if (subject.isBlank()) {
       return null;
     }
-    return new Principal(subject, PrincipalType.USER, Set.of(), Set.of());
+    return new Principal(
+        subject,
+        PrincipalType.USER,
+        Set.of(),
+        Set.of(),
+        resolveScopeGrant(null, enforceExplicitProject),
+        resolveScopeGrant(null, enforceExplicitProject));
   }
 
   private static long parseEpoch(String timestamp) {
@@ -167,6 +188,14 @@ public final class WebAuthenticationResolver implements AuthenticationResolver {
       return PrincipalType.ADMIN;
     }
     return PrincipalType.USER;
+  }
+
+  private static Set<String> resolveScopeGrant(
+      java.util.Collection<String> configured, boolean enforceExplicit) {
+    if (configured == null || configured.isEmpty()) {
+      return enforceExplicit ? Set.of() : Set.of(ProjectContext.WILDCARD);
+    }
+    return Set.copyOf(configured);
   }
 
   private static Set<String> setOf(java.util.Collection<String> values) {

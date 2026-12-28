@@ -88,6 +88,8 @@ public class JpaMcpServerConfigStore implements McpServerConfigStore {
     entity.setConnectTimeoutMs(definition.connectTimeoutMs());
     entity.setReadTimeoutMs(definition.readTimeoutMs());
     entity.setCreatedBy(nullToEmpty(definition.createdBy()));
+    entity.setProjectId(definition.projectId());
+    entity.setEnv(definition.targetEnv());
     entity.setUpdatedAt(now);
     return toDefinition(repository.saveAndFlush(entity));
   }
@@ -118,7 +120,9 @@ public class JpaMcpServerConfigStore implements McpServerConfigStore {
         McpServerSource.DATABASE,
         entity.getCreatedBy(),
         entity.getCreatedAt(),
-        entity.getUpdatedAt());
+        entity.getUpdatedAt(),
+        entity.getProjectId(),
+        entity.getEnv());
   }
 
   private static String transportOf(McpServerDefinition definition) {

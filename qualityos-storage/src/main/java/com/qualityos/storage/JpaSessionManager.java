@@ -4,6 +4,8 @@ import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.qualityos.core.project.ProjectContext;
+import com.qualityos.core.project.ProjectContextHolder;
 import com.qualityos.core.security.DefaultAccessAuthorizer;
 import com.qualityos.core.security.Principal;
 import com.qualityos.core.security.SessionVisibility;
@@ -108,7 +110,7 @@ public class JpaSessionManager
    */
   @Override
   public Session getOrCreate(String channel, String userId, String profileName) {
-    String id = SessionManager.sessionId(channel, userId, profileName);
+    String id = stickySessionId(channel, userId, profileName);
     Optional<SessionEntity> existing = repository.findById(id);
     if (existing.isPresent()) {
       return restore(existing.get());
@@ -161,6 +163,19 @@ public class JpaSessionManager
         || lower.contains(DUPLICATE_ENTRY);
   }
 
+  /**
+   * 粘性会话标识（PRD-Q02）：{@code default/local} 维持原三段式 {@code channel:user:profile} 向后兼容； 非默认作用域追加 {@code
+   * projectId-env} 实例段，避免不同项目共享同一粘性或控制台会话。
+   */
+  private static String stickySessionId(String channel, String userId, String profileName) {
+    ProjectContext active = ProjectContextHolder.current();
+    if (active.isDefaultLocal()) {
+      return SessionManager.sessionId(channel, userId, profileName);
+    }
+    return SessionManager.sessionId(
+        channel, userId, profileName, active.projectId() + "-" + active.env());
+  }
+
   /** 一条尚未落库的活动会话行。时间戳在插入前写好，避免只靠 {@code @PrePersist} 填出调用方看不见的值。 */
   private static SessionEntity newActiveRow(
       String id, String channel, String userId, String profileName) {
@@ -174,6 +189,9 @@ public class JpaSessionManager
     Instant now = SessionCursorCodec.normalizeToMillis(Instant.now());
     entity.setCreatedAt(now);
     entity.setLastActiveAt(now);
+    ProjectContext active = ProjectContextHolder.current();
+    entity.setProjectId(active.projectId());
+    entity.setEnv(active.env());
     return entity;
   }
 
@@ -185,7 +203,7 @@ public class JpaSessionManager
     if (intent == OpenIntent.NEW) {
       return openNew(channel, userId, profileName, null, SessionVisibility.UNPROTECTED);
     }
-    String id = SessionManager.sessionId(channel, userId, profileName);
+    String id = stickySessionId(channel, userId, profileName);
     Optional<SessionEntity> existing = repository.findById(id);
     if (existing.isEmpty()) {
       return getOrCreate(channel, userId, profileName);
@@ -391,9 +409,18 @@ public class JpaSessionManager
     String owner = principal == null || principal.id() == null ? "" : principal.id();
     String wanted = status == null ? "" : status;
     Pageable page = PageRequest.of(0, limit, Sort.by(Sort.Direction.DESC, "lastActiveAt"));
-    // 030：试跑临时会话只经试跑报告入口按归属查询，普通列表一律排除。
+    ProjectContext active = ProjectContextHolder.current();
+    // 030 / PRD-Q02：试跑临时会话只经试跑报告入口按归属查询，普通列表一律按当前项目/环境隔离并排除。
     return repository
-        .findVisible(wanted, owner, admin, PREFLIGHT_CHANNEL, EVAL_CHANNEL, page)
+        .findVisible(
+            wanted,
+            owner,
+            admin,
+            PREFLIGHT_CHANNEL,
+            EVAL_CHANNEL,
+            active.projectId(),
+            active.env(),
+            page)
         .stream()
         .map(this::restore)
         .toList();
@@ -434,6 +461,7 @@ public class JpaSessionManager
             ? null
             : "%" + escapeLike(effective.keyword().toLowerCase(Locale.ROOT)) + "%";
     Pageable page = PageRequest.of(0, effective.limit() + 1);
+    ProjectContext active = ProjectContextHolder.current();
     List<SessionEntity> rows =
         repository.search(
             owner,
@@ -441,6 +469,8 @@ public class JpaSessionManager
             allowedAgents,
             PREFLIGHT_CHANNEL,
             EVAL_CHANNEL,
+            active.projectId(),
+            active.env(),
             effective.profileName(),
             effective.status(),
             effective.activeAfter(),
@@ -472,7 +502,9 @@ public class JpaSessionManager
         entity.getLastActiveAt(),
         readMessages(entity.getMessagesJson()).size(),
         entity.getOwnerPrincipalId(),
-        SessionVisibility.fromDb(entity.getVisibility()));
+        SessionVisibility.fromDb(entity.getVisibility()),
+        entity.getProjectId(),
+        entity.getEnv());
   }
 
   private static String escapeLike(String value) {
@@ -492,6 +524,8 @@ public class JpaSessionManager
       entity.setChannel(orEmpty(session.channel()));
       entity.setUserId(orEmpty(session.userId()));
       entity.setCreatedAt(session.createdAt());
+      entity.setProjectId(session.projectId());
+      entity.setEnv(session.env());
     }
     entity.setMessagesJson(writeMessages(session.messages()));
     entity.setStatus(session.status());
@@ -527,7 +561,9 @@ public class JpaSessionManager
         readMessages(entity.getMessagesJson()),
         entity.getOwnerPrincipalId(),
         SessionVisibility.fromDb(entity.getVisibility()),
-        entity.getHistoryVersion());
+        entity.getHistoryVersion(),
+        entity.getProjectId(),
+        entity.getEnv());
   }
 
   private String writeMessages(List<SessionMessage> messages) {

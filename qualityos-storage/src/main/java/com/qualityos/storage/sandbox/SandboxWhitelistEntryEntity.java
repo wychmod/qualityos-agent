@@ -1,5 +1,6 @@
 package com.qualityos.storage.sandbox;
 
+import com.qualityos.core.project.ProjectContext;
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
 import jakarta.persistence.GeneratedValue;
@@ -40,13 +41,26 @@ public class SandboxWhitelistEntryEntity {
   @Column(name = "updated_at", nullable = false)
   private Instant updatedAt;
 
+  @Column(name = "project_id", nullable = false, length = 64)
+  private String projectId;
+
+  @Column(name = "env", nullable = false, length = 64)
+  private String env;
+
   /** JPA 要求的无参构造。 */
   protected SandboxWhitelistEntryEntity() {}
 
   public SandboxWhitelistEntryEntity(String type, String value, String description) {
+    this(type, value, description, ProjectContext.WILDCARD, ProjectContext.WILDCARD);
+  }
+
+  public SandboxWhitelistEntryEntity(
+      String type, String value, String description, String projectId, String env) {
     this.type = type;
     this.value = value;
     this.description = description;
+    this.projectId = ProjectContext.validateScopeOrWildcard("projectId", projectId);
+    this.env = ProjectContext.validateScopeOrWildcard("env", env);
   }
 
   @PrePersist
@@ -56,6 +70,12 @@ public class SandboxWhitelistEntryEntity {
       createdAt = now;
     }
     updatedAt = now;
+    if (projectId == null || projectId.isBlank()) {
+      projectId = ProjectContext.WILDCARD;
+    }
+    if (env == null || env.isBlank()) {
+      env = ProjectContext.WILDCARD;
+    }
   }
 
   @PreUpdate
@@ -93,5 +113,21 @@ public class SandboxWhitelistEntryEntity {
 
   public Instant getUpdatedAt() {
     return updatedAt;
+  }
+
+  public String getProjectId() {
+    return projectId;
+  }
+
+  public void setProjectId(String projectId) {
+    this.projectId = projectId;
+  }
+
+  public String getEnv() {
+    return env;
+  }
+
+  public void setEnv(String env) {
+    this.env = env;
   }
 }

@@ -1,5 +1,6 @@
 package com.qualityos.storage.mcp;
 
+import com.qualityos.core.project.ProjectContext;
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
 import jakarta.persistence.Id;
@@ -58,6 +59,12 @@ public class McpServerConfigEntity {
 
   @Column(name = "updated_at", nullable = false)
   private Instant updatedAt;
+
+  @Column(name = "project_id", nullable = false, length = 64)
+  private String projectId = ProjectContext.WILDCARD;
+
+  @Column(name = "env", nullable = false, length = 64)
+  private String env = ProjectContext.WILDCARD;
 
   /** JPA 要求的无参构造。 */
   protected McpServerConfigEntity() {}
@@ -203,5 +210,21 @@ public class McpServerConfigEntity {
 
   public void setUpdatedAt(Instant updatedAt) {
     this.updatedAt = updatedAt;
+  }
+
+  public String getProjectId() {
+    return projectId == null || projectId.isBlank() ? ProjectContext.WILDCARD : projectId;
+  }
+
+  public void setProjectId(String projectId) {
+    this.projectId = ProjectContext.validateScopeOrWildcard("projectId", projectId);
+  }
+
+  public String getEnv() {
+    return env == null || env.isBlank() ? ProjectContext.WILDCARD : env;
+  }
+
+  public void setEnv(String env) {
+    this.env = ProjectContext.validateScopeOrWildcard("env", env);
   }
 }
