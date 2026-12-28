@@ -5,24 +5,25 @@
 ### `OutputSchemaSpec` (`com.qualityos.core.schema.OutputSchemaSpec`)
 - `String name`: non-blank, regex `^[a-zA-Z0-9._-]{1,128}$` (e.g. `qa.failure_triage.v1` or `custom`)
 - `String schemaVersion`: non-blank (default `"1"`)
-- `String jsonSchema`: non-blank valid JSON Schema document (compiled & validated at construction; invalid JSON or invalid schema throws `InvalidSchemaException`)
+- `String jsonSchema`: non-blank valid Draft 2020-12 JSON Schema document, max `65_536` bytes, zero external `$ref` (`http:`/`https:`/`file:`), meta-validated & compiled at construction (any violation throws `InvalidSchemaException`)
 - `boolean strict`: default `false`
 - `int maxRepairAttempts`: default `2`, range `[0, 3]` (out-of-range throws `InvalidSchemaException`)
 
 ### `StructuredOutputValidationResult` (`com.qualityos.core.schema.StructuredOutputValidationResult`)
 - `boolean valid`
 - `JsonNode parsedJson` (non-null iff `valid == true`)
-- `List<String> errors` (each formatted as `<jsonPath>: <message>`, unmodifiable, empty iff `valid == true`)
+- `List<String> errors` (each formatted as `<jsonPath>: <message>`, `List.copyOf` in compact ctor, empty iff `valid == true`)
 - `boolean strippedFence`
 
-### `RunStopReason` Addition
-- `STRUCTURED_OUTPUT_INVALID`: Terminal stop reason when `repairAttempt > maxRepairAttempts` and output still violates `OutputSchemaSpec`.
+### Failure Termination & Audit Additions (Do NOT Modify `RunStopReason`)
+- `StructuredOutputValidationException` (`com.qualityos.core.schema`): unchecked exception carrying `ERROR_CODE = "STRUCTURED_OUTPUT_INVALID"` and `List<String> validationErrors`; mapped by `RunCoordinator.reasonOf(Throwable)` to `RunStatus.FAILED` + `terminalReason = "STRUCTURED_OUTPUT_INVALID"`.
+- `RecoveryAction.STRUCTURED_OUTPUT_REPAIR` (`com.qualityos.core.recovery.RecoveryAction`): enum constant persisted to `llm_calls.recovery_action` (V19).
+- `SingleRunError.STRUCTURED_OUTPUT_INVALID = "STRUCTURED_OUTPUT_INVALID"`.
+- `SingleRunExitCode.STRUCTURED_OUTPUT_INVALID(5)` (existing codes are `0, 1, 2, 3, 124, 130`; `5` is free and documented as dedicated structured-output failure exit code).
 
-### `SingleRunExitCode` Addition
-- `STRUCTURED_OUTPUT_INVALID` -> exit code `5` (verify no collision with existing codes in `SingleRunExitCode.java`; if `5` is taken, pick the next unused positive integer and document in `acceptance-report.md`).
-
-### `ModelCapability` Addition
-- `boolean supportsStructuredOutput` (default `false` in legacy constructor overloads).
+### `ModelCapability` & `RunContext` Additions
+- `ModelCapability`: `boolean supportsStructuredOutput` (default `false` in legacy constructor overloads; also update `override(...)`).
+- `RunContext`: `volatile OutputSchemaSpec outputSchema` and `volatile JsonNode structuredOutput` (automatically propagated via 7-slot `RuntimeContextSnapshot`).
 
 ## 2. Built-in QA JSON Schemas (Draft 2020-12, `additionalProperties: false` on root)
 

@@ -13,10 +13,10 @@
 
 ### 2.1 本期必须做（In Scope）
 
-1. **Agent 质量评测引擎（`qualityos-eval` + Flyway V28）**：
+1. **Agent 质量评测引擎（`qualityos-eval` + Flyway V31）**：
    - **评测数据集管理（`eval_datasets` / `eval_cases`）**：支持按任务类型（`TEST_CASE_GEN | FAILURE_TRIAGE | AUTO_HEAL | RISK_GATE`）版本化管理黄金评测集（输入 Prompt/上下文、预期结构化字段/关键词、预期必须调用/禁止调用的工具列表、参考答案与 Rubric 评分细则）。
-   - **批量回放执行器（`EvalRunner`）**：
-     - 并发受控批量执行单个 Agent 或 Q07 工作流，全程打标 `RunMode.EVAL`（隔离正式业务数据、禁止外发正式通知、复用 030 Preflight 安全外发防护）；
+   - **批量回放执行器（`QaEvalEngineImpl`，不与 059 `com.qualityos.core.eval.DefaultEvalRunner` 撞名）**：
+     - 并发受控（复用 `qualityos.eval.concurrency`）批量执行单个 Agent 或 Q07 工作流，全程打标 `RunMode.EVAL`（隔离正式业务数据、在 `AgentService`/`LlmMemoryExtractor`/`DefaultLifecycleHookEngine` 中与 `PREFLIGHT` 同口径零提取/零真实外发，并扩展 `EvalToolGuard` 按 `ToolExecutionAttributes` 拦截所有非只读 MCP 写工具）；
      - 完整收集每条样本的 `runId`、结构化输出、审计轨迹（`llm_calls` Token/耗时/重试次数、`tool_invocations` 工具序列与拒绝次数）。
    - **双层评分器（`EvalScorer` SPI）**：
      - **确定性评分器（必跑、零成本）**：JSON Schema 合法率、必填字段完整率、工具轨迹断言（必调工具是否调用、禁调工具调用次数是否为 0）、生成测试代码语法/执行通过率（挂钩容器沙箱）、单样本 Token 预算与延迟达标率；
@@ -70,7 +70,7 @@
 
 ### H3 · 双轨迁移与 CLI 实跑
 
-- [ ] SQLite 与 PostgreSQL 双轨 `V28__agent_eval_framework.sql` 均通过迁移与外键索引验证。
+- [ ] SQLite 与 PostgreSQL 双轨 `V31__qa_eval_and_mcp_kit.sql` 均通过迁移与外键索引验证（PG 时间列为 `TIMESTAMPTZ`）。
 - [ ] 使用 Fat JAR 无 TTY 实跑 `qos-agent eval run` 与 `qos-agent mcp verify`，验证 JSON 输出结构与退出码语义。
 
 ### H4 · 全局红线核对

@@ -4,7 +4,7 @@
 >
 > **QualityOS 0.2.0 演进基线（2026-12-28，Feature `066-qualityos-slim-rebrand` / PRD-Q01 已基于上游 063 批次一次性验收落地）**：本仓库已演进为 **QualityOS 全栈测开体系的 Java 原生智能体引擎（`qualityos-agent`）**——主业服务测试自动化与质量保障流水线，同时保留普通通用 Agent 与内嵌 Vue 3 调试控制台。共 **11 个 `qualityos-*` 模块**（含 `qualityos-knowledge` V23 知识库、`qualityos-persona` 角色预设库、`evals/` 固定评测套件，以及 041–061 全部运行增强）、坐标 `com.qualityos:qualityos-agent-parent`、Java 包名 `com.qualityos.*`、配置前缀 `qualityos.*` / `QUALITYOS_*`、默认工作区 `.qualityos/qualityos.db`、CLI 命令 `qos-agent`。原课程展示资产（`website/`、`design/`、`examples/lesson31/`、`docs/sableos.md`、`docs/sable-labs.md`、`pages.yml`）、Mem0 外部记忆后端、v1 废弃定时端点与 `team_tasks` 团队看板已移除（双轨 Flyway **V24** 删表，保留 `session_todos`）。后续测开改造 PRD 总索引见 `docs/requirements/qualityos/README.md`（Q01–Q09）；独立官网 `qualityos-docs` 规划至 Phase 5 独立建仓。`.specify/memory/constitution.md` 依治理条款未由 AI 擅改。
 >
-> **当前全量门禁基线（Q01 验收，2026-12-28）**：`mvn -B clean verify` 全绿，**Surefire 2434 + Failsafe 15（合计 2449），0 失败、0 错误、skipped 3（3 项 PostgreSQL IT 本地无 PG 实库 `assumeTrue`）**。
+> **当前全量门禁基线（Q02 验收，2026-12-28，commit `54a060a1`，Flyway V25）**：`mvn -B clean verify` 全绿，**Surefire 2,449 + Failsafe 15（合计 2,464），0 失败、0 错误、skipped 3（3 项 PostgreSQL IT 本地无 PG 实库 `assumeTrue`）**；`examples/quickstart/verify.py` 离线回归全绿（OpenAPI 87 paths）。
 
 ## 1. 项目是什么
 

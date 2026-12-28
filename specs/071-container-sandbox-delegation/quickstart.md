@@ -12,7 +12,7 @@
    On a machine or CI runner with Docker running:
    ```powershell
    $env:QUALITYOS_TEST_DOCKER_ENABLED = "true"
-   mvn -B -pl qualityos-tool -am test -Dtest=DockerSandboxBackendIT
+   mvn -B -pl qualityos-tool -am verify -Dit.test=DockerSandboxBackendIT
    ```
    Confirm `docker ps -a --filter "name=qos-run-"` returns `0` leftover containers.
 3. **Acceptance Report (H5)**:

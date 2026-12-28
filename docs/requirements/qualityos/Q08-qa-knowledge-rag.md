@@ -1,6 +1,6 @@
-# PRD-Q08：测开业务知识库与混合检索模块（`qualityos-knowledge`）
+# PRD-Q08：测开业务知识库与混合检索增强（`qualityos-knowledge`）
 
-> **本 PRD 是干什么的**：新增独立 Maven 模块 **`qualityos-knowledge`**，彻底解决“测试 Agent 不懂业务上下文、只能生成泛泛空洞用例和错误归因”的根本瓶颈。提供面向测试域的专业文档解析、结构化切分与混合检索（**BM25 关键词精确匹配 + 向量语义召回 + RRF 融合排序**），原生支持 **PRD/Markdown、OpenAPI/Swagger、SQL DDL Schema、代码 Diff/接口摘要、历史缺陷库** 五类测开资产，按 `(projectId, version)` 严格隔离，并通过内置只读工具 `search_qa_knowledge` 与 REST 管理 API 对外服务。
+> **本 PRD 是干什么的**：在既有 **`qualityos-knowledge`（063 / Flyway V23）** 基础上增强测开专属解析、结构化切分与按项目隔离的混合检索（**BM25/FTS 关键词精确匹配 + 向量语义召回 + RRF 融合排序**），原生支持 **PRD/Markdown、OpenAPI/Swagger、SQL DDL Schema、代码 Diff/接口摘要、历史缺陷库** 五类测开资产，按 `(projectId, version)` 严格隔离，并通过内置只读工具 `search_qa_knowledge` 与独立 REST 管理 API（`QaKnowledgeApiController`）对外服务。
 
 ---
 
@@ -13,25 +13,25 @@
 
 ### 2.1 本期必须做（In Scope）
 
-1. **知识库核心契约（`qualityos-core/knowledge`）与实现模块（`qualityos-knowledge`）**：
-   - 依赖倒置：`KnowledgeService`、`KnowledgeRetriever`、`EmbeddingProvider`、`ChunkStore` 接口放在 `qualityos-core/knowledge/`，具体解析、切分与检索实现放在 `qualityos-knowledge/`。
+1. **知识库核心契约（`qualityos-core/knowledge`）与增强实现（`qualityos-knowledge`）**：
+   - 依赖倒置：复用既有 `EmbeddingProvider`、`ChunkStore`、`KnowledgeBaseService`，在 `qualityos-core/knowledge/` 新增 `QaKnowledgeService`、`QaDocumentType` 与 `QaKnowledgeChunkingSpi` 契约，具体领域解析、切分与检索增强实现放在既有 `qualityos-knowledge/` 模块。
    - **5 类测开领域解析切分器（Structure-Aware Chunking）**：
      - `PRD_MARKDOWN`：按标题层级（H1–H3）语义切分，每块保留完整面包屑路径（如 `下单流程 > 优惠券校验 > 边界规则`）；
      - `OPENAPI_SPEC`：按 `path + method`（每个 API Endpoint 一块，自动内联展开关联的 `$ref` Request/Response Schema），**禁止机械按字符数截断 JSON/YAML**；
      - `SQL_DDL`：按 `CREATE TABLE` 完整建表语句切分，保留表名、主键、外键与列注释；
      - `DEFECT_HISTORY`：按缺陷单结构化切分（标题、根因、影响模块、复现条件、修复 Commit、预防规则）；
      - `CODE_SUMMARY`：按类/方法签名与变更摘要切分，附带文件路径与 Commit SHA。
-2. **双路混合召回 + RRF 融合（Flyway V27）**：
-   - 新增表 `knowledge_documents`（含 `project_id`、`doc_type`、`source_key`、`version`、`content_hash`、`status`、`ingested_at`）与 `knowledge_chunks`（含 `chunk_id`、`document_id`、`project_id`、`doc_type`、`section_path`、`content`、`metadata_json`、`embedding`）。
-   - **存储双轨兼容**：
-     - PostgreSQL 部署档：使用 `pgvector` 做向量检索 + `tsvector` 做全文检索；
+2. **双路混合召回 + RRF 融合（Flyway V29，扩展既有 V23 表）**：
+   - 通过 `ALTER TABLE` 扩展既有 V23 `knowledge_bases`、`knowledge_documents`（增加 `project_id`、`doc_type`、`source_key`、`version`、`tags_json` 及部分唯一索引）与 `knowledge_chunks`（增加 `project_id`、`doc_type`、`section_path`、`version`、`metadata_json`）；自动创建 `kb_qa_<projectId>` 时同步激活固定代次 `kgen_qa_<projectId>`（写入 `active_generation_id`）。
+   - **存储双轨兼容（零强绑外部插件）**：
+     - PostgreSQL 部署档：使用内置 `tsvector` 全文检索 + `BYTEA` 向量与 063 `VectorIndexExtension` SPI（兼容标准 PostgreSQL 16 CI，不强依赖 `pgvector` 扩展）；
      - SQLite 本地/CI 轻量档：使用 `FTS5` 关键词检索 + Java 内存/BLOB 余弦相似度兜底（无外部向量库也能 100% 跑通全流程与自动化测试）。
-   - **RRF（Reciprocal Rank Fusion）**：融合两路召回排序，并支持按 `docType`、`version`、`tag` 前置元数据过滤；返回结果强制带 `sourceKey + sectionPath + score + snippet`，供 Agent 在生成用例或归因时**必须引用来源**。
+   - **RRF（Reciprocal Rank Fusion）**：融合两路召回排序，并在 SQL WHERE 层前置执行 `project_id`、`docType`、`version`、`tag` 元数据过滤；返回结果强制带 `sourceKey + sectionPath + score + snippet`，供 Agent 在生成用例或归因时**必须引用来源**。
 3. **增量更新与幂等重索引**：
-   - 同一 `(project_id, source_key)` 重新导入时对比 `content_hash`：内容未变直接幂等跳过（零 Embedding 费用）；内容变化在事务内原子替换新版本切片并作废旧切片（绝不出现“新旧两版同时被召回导致规则打架”）。
+   - 同一 `(project_id, source_key)` 重新导入时按每键 `ReentrantLock` 串行并对比 `content_hash`：内容未变直接幂等跳过（零 Embedding 费用）；内容变化在事务外算完新向量后，在短事务内按 `knowledge_embeddings -> knowledge_chunks -> knowledge_documents` 顺序原子替换并清理孤儿向量（绝不出现“新旧两版同时被召回导致规则打架”）。
 4. **内置只读工具与管理 API**：
-   - 新增内置只读并行安全工具 `search_qa_knowledge`（声明 `@ToolAttributes(readOnly = true, parallelSafe = true)`，强制从 `ProjectContext.current()` 读取 `projectId`，**不信任模型入参里的 `projectId`**，从根源杜绝 Prompt 注入跨项目套取知识）。
-   - 管理 API：`POST /api/v1/knowledge/documents`（单条/批量导入）、`GET /api/v1/knowledge/documents`、`DELETE /api/v1/knowledge/documents/{docId}`、`POST /api/v1/knowledge/search`（供调试与测试平台直接调用）。
+   - 新增内置只读并行安全工具 `search_qa_knowledge`（声明 `@ToolAttributes(readOnly = true, parallelizable = true, sideEffectClass = SideEffectClass.READ_ONLY)`，强制从 `ProjectContextHolder.current()` 读取 `projectId`，**不信任模型入参里的 `projectId`**，从根源杜绝 Prompt 注入跨项目套取知识）。
+   - 独立管理控制器 `QaKnowledgeApiController`（`@RequestMapping("/api/v1/knowledge")`，不破坏 063 `/api/v1/knowledge-bases`）：`POST /api/v1/knowledge/documents`、`GET /api/v1/knowledge/documents`、`DELETE /api/v1/knowledge/documents/{docId}`、`POST /api/v1/knowledge/search`。
 
 ### 2.2 本期明确不做（Out of Scope）
 
@@ -68,7 +68,7 @@
 
 ### H3 · 双轨迁移验证
 
-- [ ] SQLite（含 FTS5 虚表与同步触发器）与 PostgreSQL（含 `pgvector` / `tsvector`）双轨 `V27__qa_knowledge_base.sql` 均通过迁移测试。
+- [ ] SQLite（含 FTS5 虚表与同步触发器）与 PostgreSQL（含 `tsvector` + `BYTEA`/`VectorIndexExtension`）双轨 `V29__qa_knowledge_domain_rag.sql` 均通过迁移测试。
 
 ### H4 · 全局红线核对
 

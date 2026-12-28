@@ -37,7 +37,7 @@ As a QA automation engineer, I want an Agent to perform normal multi-turn tool c
 
 1. **Given** a run specifies `qa.failure_triage.v1`, **When** the model executes 1 read-only tool and then outputs valid JSON matching the schema, **Then** the run finishes `COMPLETED` with deserializable `structuredOutput` and `llm_calls = 2` (no repair turns).
 2. **Given** the model's first final text misses a required field (`category`) or uses an invalid enum, **When** `ReActLoop` validates the text and sends the exact JSON path violation list back as a repair message (`maxRepairAttempts = 2`), **Then** the repair turn is audited in `llm_calls` with `recovery_action = STRUCTURED_OUTPUT_REPAIR`, prior tools are NOT re-executed, and once valid JSON arrives the run finishes `COMPLETED`.
-3. **Given** the model keeps returning invalid JSON beyond `maxRepairAttempts`, **When** retries are exhausted, **Then** the run terminates as `FAILED` with `RunStopReason.STRUCTURED_OUTPUT_INVALID`, includes the final validation error paths, and never emits `COMPLETED`.
+3. **Given** the model keeps returning invalid JSON beyond `maxRepairAttempts`, **When** retries are exhausted, **Then** `ReActLoop` throws `StructuredOutputValidationException` so the run terminates as `RunStatus.FAILED` with `terminalReason = "STRUCTURED_OUTPUT_INVALID"` (without adding failure values to `RunStopReason`), includes the final validation error paths, and never emits `COMPLETED`.
 4. **Given** a run does NOT specify `outputSchema`, **When** it executes, **Then** existing streaming and free-text behavior remains 100% unchanged.
 
 ---
@@ -68,12 +68,12 @@ As a CI engineer integrating `qos-agent` into GitLab/GitHub Actions, I want `POS
 
 ### Functional Requirements
 
-- **FR-001**: System MUST define `OutputSchemaSpec(name, schemaVersion, jsonSchema, strict, maxRepairAttempts)` with `maxRepairAttempts` defaulting to `2` and capped at `[0, 3]`, rejecting malformed JSON Schemas at construction/ingress (`400` / zero LLM calls).
+- **FR-001**: System MUST define `OutputSchemaSpec(name, schemaVersion, jsonSchema, strict, maxRepairAttempts)` with `maxRepairAttempts` defaulting to `2` and capped at `[0, 3]`, max `jsonSchema` size `65_536` bytes, Draft 2020-12 meta-schema validation, and fail-closed blocking of external `$ref` (`http:`, `https:`, `file:`) at construction/ingress (`400` / zero LLM calls).
 - **FR-002**: System MUST provide a built-in `QaSchemaCatalog` containing 4 versioned schemas: `qa.test_plan.v1`, `qa.test_cases.v1`, `qa.failure_triage.v1`, and `qa.quality_gate.v1`, resolvable by name.
 - **FR-003**: `ProviderRequest` MUST accept an optional `OutputSchemaSpec` (preserving backward-compatible constructors) and `ModelCapability` MUST expose `boolean supportsStructuredOutput`.
-- **FR-004**: `ReActLoop` MUST validate final non-tool responses against `OutputSchemaSpec` using `json-schema-validator`, perform up to `maxRepairAttempts` bounded repair turns audited with `recovery_action = STRUCTURED_OUTPUT_REPAIR` without re-executing earlier tools, and terminate with `FAILED / STRUCTURED_OUTPUT_INVALID` on exhaustion.
-- **FR-005**: `qualityos-provider` MUST pass native `response_format` when `supportsStructuredOutput == true` (safely alongside tools) and fall back to deterministic `PromptBuilder` schema instructions when `false`.
-- **FR-006**: `AGENT.md` frontmatter (`output_schema`), `POST /api/v1/runs`, `RUN_TERMINAL` SSE event, and `qos-agent run --schema <name|file>` MUST expose `structuredOutput` as a structured JSON object (not an escaped JSON string) and return a dedicated non-zero CLI exit code on `STRUCTURED_OUTPUT_INVALID`.
+- **FR-004**: `ReActLoop` (both `runWithReason` and `runIterations`) MUST validate final non-tool responses against `OutputSchemaSpec` using `json-schema-validator`, keep failed drafts ephemeral (not polluting `sessions.messages_json`), perform up to `maxRepairAttempts` bounded repair turns audited with `RecoveryAction.STRUCTURED_OUTPUT_REPAIR` without re-executing earlier tools, and throw `StructuredOutputValidationException` -> `RunStatus.FAILED` + `terminalReason = "STRUCTURED_OUTPUT_INVALID"` on exhaustion (never `COMPLETED`).
+- **FR-005**: `qualityos-provider` (`SpringAiProviderServiceImpl` in BOTH `buildOptions` and `streamBody`) MUST pass native `response_format` when `supportsStructuredOutput == true` (safely alongside tools) and fall back to deterministic `PromptBuilder` schema instructions when `false`.
+- **FR-006**: `AGENT.md` frontmatter (`output_schema`), streaming endpoints (`POST /api/v1/sessions/{id}/runs/stream`, `POST /api/v1/agents/{name}/session/runs/stream`), message endpoint (`POST /api/v1/sessions/{id}/messages`), a new authenticated/project-scoped sync `POST /api/v1/runs`, `RUN_TERMINAL` SSE event, and `qos-agent run --schema <name|file>` MUST expose `structuredOutput` as a structured JSON object (not an escaped JSON string) and return `SingleRunExitCode.STRUCTURED_OUTPUT_INVALID` (`5`) on permanent failure.
 - **FR-007**: Runs without `outputSchema` MUST retain 100% unchanged streaming and free-text behavior.
 
 ### Key Entities

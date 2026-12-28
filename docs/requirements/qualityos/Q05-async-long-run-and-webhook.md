@@ -16,12 +16,12 @@
 ### 2.1 本期必须做（In Scope）
 
 1. **分级超时与长运行生命周期治理**：
-   - 在 `Profile` 与 Run 请求中支持可配置执行预算：`timeoutSeconds`（默认仍 60s 兼容同步调用，异步运行可配最高 1800s / 30min，上限受服务端全局配置 `qualityos.runs.max-async-timeout-seconds` 封顶）与 `maxIterations`（可配最高 50 轮，受全局上限封顶）。
-   - **长任务心跳与看门狗**：长任务执行期间每 15 秒更新 `runs.heartbeat_at`（Flyway V24）；重启对账时发现超心跳阈值仍处于 `RUNNING` 的孤儿运行自动收敛为 `ABORTED(RESTART_INTERRUPTED)`，不再卡死会话锁。
-   - **并发限流队列**：异步运行使用独立有界虚拟线程调度器 + 并发信号量（按全局与 `projectId` 限流），排队超限返回 429 + `Retry-After`，避免并发 CI 风暴把节点打垮。
-2. **异步运行受理与可靠 Webhook 回调（Flyway V24）**：
-   - 新增 `POST /api/v1/runs/async`：必需 `Idempotency-Key`（同键同载荷幂等返回已有 `runId`，同键不同载荷返回 409），可选 `callbackUrl`、`callbackHeaders`（仅允许白名单自定义头）、`externalRef`（如 `mrId`/`buildId`/`jobId`）。
-   - `callbackUrl` 受理期与投递前**双道校验**：必须通过目标 `(projectId, env)` 的 `Sandbox.enforce(HTTP_REQUEST)` 白名单 + 禁止 HTTP 自动重定向（`Redirect.NEVER`），防 SSRF。
+   - 在 `Profile` 与 Run 请求中支持可配置执行预算：`timeoutSeconds`（默认仍 60s 兼容同步调用，异步运行可配最高 1800s / 30min，上限受服务端全局配置 `qualityos.run.max-async-timeout-seconds` 封顶）与 `maxIterations`（可配最高 50 轮，受全局上限封顶，并通过 `RunContext.maxIterationsOverride` 生效到 `ReActLoop`）。
+   - **长任务心跳与看门狗**：长任务执行期间每 15 秒更新 `runs.heartbeat_at`（Flyway V27，PG 列为 `TIMESTAMPTZ`）；重启对账时发现处于 `ACCEPTED`/`RUNNING`（`heartbeat_at IS NULL` 或超心跳阈值）的孤儿运行自动收敛为 `FAILED(terminalReason=RESTART_INTERRUPTED)`（复用 018 既有 `RunStatus.FAILED` 契约），不再卡死会话锁。
+   - **并发限流队列**：异步运行使用独立有界虚拟线程调度器 + 并发信号量（按全局与 `projectId` 限流），排队超限返回 429 + `Retry-After`（幂等查重优先于信号量获取），避免并发 CI 风暴把节点打垮。
+2. **异步运行受理与可靠 Webhook 回调（Flyway V27）**：
+   - 新增 `POST /api/v1/runs/async`（经 `AccessAuthorizer` 与 `ProjectScopeRequestSupport.reconcile` 鉴权隔离，初始状态返回 `RunStatus.ACCEPTED`）：必需 `Idempotency-Key`（同键同载荷幂等返回已有 `runId`，同键不同载荷返回 409），可选 `callbackUrl`、`callbackHeaders`（仅允许 `^X-Callback-[A-Za-z0-9-]+$` 白名单头，值 ≤ 256 字符、零 CR/LF）、`externalRef`（如 `mrId`/`buildId`/`jobId`）。
+   - `callbackUrl` 受理期与投递前**双道校验**（`qualityos-core` 定义 `WebhookUrlValidator` SPI，`boot` 装配 `Sandbox.enforce(HTTP_REQUEST)`；投递线程显式打开目标 `ProjectContextHolder` 作用域）：不合规返回 403 + 禁止 HTTP 自动重定向（`Redirect.NEVER`，`3xx` 直接落 `FAILED_SANDBOX`），防 SSRF。
    - 新增表 `run_webhook_deliveries`：运行进入唯一终态（`COMPLETED`/`FAILED`/`CANCELLED`/`TIMED_OUT`）后落一条待投递记录，携带 HMAC-SHA256 签名头（`X-QualityOS-Signature` + `X-QualityOS-Timestamp` + `X-QualityOS-Delivery-Id`）异步投递；失败按指数退避重试（默认最多 5 次：5s / 15s / 60s / 300s / 900s），耗尽落 `DEAD_LETTER`，提供查询与手工重放接口 `POST /api/v1/webhooks/deliveries/{id}/replay`。
    - 同步接口仍维持短超时保护，清晰区隔“短交互”与“长任务”。
 3. **测试证据持久化归档（扩展 034 产物体系）**：
@@ -58,13 +58,13 @@
 | **TC-Q05-01** | 异步长运行 + 幂等受理 + 超过原 10 轮限制 | 调用 `POST /api/v1/runs/async`（`maxIterations=15`，带 `Idempotency-Key`）：① 同键同体并发 2 次返回同一 `runId`（`{202, 200}`）；② 同键改体返回 409；③ Mock 模型连续执行 12 轮只读工具后完成：终态 `COMPLETED`、全链路心跳被刷新、审计工具数 = 12 |
 | **TC-Q05-02** | Webhook 签名验签与失败退避重放 | 本地起真实 Mock HTTP Server：前 2 次返回 503、第 3 次返回 200；断言回调自动重试至成功、请求头 HMAC-SHA256 验签通过且与载荷字节完全匹配、投递表终态 `DELIVERED`；另测持续 500 耗尽重试落 `DEAD_LETTER`，切 200 后调 `/replay` 变为 `DELIVERED` |
 | **TC-Q05-03** | Webhook SSRF 与沙箱双道拦截 | `callbackUrl` 指向未在白名单的域名或返回 302 跳转到内网地址：受理期或投递期直接拦截（零跟随跳转、`FAILED_SANDBOX`），确保 `Redirect.NEVER` 生效 |
-| **TC-Q05-04** | 重启心跳对账防孤儿卡死 | 在真实 SQLite 写入一条 `status=RUNNING` 且 `heartbeat_at` 超过阈值的运行记录，重启启动对账：自动收敛为 `ABORTED(RESTART_INTERRUPTED)`、释放会话占用、补建一条终态 Webhook 投递记录 |
+| **TC-Q05-04** | 重启心跳对账防孤儿卡死 | 在真实 SQLite 写入一条 `status=RUNNING` 且 `heartbeat_at` 超过阈值的运行记录，重启启动对账：自动收敛为 `FAILED(RESTART_INTERRUPTED)`、释放会话占用、补建一条终态 Webhook 投递记录 |
 | **TC-Q05-05** | 永久测试证据归档与防 034 误删 | 登记 `TEST_EVIDENCE`（`PERMANENT`，绑定 `buildId=B-1001, caseId=C-42`），将发布时间设为 365 天前：调 034 清理预览返回为空/不可删、强制指定该 `artifactId` 提交清理被拒绝保留；按 `buildId=B-1001` 查询完整返回证据列表与校验和 |
 | **TC-Q05-06** | S3 兼容存储 SPI 契约测试 | 针对 `S3CompatibleBlobStore` 使用 Mock S3 端点（或本地兼容桩）验证 `put / get / head / presign / delete` 与 SHA-256 一致性，无凭证时 fail-fast 报错 |
 
 ### H3 · 双轨迁移与回归验证
 
-- [ ] SQLite 与 PostgreSQL 双轨 `V24__async_runs_webhooks_and_evidence.sql` 均通过回放与唯一索引测试。
+- [ ] SQLite 与 PostgreSQL 双轨 `V27__async_runs_webhooks_and_evidence.sql` 均通过回放与唯一索引测试（PG 时间列为 `TIMESTAMPTZ`）。
 - [ ] 回归 018（SSE/单终态）与 034（临时产物清理全部 TC-034-01~04）零退化。
 
 ### H4 · 全局红线核对

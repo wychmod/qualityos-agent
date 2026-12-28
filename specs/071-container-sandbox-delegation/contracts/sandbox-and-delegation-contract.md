@@ -27,7 +27,8 @@ qualityos:
         user: "65534:65534"
         tmpfs-size: "64m"
         default-network: "none"
-        env-networks: {}   # e.g. "order:fat": "qos-net-order-fat"
+        env-networks:
+          "[order:fat]": "qos-net-order-fat"  # Spring Boot relaxed binding requires bracketed keys for ':'
 ```
 
 ## 3. `DockerSandboxBackend` Mandatory Argv Contract
@@ -51,9 +52,9 @@ docker run --rm --name qos-run-<id>
 
 ## 4. Error & Rejection Codes
 - `SANDBOX_BACKEND_UNAVAILABLE`: Docker daemon unreachable or K8s backend unconfigured (NEVER falls back to local)
-- `IMAGE_NOT_ALLOWED`: requested or default image not matching `imageAllowlist`
-- `WORKDIR_OUTSIDE_TASK_WORKSPACE`: requested working directory escapes active `TaskWorkspace`
-- `TARGET_AGENT_NOT_ALLOWED`: target Agent not in caller's `allowed_delegates`
-- `DELEGATION_CYCLE_DETECTED`: `targetAgent` already exists in `delegation_chain`
-- `DELEGATION_DEPTH_EXCEEDED`: `delegation_chain.size() >= maxDepth`
-- `WRITE_REQUIRES_TASK_WORKSPACE`: mutating tool granted on child work order without an active `TaskWorkspace`
+- `IMAGE_NOT_ALLOWED`: requested or default image not matching `imageAllowlist` or failing `^[a-zA-Z0-9][a-zA-Z0-9._:/@-]{0,255}$` (no leading `-`)
+- `WORKDIR_OUTSIDE_TASK_WORKSPACE`: `TaskWorkspaceContext.current() == null` or canonical `toRealPath()` escapes active `TaskWorkspace` (including `/`, `/var/run/docker.sock`, `/etc`, `/proc`, `/sys`)
+- `TARGET_AGENT_NOT_ALLOWED`: target Agent not in caller's `allowed_delegates` / `allowed_targets`
+- `CYCLE_DETECTED`: existing `DelegationRejectionReason.CYCLE_DETECTED` — cross-Agent `targetProfileName` already exists in `delegationChain` (`!target.equals(parent) && chain.contains(target)`)
+- `DEPTH_LIMIT_EXCEEDED`: existing `DelegationRejectionReason.DEPTH_LIMIT_EXCEEDED` — `nextDepth > effectiveMaxDepth` (hard cap 2)
+- `WRITE_REQUIRES_TASK_WORKSPACE`: mutating tool granted on child work order without an active `TaskWorkspace` (or `GIT_WORKTREE`)

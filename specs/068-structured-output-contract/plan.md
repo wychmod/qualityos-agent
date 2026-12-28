@@ -25,7 +25,7 @@ Add schema-enforced structured output across `qualityos-core`, `qualityos-provid
 | I. JDK 21 + Spring Boot 3.x | PASS | Pure Java 21 + managed `json-schema-validator:3.0.0` |
 | II. Self-implemented ReAct loop | PASS | Validation + bounded self-repair implemented inside `ReActLoop` |
 | III. Spring AI half-only | PASS | Only uses Spring AI `ChatOptions` / `response_format` protocol translation; auto tool exec remains disabled |
-| IV. Explicit Provider mapping | PASS | `supportsStructuredOutput` added to `ModelCapability` / `BuiltinModelCapabilities` |
+| IV. Explicit Provider mapping | PASS | `supportsStructuredOutput` added to `ModelCapability` / `ConfiguredModelCapabilityRegistry` / `ProvidersProperties.ModelConfig` |
 | V–VIII. Module boundaries & audit | PASS | Every repair turn audited in `llm_calls` with `recovery_action = STRUCTURED_OUTPUT_REPAIR` |
 | IX. Demonstrable stories | PASS | `TC-Q03-01`..`06` cover unit, ReAct, REST, and fat JAR CLI |
 
@@ -44,46 +44,59 @@ qualityos-core/
     │   └── qa.quality_gate.v1.schema.json                             # NEW
     └── java/com/qualityos/core/
         ├── schema/
-        │   ├── OutputSchemaSpec.java                                  # NEW immutable record + validation
+        │   ├── OutputSchemaSpec.java                                  # NEW immutable record + Draft 2020-12 meta-validation + 64 KiB cap
         │   ├── QaSchemaCatalog.java                                   # NEW built-in registry (4 schemas)
-        │   ├── StructuredOutputValidator.java                         # NEW wrapper over networknt json-schema-validator 3.0.0
+        │   ├── StructuredOutputValidator.java                         # NEW wrapper over networknt 3.0.0 (String/InputFormat.JSON bridge, block external $ref)
         │   ├── StructuredOutputValidationResult.java                  # NEW record(valid, jsonNode, errors, strippedFence)
-        │   └── InvalidSchemaException.java                            # NEW unchecked exception -> HTTP 400
+        │   ├── InvalidSchemaException.java                            # NEW unchecked exception -> HTTP 400
+        │   └── StructuredOutputValidationException.java               # NEW unchecked exception -> RunStatus.FAILED / terminalReason=STRUCTURED_OUTPUT_INVALID
+        ├── recovery/
+        │   ├── RecoveryAction.java                                    # MODIFY: add STRUCTURED_OUTPUT_REPAIR enum constant
+        │   └── ProviderRecoveryCoordinator.java                       # MODIFY: add executeModelStep(..., RecoveryAction initialAction) overload
         ├── provider/
-        │   ├── ModelCapability.java                                   # MODIFY: add boolean supportsStructuredOutput (back-compat ctor)
+        │   ├── ModelCapability.java                                   # MODIFY: add boolean supportsStructuredOutput + override() (back-compat ctors)
         │   └── ProviderRequest.java                                   # MODIFY: add OutputSchemaSpec outputSchema (back-compat ctor)
         ├── profile/
-        │   └── Profile.java                                           # MODIFY: optional OutputSchemaSpec defaultOutputSchema
+        │   └── Profile.java                                           # MODIFY: optional OutputSchemaSpec defaultOutputSchema (preserve 17-arg Q02 ctor)
         ├── agent/
         │   └── AgentLoader.java                                       # MODIFY: parse frontmatter output_schema
         ├── prompt/
-        │   └── PromptBuilder.java                                     # MODIFY: append schema instruction when !supportsStructuredOutput
+        │   └── PromptBuilder.java                                     # MODIFY: optional ModelCapabilityRegistry ctor; append schema instruction when !supportsStructuredOutput
         ├── react/
-        │   └── ReActLoop.java                                         # MODIFY: terminal validation + bounded repair loop
+        │   └── ReActLoop.java                                         # MODIFY: BOTH runWithReason() & runIterations() terminal validation + ephemeral repair loop
         └── run/
-            ├── RunStopReason.java                                     # MODIFY: add STRUCTURED_OUTPUT_INVALID
-            ├── SingleRunRequest.java / SingleRunOutput.java           # MODIFY: schema input & JsonNode structuredOutput
-            └── SingleRunExitCode.java                                 # MODIFY: add STRUCTURED_OUTPUT_INVALID exit code (e.g., 5)
+            ├── RunContext.java                                        # MODIFY: volatile outputSchema & JsonNode structuredOutput
+            ├── RunCoordinator.java                                    # MODIFY: reasonOf(StructuredOutputValidationException) + terminalPayload structuredOutput
+            ├── SingleRunRequest.java / SingleRunOutput.java           # MODIFY: preserve 13-arg/18-arg Q02 ctors; add outputSchema & JsonNode structuredOutput
+            ├── SingleRunError.java / DefaultSingleRunService.java     # MODIFY: add STRUCTURED_OUTPUT_INVALID error & exit code 5 mapping + enrich()
+            └── SingleRunExitCode.java                                 # MODIFY: add STRUCTURED_OUTPUT_INVALID(5)
 
 qualityos-provider/src/main/java/com/qualityos/provider/
-├── BuiltinModelCapabilities.java                                      # MODIFY: mark supportsStructuredOutput on capable models
-└── SpringAiProviderService.java / (OpenAI/DashScope options mapper)   # MODIFY: pass ResponseFormat when supportsStructuredOutput
+├── ProvidersProperties.java                                           # MODIFY: ModelConfig optional Boolean supportsStructuredOutput
+├── ConfiguredModelCapabilityRegistry.java                             # MODIFY: mark supportsStructuredOutput on capable models
+└── SpringAiProviderServiceImpl.java                                   # MODIFY: pass response_format in BOTH buildOptions() AND OpenAI streamBody()
+
+qualityos-boot/src/main/java/com/qualityos/boot/react/
+└── ReactConfiguration.java                                            # MODIFY: inject ObjectProvider<ModelCapabilityRegistry> into PromptBuilder
 
 qualityos-web/src/main/java/com/qualityos/web/
-├── GlobalExceptionHandler.java                                        # MODIFY: InvalidSchemaException -> 400
-└── api/RunApiController.java + dto/*                                  # MODIFY: accept outputSchema, return structuredOutput (JsonNode)
+├── GlobalExceptionHandler.java                                        # MODIFY: InvalidSchemaException -> 400 (sanitized, bounded message)
+└── api/
+    ├── RunApiController.java + SessionApiController.java + dto/*      # MODIFY: extend StartRunRequest & SendMessageRequest/ReplyView; add sync POST /api/v1/runs with AccessAuthorizer + ProjectScopeRequestSupport.reconcile
+    └── (RUN_TERMINAL payload carries structuredOutput JsonNode)
 
-qualityos-cli/src/main/java/com/qualityos/cli/command/
-└── RunCommand.java                                                    # MODIFY: --schema <name|path>, map exit code
+qualityos-cli/src/main/java/com/qualityos/cli/
+├── command/RunCommand.java                                            # MODIFY: --schema <name|path> validated in Stage A (exit 2, mutually exclusive w/ --resume)
+└── run/SingleRunOutputWriter.java                                     # MODIFY: conditionally emit structuredOutput (when non-null) & terminalReason (only on STRUCTURED_OUTPUT_INVALID) to preserve 13/14-field contract
 ```
 
 ## Ordinary-Model Execution Guardrails
 
-1. **`json-schema-validator:3.0.0` API check**: Before writing `StructuredOutputValidator.java`, inspect the exact package/classes inside `com.networknt:json-schema-validator:3.0.0` (version 3.x uses `com.networknt.schema.SchemaRegistry` / `Schema` / `InputFormat.JSON` — verify via `javap` or Maven dependency lookup rather than guessing 1.x `JsonSchemaFactory` APIs!).
-2. **Jackson 2 vs Jackson 3**: Check which `ObjectMapper` package `qualityos-core` imports (`com.fasterxml.jackson.databind` vs `tools.jackson.databind`) and stay 100% consistent with existing `qualityos-core` code.
-3. **Zero broken existing constructors**: Add delegating constructor overloads to `ProviderRequest`, `ModelCapability`, `Profile`, `SingleRunRequest`, and `SingleRunOutput` so all 2,449+ existing tests compile untouched.
-4. **No re-execution of tools during repair**: Repair appends only a `USER` (or feedback) message containing the schema error paths and calls the provider directly inside the ReAct loop — never re-dispatches prior tool calls.
-5. **Full verification**: Run `mvn -B spotless:apply && mvn -B clean verify`.
+1. **`json-schema-validator:3.0.0` Jackson 3 bridge & SSRF guard**: Version `3.0.0` uses Jackson 3 (`tools.jackson.databind.JsonNode`) internally while `qualityos-core` uses Jackson 2 (`com.fasterxml.jackson.databind.JsonNode`). Call `SchemaRegistry.withDefaultDialect(SpecificationVersion.DRAFT_2020_12)` with `InputFormat.JSON` `String` inputs (NEVER expose `tools.jackson.*` in public signatures), configure a fail-closed `SchemaLoader` blocking all external `$ref` schemes (`http:`, `https:`, `file:`), enforce `jsonSchema.length() <= 65_536`, and validate every custom schema against the Draft 2020-12 meta-schema.
+2. **Do NOT pollute `RunStopReason`**: Per 035 FR-003, `RunStopReason` is strictly for `COMPLETED` stops. Exhausted repair MUST throw `StructuredOutputValidationException` -> `RunCoordinator.fail(...)` -> `RunStatus.FAILED` + `terminalReason = "STRUCTURED_OUTPUT_INVALID"`.
+3. **Zero broken existing constructors & CLI byte-exact contract**: Preserve ALL existing constructors (including post-Q02 17-arg `Profile`, 13-arg `SingleRunRequest`, 18-arg `SingleRunOutput`, 5-arg `StartRunRequest`, 22-arg `RunRecord`) so all **2,464+** existing tests compile and pass untouched. Keep `SingleRunOutputWriter` conditional so non-schema runs stay 13/14 fields byte-identical.
+4. **No tool replay & no history pollution during repair**: Keep invalid JSON drafts and repair feedback ephemeral in memory (append only the validated final assistant message to `Session`); pass `RecoveryAction.STRUCTURED_OUTPUT_REPAIR` into `ProviderRecoveryCoordinator.executeModelStep(...)` so `ProviderAttemptContext` is not overwritten back to `NONE`; suppress streaming raw invalid JSON drafts before validation succeeds.
+5. **Full verification**: Run `mvn -B spotless:apply && mvn -B clean verify` and aggregate counts from `qualityos-*/target/**/TEST-*.xml`.
 
 ## Complexity Tracking
 

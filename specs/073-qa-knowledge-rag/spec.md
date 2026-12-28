@@ -6,7 +6,7 @@
 
 **Status**: Ready for Implementation
 
-**Input**: PRD-Q08 (`docs/requirements/qualityos/Q08-qa-knowledge-rag.md`) — Enhance the existing `qualityos-knowledge` module (delivered in V23 with SQLite FTS5 / PostgreSQL `tsvector` + two-stage double-buffered RRF hybrid indexing) with QA-specific structure-aware parsing & chunking (`PRD_MARKDOWN`, `OPENAPI_SPEC` with `$ref` expansion, `SQL_DDL`, `DEFECT_HISTORY`, `CODE_SUMMARY`), strict `(projectId, version)` isolation & upsert-by-`sourceKey` idempotency (Flyway V30), prompt-injection-proof read-only parallel-safe tool `search_qa_knowledge`, metadata filtering (`docType`, `version`, `tag`), explicit `LEXICAL_ONLY` degradation reporting, and `/api/v1/knowledge/*` management APIs.
+**Input**: PRD-Q08 (`docs/requirements/qualityos/Q08-qa-knowledge-rag.md`) — Enhance the existing `qualityos-knowledge` module (delivered in V23 with SQLite FTS5 / PostgreSQL `tsvector` + two-stage double-buffered RRF hybrid indexing) with QA-specific structure-aware parsing & chunking (`PRD_MARKDOWN`, `OPENAPI_SPEC` with `$ref` expansion, `SQL_DDL`, `DEFECT_HISTORY`, `CODE_SUMMARY`), strict `project_id` isolation (shared across `env`s of the same project) & upsert-by-`sourceKey` idempotency (Flyway **V29**), prompt-injection-proof read-only parallelizable tool `search_qa_knowledge`, SQL WHERE metadata pre-filtering (`docType`, `version`, `tag`), explicit `LEXICAL_ONLY` degradation reporting, and `/api/v1/knowledge/*` management APIs.
 
 ## User Scenarios & Testing *(mandatory)*
 
@@ -42,7 +42,7 @@ As a QA Agent looking up exact error codes (`ERR_PAY_9001`), API paths, or parap
 
 ### User Story 3 - Project Hard Isolation, Prompt-Injection-Proof `search_qa_knowledge` Tool & Degradation Handling (Priority: P1)
 
-As a security-minded QA lead running multiple projects in `mode: qa`, I want `search_qa_knowledge` (read-only, parallel-safe) to bind strictly to `ProjectContext.current()`, ignoring any `projectId` injected by the LLM, returning `0` cross-project hits, and explicitly flagging `degradedMode = LEXICAL_ONLY` when the embedding provider is unavailable rather than fabricating scores or leaving half-written indexes.
+As a security-minded QA lead running multiple projects in `mode: qa`, I want `search_qa_knowledge` (read-only, parallelizable) to bind strictly to `ProjectContextHolder.current()`, ignoring any `projectId` injected by the LLM, returning `0` cross-project hits, and explicitly flagging `degradedMode = LEXICAL_ONLY` when the embedding provider is unavailable rather than fabricating scores or leaving half-written indexes.
 
 **Why this priority**: Prevents cross-project data leaks via Prompt Injection and ensures graceful, transparent fallback during embedding outages.
 
@@ -51,7 +51,7 @@ As a security-minded QA lead running multiple projects in `mode: qa`, I want `se
 **Acceptance Scenarios**:
 
 1. **Given** projects `order` and `payment` each ingest sensitive business rules, **When** a run in `(payment, fat)` calls `search_qa_knowledge` (even querying `order`-specific terms or passing forged project arguments), **Then** returned `order` hits = `0` and unauthorized REST tokens receive `403`.
-2. **Given** a `mode: qa` Agent generates test cases with Q03 `qa.test_cases.v1`, **When** it calls `search_qa_knowledge`, **Then** it cites returned `sourceKey`s in structured output with `0` implicit memory reads/writes.
+2. **Given** a `mode: qa` Agent (whose `Profile` explicitly declares `search_qa_knowledge` in `tools`) generates test cases with Q03 `qa.test_cases.v1`, **When** it calls `search_qa_knowledge`, **Then** it cites returned `sourceKey`s in structured output with `0` implicit memory reads/writes.
 3. **Given** the configured `EmbeddingProvider` times out or fails, **When** ingesting a new document, **Then** the transaction fails cleanly without leaving partial chunks/indexes; **When** searching with lexical fallback enabled, **Then** results return with explicit `degradedMode = LEXICAL_ONLY`.
 
 ---
@@ -67,11 +67,11 @@ As a security-minded QA lead running multiple projects in `mode: qa`, I want `se
 ### Functional Requirements
 
 - **FR-001**: System MUST enhance the existing `qualityos-knowledge` module (and `qualityos-core/knowledge/` contracts, keeping `core` zero-dependency on `knowledge`) — DO NOT create a duplicate module or recreate V23 tables.
-- **FR-002**: System MUST extend V23 tables via dual-track Flyway `V30__qa_knowledge_domain_rag.sql` adding `project_id`, `env`, `doc_type`, `source_key`, `version`, and `metadata_json` columns and indexes while preserving 100% backward compatibility with V23 data.
-- **FR-003**: System MUST implement structure-aware parsers/chunkers for `PRD_MARKDOWN`, `OPENAPI_SPEC` (with cycle-safe `$ref` expansion), `SQL_DDL`, `DEFECT_HISTORY`, and `CODE_SUMMARY`.
-- **FR-004**: System MUST enforce upsert-by-`(project_id, source_key)` idempotency (same `sha256` -> 0 embedding calls; changed content -> atomic replacement with 0 stale chunks) and perform all external `EmbeddingProvider` HTTP calls OUTSIDE DB transactions.
-- **FR-005**: System MUST support RRF hybrid search with pre/post metadata filtering (`docType`, `version`, `tag`), returning `sourceKey`, `sectionPath`, `score`, `snippet`, and explicit `degradedMode = LEXICAL_ONLY` when embedding fails during search.
-- **FR-006**: System MUST expose built-in tool `search_qa_knowledge` (`@ToolAttributes(readOnly = true, parallelSafe = true)`) reading `projectId` exclusively from `ProjectContextHolder.current()` (never trusting LLM-supplied `projectId`) and REST endpoints `POST/GET/DELETE /api/v1/knowledge/documents` and `POST /api/v1/knowledge/search` enforced by token project permissions.
+- **FR-002**: System MUST extend V23 tables via dual-track Flyway `V29__qa_knowledge_domain_rag.sql` adding `project_id`, `env`, `doc_type`, `source_key`, `version`, and `metadata_json` columns/indexes and relaxing `uk_knowledge_documents_kb_sha256` to a partial unique index `WHERE source_key IS NULL` while preserving 100% backward compatibility with V23 data. QA domain knowledge isolates by `project_id` (shared across environments `dev`/`fat`/`uat` of the same project).
+- **FR-003**: System MUST implement structure-aware parsers/chunkers for `PRD_MARKDOWN`, `OPENAPI_SPEC` (with cycle-safe `$ref` expansion, YAML `SafeConstructor` + strict `LoaderOptions`, and 5 MiB payload cap), `SQL_DDL`, `DEFECT_HISTORY` (with strict YAML/JSON limits), and `CODE_SUMMARY`.
+- **FR-004**: System MUST enforce upsert-by-`(project_id, source_key)` idempotency (same `sha256` -> 0 embedding calls; changed content -> per-key `ReentrantLock` + atomic short-tx replacement deleting `knowledge_embeddings` -> `knowledge_chunks` -> `knowledge_documents` -> `flush()` before inserting new rows with 0 stale/orphaned rows) and perform all external `EmbeddingProvider.embed(String)` HTTP calls OUTSIDE DB transactions. Auto-provisioned `kb_qa_<projectId>` MUST also create and activate `kgen_qa_<projectId>` (`status='ACTIVE'`, `generation_no=1`, `knowledge_bases.active_generation_id = 'kgen_qa_<projectId>'`).
+- **FR-005**: System MUST support RRF hybrid search with **SQL WHERE pre-filtering** (`c.project_id = ?`, optional `c.doc_type = ?`, `c.version = ?`) inside `ChunkStore`/`JdbcKnowledgeChunkStore` before `LIMIT topK` (never post-filtering in Java after truncation), returning `sourceKey`, `sectionPath`, `score`, `snippet`, and explicit `degradedMode = LEXICAL_ONLY` when embedding fails during search.
+- **FR-006**: System MUST expose built-in tool `search_qa_knowledge` (`@ToolAttributes(readOnly = true, parallelizable = true, sideEffectClass = SideEffectClass.READ_ONLY)`) reading `projectId` exclusively from `ProjectContextHolder.current()` (never trusting LLM-supplied `projectId`) and dedicated `QaKnowledgeApiController` (`@RequestMapping("/api/v1/knowledge")`) exposing `POST/GET/DELETE /api/v1/knowledge/documents` (batch max 50 docs) and `POST /api/v1/knowledge/search` enforced by `AccessAuthorizer.requireAuthenticated` + `principal.permitsProject`.
 
 ### Key Entities
 
@@ -85,11 +85,11 @@ As a security-minded QA lead running multiple projects in `mode: qa`, I want `se
 
 - **SC-001**: All 5 QA doc types preserve structural integrity with `0` truncated OpenAPI endpoints or SQL tables.
 - **SC-002**: `0` cross-project hits in `search_qa_knowledge` and REST search; `0` dual-version ghost chunks after update.
-- **SC-Q08-03**: `0` redundant embedding calls on unchanged re-imports.
+- **SC-003**: `0` redundant embedding calls on unchanged re-imports.
 - **SC-004**: `TC-Q08-01` through `TC-Q08-06` and all existing 063 `qualityos-knowledge` tests pass with `0` failures.
 
 ## Assumptions
 
 - Builds directly on existing `qualityos-knowledge` (V23) and Q02 (`067`) `ProjectContext`.
-- Flyway version is **V30** (`V30__qa_knowledge_domain_rag.sql`).
-- Uses existing SQLite FTS5 (`knowledge_chunks_fts`) + in-JVM BLOB cosine similarity on SQLite and PostgreSQL `tsvector` + vector/BLOB scoring on PostgreSQL (matching existing `JdbcKnowledgeChunkStore`).
+- Flyway version is **V29** (`V29__qa_knowledge_domain_rag.sql`), executed **before** Q07 (`072`, **V30**) so DAG order and Flyway order are both strictly monotonic.
+- Uses existing SQLite FTS5 (`knowledge_chunks_fts`) + in-JVM BLOB cosine similarity on SQLite and PostgreSQL `tsvector` + `BYTEA`/`VectorIndexExtension` scoring on PostgreSQL (matching existing `JdbcKnowledgeChunkStore`, zero `pgvector` extension required).

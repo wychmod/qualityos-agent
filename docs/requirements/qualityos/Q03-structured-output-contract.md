@@ -17,7 +17,8 @@
    - 新增 `OutputSchemaSpec(String name, String schemaVersion, String jsonSchema, boolean strict, int maxRepairAttempts)`（默认 `maxRepairAttempts = 2`，上限 3）。
    - `ProviderRequest` 新增可选字段 `OutputSchemaSpec outputSchema`（保留旧构造器兼容自由文本模式）。
    - `ModelCapability` 新增 `boolean supportsStructuredOutput`（区分“上游原生 JSON Schema 约束”与“仅提示词 + 本地校验兜底”）。
-   - `RunStopReason` 新增 `STRUCTURED_OUTPUT_INVALID`（纠偏耗尽仍不合 Schema 时明确失败终态，绝不静默返回坏数据）。
+   - 新增 `StructuredOutputValidationException`（携带失败终态码 `terminalReason = "STRUCTURED_OUTPUT_INVALID"` 与校验错误路径；**不修改** 035 仅限正常 `COMPLETED` 停机的 `RunStopReason`）；`RecoveryAction` 枚举新增 `STRUCTURED_OUTPUT_REPAIR`。
+   - `JsonSchemaValidator` 对入参自定义 Schema 强制执行 Draft 2020-12 元 Schema 校验、64 KiB 体积上限及 fail-closed 阻断外部 `$ref`（禁 `http:`/`https:`/`file:`，防 SSRF）。
 2. **Provider 协议适配（`qualityos-provider`）**：
    - 当 `outputSchema != null` 且 `ModelCapability.supportsStructuredOutput == true` 时，在 OpenAI 兼容 / DashScope 请求中透传原生 `response_format: { type: "json_schema", ... }`（注意：当本轮仍有工具调用需要执行时，遵循上游协议规范在终态合成轮或兼容模式下安全下发，不与 Tool Calling 冲突）。
    - 当上游不支持原生结构化输出时，由 `PromptBuilder` 自动附加确定性 JSON Schema 约束指令，并交由内核校验器兜底。
@@ -34,7 +35,7 @@
      - `qa.failure_triage.v1`（失败归因：分类 `PRODUCT_BUG | TEST_SCRIPT_DRIFT | ENV_FLAKY | DATA_ISSUE`、置信度、根因证据、建议动作）
      - `qa.quality_gate.v1`（质量门禁裁决：`PASS | WARN | BLOCK`、阻断项列表、覆盖率与证据引用）
 5. **API 与 CLI 透传**：
-   - `POST /api/v1/runs` 与 `AGENT.md` frontmatter 支持声明 `output_schema`（引用内置名或内联 Schema）；响应信封与 `RUN_TERMINAL` 事件附带结构化 `structuredOutput`（JSON 节点，而非转义字符串）。
+   - 在 `POST /api/v1/sessions/{id}/runs/stream`、`POST /api/v1/agents/{name}/session/runs/stream`、`POST /api/v1/sessions/{id}/messages` 以及新建同步端点 `POST /api/v1/runs`（带 `AccessAuthorizer` + `ProjectScopeRequestSupport`）和 `AGENT.md` frontmatter 中支持声明 `output_schema`（引用内置名或内联 Schema）；响应信封与 `RUN_TERMINAL` 事件附带结构化 `structuredOutput`（JSON 节点，而非转义字符串）。
    - `qos-agent run --schema qa.failure_triage.v1 --output json` 直接在结果 JSON 的 `structuredOutput` 字段输出已验通过的对象；Schema 校验最终失败时 CLI 返回专用非零退出码。
 
 ### 2.2 本期明确不做（Out of Scope）
@@ -49,7 +50,7 @@
 - **FR-Q03-01（Schema 启动/入参强校验）**：提交的自定义 JSON Schema 本身语法非法时，在受理阶段直接返回 400（零模型调用）。
 - **FR-Q03-02（工具调用与结构化终态兼容）**：Agent 在多轮 ReAct 中先正常调用多次工具（查日志、读代码、调 MCP），在最终回答轮才强制按 `OutputSchema` 校验并交付。
 - **FR-Q03-03（有界自纠与审计可追溯）**：每次格式纠偏计入 `llm_calls` 独立记录（独立 token 与耗时），且绝不重放前面已经执行过的写类工具副作用。
-- **FR-Q03-04（失败快不脏写上游）**：达到纠偏上限仍不合规时，运行必落 `FAILED` 且 `stopReason=STRUCTURED_OUTPUT_INVALID`，不允许以 `COMPLETED` 蒙混过关。
+- **FR-Q03-04（失败快不脏写上游）**：达到纠偏上限仍不合规时，运行必落 `RunStatus.FAILED` 且 `terminalReason=STRUCTURED_OUTPUT_INVALID`（不进入 `RunStopReason`），不允许以 `COMPLETED` 蒙混过关。
 - **FR-Q03-05（普通对话零侵入）**：未指定 `outputSchema` 时，所有既有自由文本流式输出（018）和普通 Agent 行为 100% 保持不变。
 
 ---

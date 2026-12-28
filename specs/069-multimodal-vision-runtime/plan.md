@@ -41,50 +41,62 @@ qualityos-core/src/main/java/com/qualityos/core/
 │   └── MediaValidationException.java        # NEW unchecked -> HTTP 400
 ├── provider/
 │   ├── ChatMessage.java                     # MODIFY: add List<ContentPart> parts (preserve String content compat)
-│   └── ModelCapability.java                 # MODIFY: add boolean supportsVision (preserve legacy ctor)
+│   └── ModelCapability.java                 # MODIFY: add boolean supportsVision + override() (preserve 6/7-arg ctors)
+├── session/
+│   ├── SessionMessage.java                  # MODIFY: optional List<ContentPart> parts (@JsonInclude(NON_EMPTY), preserve 5/6-arg ctors)
+│   └── Session.java                         # MODIFY: appendUserMessage(content, images) & preserve ToolResult attachments in SessionMessage.tool(...)
+├── agent/
+│   └── AgentService.java                    # MODIFY: overload/RunContext handoff for multimodal user images
 ├── tool/
 │   └── ToolResult.java                      # MODIFY: add List<MediaAttachment> attachments (preserve legacy ctor)
 ├── prompt/
-│   ├── TokenEstimator.java                  # MODIFY: estimateImageTokens(detailLevel) (low=85, auto=512, high=1024)
-│   └── PromptBuilder.java                   # MODIFY: include image tokens in budget; degrade older turns to text placeholders
+│   ├── TokenEstimator.java / CalibratingTokenEstimator.java # MODIFY: default estimateImageTokens(detailLevel) (low=85, auto=512, high=1024)
+│   └── PromptBuilder.java                   # MODIFY: count images in mandatory/totalInput/raw; apply retainRecentImageTurns; emit paired visual observation inside same HistoryUnit
 └── react/
-    └── ReActLoop.java                       # MODIFY: check supportsVision gate before provider call; forward ToolResult attachments
+    └── ReActLoop.java                       # MODIFY: preserve ToolResult attachments onto SessionMessage.tool(...)
 
 qualityos-storage/src/main/
 ├── resources/db/migration/
-│   ├── sqlite/V26__media_attachments.sql         # NEW
-│   └── postgresql/V26__media_attachments.sql     # NEW
+│   ├── sqlite/V26__media_attachments.sql         # NEW (created_at INTEGER, owner_principal_id TEXT)
+│   └── postgresql/V26__media_attachments.sql     # NEW (created_at TIMESTAMPTZ, session_id VARCHAR(255), owner_principal_id VARCHAR(128))
 └── java/com/qualityos/storage/media/
     ├── MediaAttachmentEntity.java                # NEW JPA entity
     ├── MediaAttachmentRepository.java            # NEW Spring Data JPA repo
-    └── LocalManagedMediaStore.java               # NEW streaming file store + JPA metadata (file I/O outside tx)
+    └── LocalManagedMediaStore.java               # NEW streaming file store + JPA metadata (file I/O outside tx; delete orphan file on DB error; toRealPath + !isSymbolicLink)
 
 qualityos-provider/src/main/java/com/qualityos/provider/
-├── BuiltinModelCapabilities.java                 # MODIFY: mark supportsVision=true on vision models (gpt-4o, gemini, qwen-vl, claude-3.5+)
-└── SpringAiMessageMapper.java                    # MODIFY: read MediaStore bytes on demand -> Spring AI Media
+├── ProvidersProperties.java                      # MODIFY: ModelConfig optional Boolean supportsVision
+├── ConfiguredModelCapabilityRegistry.java        # MODIFY: mark supportsVision=true on vision models (gpt-4o, gemini, qwen-vl, claude-3.5+)
+├── SpringAiMessageMapper.java                    # MODIFY: read MediaStore bytes on demand -> org.springframework.ai.content.Media
+└── SpringAiProviderServiceImpl.java              # MODIFY: enforce supportsVision in requireCapability() (4-arg ModelCapabilityViolationException); inject optional MediaStore; serialize OpenAI streaming appendWireMessage() image_url data URI array
 
 qualityos-tool/src/main/java/com/qualityos/tool/mcp/
-└── McpToolAdapter.java                           # MODIFY: decode MCP ImageContent -> validate -> MediaStore.save -> attach to ToolResult
+├── McpClientService.java                         # MODIFY: wire optional MediaStore & MediaSecurityValidator into McpToolAdapter (via ToolConfiguration)
+└── McpToolAdapter.java                           # MODIFY: pre-check Base64 length (anti-OOM) -> decode -> validate -> MediaStore.save -> attach to ToolResult + lightweight placeholder text (NEVER String.valueOf(ImageContent))
+
+qualityos-boot/src/main/java/com/qualityos/boot/
+├── provider/ProviderConfiguration.java           # MODIFY: inject ObjectProvider<MediaStore> into SpringAiProviderServiceImpl
+└── tool/ToolConfiguration.java                   # MODIFY: inject ObjectProvider<MediaStore> & MediaSecurityValidator into McpClientService
 
 qualityos-web/src/main/
 ├── java/com/qualityos/web/
-│   ├── api/MediaApiController.java               # NEW POST /api/v1/media (multipart), GET /api/v1/media/{mediaId}
-│   ├── api/RunApiController.java / SessionApiController.java  # MODIFY: accept optional mediaIds[]
+│   ├── api/MediaApiController.java               # NEW POST /api/v1/media (multipart + session auth), streaming GET /api/v1/media/{mediaId} (project + session/owner auth)
+│   ├── api/RunApiController.java / SessionApiController.java + dto/*  # MODIFY: mediaIds[] on StartRunRequest & SendMessageRequest (and sync POST /api/v1/runs if present); MessageView optional attachments
 │   └── GlobalExceptionHandler.java               # MODIFY: MediaValidationException -> 400
 └── frontend/src/
-    ├── api/media.ts                              # NEW upload & authenticated blob preview helper
-    └── pages/SessionsPage.vue                    # MODIFY: drag/paste upload + safe <img> thumbnails (ZERO v-html)
+    ├── api/media.ts                              # NEW upload & authenticated blob preview helper importing scopeHeaders() & bearerToken() from ./client
+    └── pages/SessionsPage.vue                    # MODIFY: drag/paste upload + safe <img> thumbnails (ZERO v-html; revoke object URLs on unmount AND session switch)
 
 qualityos-cli/src/main/java/com/qualityos/cli/command/
-└── RunCommand.java                               # MODIFY: repeatable --image <path> option
+└── RunCommand.java                               # MODIFY: repeatable --image <path> validated in Stage A (exit 2, mutually exclusive w/ --resume; preserve 13-arg SingleRunRequest ctor)
 ```
 
 ## Ordinary-Model Execution Guardrails
 
-1. **Spring AI 1.1.8 `Media` import check**: Verify the exact `Media` class (`org.springframework.ai.content.Media` vs `org.springframework.ai.model.Media`) via existing `qualityos-provider` imports or `javap` before writing `SpringAiMessageMapper` changes.
-2. **Never store Base64 in `sessions.messages_json`**: Jackson serialization of `ChatMessage` MUST serialize `ImagePart` metadata (`mediaId`, `mimeType`, `detailLevel`, `sizeBytes`, `sha256`) ONLY — bytes are loaded lazily in `SpringAiMessageMapper` via `MediaStore.openStream(mediaId)`.
-3. **File I/O outside DB transaction**: In `LocalManagedMediaStore.save(...)`, validate Magic Bytes, compute streaming SHA-256, and write temp-then-atomic-move to managed storage BEFORE inserting the JPA metadata row.
-4. **Vue security**: Use `URL.createObjectURL(blob)` fetched with Bearer token + `X-Project-Id`/`X-Env` for `<img :src>` previews (never embed tokens in query strings and never use `v-html`), and revoke object URLs on unmount.
+1. **Spring AI 1.1.8 `Media` & OpenAI Streaming Wire Path**: Use `org.springframework.ai.content.Media.builder().mimeType(MimeTypeUtils.parseMimeType(mime)).data(bytes).build()` in `SpringAiMessageMapper` AND serialize OpenAI multimodal JSON content array `[{"type":"text",...},{"type":"image_url","image_url":{"url":"data:<mime>;base64,...","detail":...}}]` in `SpringAiProviderServiceImpl.appendWireMessage(...)` (streaming path bypasses `SpringAiMessageMapper`!).
+2. **Never store Base64 in `sessions.messages_json` or `tool_invocations.result_json`**: Jackson serialization of `SessionMessage`/`ChatMessage` MUST serialize `ImagePart` metadata ONLY; `McpToolAdapter.renderContent(...)` MUST emit `[image attachment: mediaId=..., mime=..., bytes=...]` and NEVER `String.valueOf(ImageContent)`.
+3. **File I/O outside DB transaction & orphan cleanup**: In `LocalManagedMediaStore.save(...)`, validate Magic Bytes, compute streaming SHA-256, and write temp-then-atomic-move to managed storage BEFORE inserting the JPA metadata row; delete the disk file in a `catch` block if DB persistence fails. Validate `mediaId` regex `^med_[0-9a-f]{16,32}$` + `toRealPath().startsWith(root.toRealPath())` + `!Files.isSymbolicLink(resolved)`.
+4. **Vue security**: Import `scopeHeaders()` and `bearerToken()` from `./client` in `src/api/media.ts`; use `URL.createObjectURL(blob)` for `<img :src>` previews (never embed tokens in query strings and never use `v-html`), and revoke object URLs both on `onUnmounted` AND when switching sessions. Clarify blank-text-with-image consistently in `SessionsPage.vue` `canSend` and backend `ApiConstraints`.
 5. **Build & Verify**: `npm ci && npm run build` in `qualityos-web/src/main/frontend`, then `mvn -B spotless:apply && mvn -B clean verify`.
 
 ## Complexity Tracking

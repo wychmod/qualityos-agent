@@ -16,14 +16,14 @@ As a CI/CD pipeline or QA hub triggering long-running test generation or self-he
 
 **Why this priority**: Unblocks multi-minute QA workflows without holding open synchronous HTTP connections or leaking hung session locks.
 
-**Independent Test**: `TC-Q05-01` and `TC-Q05-04` pass — concurrent duplicate `Idempotency-Key` returns same `runId` (`202`/`200`), mismatched payload returns `409`, a 12-iteration run finishes `COMPLETED` with updated `heartbeat_at`, and stale `RUNNING` rows reconcile to `ABORTED(RESTART_INTERRUPTED)` on startup.
+**Independent Test**: `TC-Q05-01` and `TC-Q05-04` pass — concurrent duplicate `Idempotency-Key` returns same `runId` (`202`/`200`), mismatched payload returns `409`, a 12-iteration run finishes `COMPLETED` with updated `heartbeat_at`, and stale `RUNNING` rows reconcile to `FAILED` (`terminalReason = "RESTART_INTERRUPTED"`) on startup.
 
 **Acceptance Scenarios**:
 
 1. **Given** a caller submits `POST /api/v1/runs/async` with `Idempotency-Key: K1` and `maxIterations = 15`, **When** the exact same key+payload is submitted twice concurrently, **Then** both receive the same `runId` (`202` and `200`), and submitting `K1` with a different payload returns `409 Conflict`.
 2. **Given** a mock model runs 12 consecutive read-only tool iterations under `maxIterations = 15`, **When** it completes, **Then** the run finishes `COMPLETED` with 12 audited tool invocations and refreshed `heartbeat_at`.
-3. **Given** requested `timeoutSeconds` or `maxIterations` exceeds server caps (`qualityos.runs.max-async-timeout-seconds` / `max-iterations`), **When** submitted, **Then** the API rejects with `400 Bad Request`.
-4. **Given** a SQLite database contains a `RUNNING` row whose `heartbeat_at` is older than the orphan threshold, **When** startup reconciliation runs, **Then** it transitions to `ABORTED(RESTART_INTERRUPTED)`, releases the session lock, and enqueues a terminal webhook delivery if `callbackUrl` was registered.
+3. **Given** requested `timeoutSeconds` or `maxIterations` exceeds server caps (`qualityos.run.max-async-timeout-seconds` / `qualityos.run.max-iterations`), **When** submitted, **Then** the API rejects with `400 Bad Request`.
+4. **Given** a SQLite database contains a `RUNNING` row whose `heartbeat_at` is `NULL` or older than the orphan threshold, **When** startup reconciliation runs, **Then** it transitions to `FAILED` (`terminalReason = "RESTART_INTERRUPTED"`), releases the session lock, and enqueues a terminal webhook delivery if `callbackUrl` was registered.
 
 ---
 
@@ -39,7 +39,7 @@ As a QA platform integrating with `qualityos-agent`, I want exactly one transact
 
 1. **Given** an async run with an allowlisted `callbackUrl` finishes in any terminal state, **When** the receiver returns `503` twice and `200` on attempt 3, **Then** the dispatcher retries automatically, sends valid `X-QualityOS-Signature` / `X-QualityOS-Timestamp` / `X-QualityOS-Delivery-Id` headers matching the exact payload bytes, and marks the delivery `DELIVERED`.
 2. **Given** the receiver persistently returns `500` until max attempts are exhausted, **When** it lands in `DEAD_LETTER` and an admin calls `POST /api/v1/webhooks/deliveries/{id}/replay` after recovery, **Then** delivery succeeds and transitions to `DELIVERED`.
-3. **Given** `callbackUrl` points to a non-allowlisted host or responds with `302` redirecting to an internal host, **When** validated at ingress or delivery time, **Then** it is blocked without following redirects (`Redirect.NEVER`) and marked `FAILED_SANDBOX`.
+3. **Given** `callbackUrl` points to a non-allowlisted host or responds with `302` redirecting to an internal host, **When** validated at ingress (`403 Forbidden`) or delivery time, **Then** it is blocked without following redirects (`Redirect.NEVER`) and marked `FAILED_SANDBOX`.
 
 ---
 
@@ -60,26 +60,28 @@ As a QA engineer investigating regressions, I want screenshots, Playwright trace
 
 ### Edge Cases
 
-- What if concurrent async submissions exceed global or per-project concurrency caps? Return `429 Too Many Requests` with `Retry-After` header.
-- What if webhook secret is inspected in logs, diagnostics (031), or delivery list responses? Secret is strictly redacted (`***`) and never persisted in plaintext inside delivery rows.
-- What if callback headers include sensitive/disallowed headers like `Host` or `Authorization`? Only allowlisted custom headers (e.g., `X-Callback-*` or configured allowlist) are permitted; others return `400`.
+- What if concurrent async submissions exceed global or per-project concurrency caps? Idempotency deduplication (`200`/`409`) runs **before** semaphore acquisition; only brand-new runs exceeding concurrency caps return `429 Too Many Requests` with `Retry-After` header.
+- What if webhook secret or S3 credentials are inspected in logs, diagnostics (031), or delivery list responses? Both `qualityos.webhooks.signing-secret` and `qualityos.evidence.s3.{access-key,secret-key}` are registered in `SensitiveDataSanitizer` and strictly redacted (`***`) and never persisted in plaintext inside delivery rows.
+- What if callback headers include sensitive/disallowed headers like `Host` or `Authorization`? Only headers matching `^X-Callback-[A-Za-z0-9-]+$` (max 8 headers, value <= 256 chars, zero `\r`/`\n`) are permitted; others return `400`, and stored values are redacted in DTOs/logs.
+- What if a cross-project caller accesses another project's `deliveryId`, `runId`, or `/evidences`? All endpoints enforce `AccessAuthorizer.requireAuthenticated`, `ProjectScopeRequestSupport.reconcile(...)` (`400` header/body conflict, `403` unauthorized project), `matchesProjectScope` (`403`), and `requireRunAccess` when `runId` is specified.
 
 ## Requirements *(mandatory)*
 
 ### Functional Requirements
 
-- **FR-001**: System MUST support configurable `timeoutSeconds` (default 60s, async max 1800s) and `maxIterations` (default 10, max 50) bounded by server-side caps, rejecting over-cap requests with `400`.
-- **FR-002**: System MUST expose `POST /api/v1/runs/async` requiring `Idempotency-Key` (same key + same payload hash -> existing `runId`; same key + different payload hash -> `409`), bounded concurrency semaphore (`429` + `Retry-After`), periodic `runs.heartbeat_at` updates (default every 15s), and startup orphan reconciliation to `ABORTED(RESTART_INTERRUPTED)`.
-- **FR-003**: System MUST persist `run_webhook_deliveries` and `test_evidences` plus `runs` async/heartbeat columns via dual-track Flyway `V27__async_runs_webhooks_and_evidence.sql`.
-- **FR-004**: Every terminal run with `callbackUrl` MUST create exactly 1 `run_webhook_deliveries` outbox row, validate `callbackUrl` against active `(projectId, env)` `Sandbox.enforce(HTTP_REQUEST)` both at ingress and pre-delivery with `Redirect.NEVER` and explicit connect/read timeouts, sign with HMAC-SHA256 (`X-QualityOS-Signature`, `X-QualityOS-Timestamp`, `X-QualityOS-Delivery-Id`), retry with exponential backoff (5s/15s/60s/300s/900s, configurable for tests) into `DEAD_LETTER`, and support `POST /api/v1/webhooks/deliveries/{id}/replay`.
-- **FR-005**: System MUST extend `ArtifactCategory` with `TEST_EVIDENCE` and add `ArtifactRetentionMode.PERMANENT`, guaranteeing 034 cleanup preview and execution NEVER delete `PERMANENT` evidence.
-- **FR-006**: System MUST provide `ArtifactBlobStore` SPI with `LocalManagedBlobStore` (default) and `S3CompatibleBlobStore` (SigV4 over JDK `HttpClient`, fail-fast on missing credentials), plus `POST/GET /api/v1/evidences` queryable by `buildId`, `runId`, and `caseId`.
+- **FR-001**: System MUST support configurable `timeoutSeconds` (default 60s, async max 1800s) and `maxIterations` (default 10, max 50) bounded by server-side caps under `qualityos.run.*`, rejecting over-cap requests with `400`, and propagating `RunContext.maxIterationsOverride` into `ReActLoop` (`runWithReason` and `runIterations`).
+- **FR-002**: System MUST expose `POST /api/v1/runs/async` requiring `Idempotency-Key` (evaluating idempotency `200`/`409` BEFORE concurrency semaphores so replays are never throttled; brand-new runs return `202 Accepted` with `RunStatus.ACCEPTED`, or `429` + `Retry-After` when full), periodic `runs.heartbeat_at` updates (default every 15s inside `RunCoordinator`'s watchdog loop), and startup orphan reconciliation (`heartbeat_at IS NULL OR heartbeat_at < cutoff`) to `RunStatus.FAILED` with `terminalReason = "RESTART_INTERRUPTED"`.
+- **FR-003**: System MUST persist `run_webhook_deliveries` and `test_evidences` plus `runs` async/heartbeat columns via dual-track Flyway `V27__async_runs_webhooks_and_evidence.sql` (SQLite `INTEGER` epoch ms; PostgreSQL **`TIMESTAMPTZ`** for all `Instant` columns and `BIGINT` only for `size_bytes`).
+- **FR-004**: Every terminal run with `callbackUrl` MUST create exactly 1 `run_webhook_deliveries` outbox row (with startup catch-up for any terminal run missing its outbox row), validate `callbackUrl` via core SPI `WebhookUrlValidator` (backed by `Sandbox.enforce(HTTP_REQUEST)` in `qualityos-boot`) both at ingress (`403 Forbidden` on deny) and pre-delivery under `ProjectContextHolder.open(new ProjectContext(delivery.projectId(), delivery.env()))` with `Redirect.NEVER` (treating any `3xx` as `FAILED_SANDBOX`) and explicit connect/read timeouts, atomically CAS-claim rows (`DISPATCHING` + lease) to prevent duplicate concurrent POSTs, sign with HMAC-SHA256 (`X-QualityOS-Signature: v1=<hex>`, `X-QualityOS-Timestamp`, `X-QualityOS-Delivery-Id`), retry with configurable `Duration` backoff (`qualityos.webhooks.backoff-delays`: `5s, 15s, 60s, 300s, 900s`) into `DEAD_LETTER`, and support `POST /api/v1/webhooks/deliveries/{id}/replay`.
+- **FR-005**: System MUST extend `ArtifactCategory` with `TEST_EVIDENCE` (plus `isPermanentOnly()` and `ArtifactCategory.temporaryCategories()`) and add `ArtifactRetentionMode.PERMANENT`, guaranteeing 034 cleanup preview (`ArtifactRetentionPolicy.evaluate`) and execution (`DefaultArtifactCleanupServiceImpl.submit`, rejected up front before `store.createRun` with `409 ArtifactConflictException`) NEVER delete `PERMANENT` evidence.
+- **FR-006**: System MUST provide `ArtifactBlobStore` SPI with `LocalManagedBlobStore` (default) and `S3CompatibleBlobStore` (SigV4 over JDK `HttpClient`, fail-fast on missing credentials), plus `POST/GET /api/v1/evidences` queryable by `buildId`, `runId`, and `caseId` (using sentinel `source_run_id = "evidence:" + evidenceId` in `temporary_artifacts` when `runId` is omitted).
+- **FR-007**: All new endpoints (`POST /api/v1/runs/async`, `/api/v1/webhooks/deliveries*`, `/api/v1/evidences`) MUST enforce `AccessAuthorizer.requireAuthenticated`, `ProjectScopeRequestSupport.reconcile(...)`, project-scope ownership checks (`403`), and `requireRunAccess` when `runId` is provided.
 
 ### Key Entities
 
-- **AsyncRunRecord**: Extended `runs` row with `idempotency_key`, `request_hash`, `callback_url`, `external_ref`, `heartbeat_at`, `timeout_seconds`, `max_iterations`.
-- **WebhookDelivery**: Outbox delivery record tracking status (`PENDING | DELIVERED | RETRYING | DEAD_LETTER | FAILED_SANDBOX`), attempt count, `next_retry_at`, and last HTTP status/error.
-- **TestEvidence**: Permanent QA evidence record linking `artifact_id` to `(project_id, env, run_id, build_id, case_id, evidence_type, sha256, storage_backend, blob_key)`.
+- **AsyncRunRecord**: Extended `runs` row with `idempotency_key`, `request_hash`, `callback_url`, `external_ref`, `heartbeat_at`, `timeout_seconds`, `max_iterations` (reusing existing `RunStatus.ACCEPTED` / `RUNNING` / `COMPLETED` / `FAILED` / `CANCELLED` / `TIMED_OUT`).
+- **WebhookDelivery**: Outbox delivery record tracking status (`PENDING | DISPATCHING | DELIVERED | RETRYING | DEAD_LETTER | FAILED_SANDBOX`), attempt count, `next_retry_at`, and last HTTP status/error.
+- **TestEvidence**: Permanent QA evidence record linking unique `artifact_id` to `(project_id, env, run_id, build_id, case_id, evidence_type, sha256, storage_backend, blob_key)`.
 
 ## Success Criteria *(mandatory)*
 
@@ -92,6 +94,7 @@ As a QA engineer investigating regressions, I want screenshots, Playwright trace
 
 ## Assumptions
 
-- Depends on Q02 (`067`) for `(projectId, env)` scoping and sandbox rules.
+- Depends on Q02 (`067`) for `(projectId, env)` scoping, `AccessAuthorizer`, and sandbox rules.
+- Soft integration with Q03 (`068`): `outputSchema` / `structuredOutput` fields on async run requests and webhook payloads are optional/nullable so Q05 can execute independently or attach structured output when Q03 is present.
 - Flyway version is **V27** (`V27__async_runs_webhooks_and_evidence.sql`).
 - `S3CompatibleBlobStore` uses JDK 21 `java.net.http.HttpClient` + lightweight AWS SigV4 signing (no heavy AWS SDK v2 dependency required, keeping fat JAR lean and CVE-free).

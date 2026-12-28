@@ -13,7 +13,10 @@ nodes:
   - id: collect_diff
     type: DETERMINISTIC_TOOL_NODE
     toolName: shell
-    toolArgs: { command: "git diff --stat" }
+    toolArgs:
+      executable: git
+      arguments: ["diff", "--stat"]
+    captureFailureAsOutput: true
   - id: plan_tests
     type: AGENT_NODE
     agentName: qa-planner
@@ -37,17 +40,26 @@ retryEdges:
 ```
 
 ## 2. REST API Contract (5-field `ApiResponse`)
+> All endpoints MUST enforce `AccessAuthorizer.requireAuthenticated`, `ProjectScopeRequestSupport.reconcile`, `DefaultAccessAuthorizer.matchesProjectScope` (`403` on cross-project `workflowRunId`), and `@SuppressFBWarnings("SPRING_ENDPOINT")`.
 
-- `POST /api/v1/workflows`: Register/validate custom YAML/JSON workflow definition (`400` on invalid graph/cycle/missing ref).
+- `POST /api/v1/workflows`: Register/validate custom YAML/JSON workflow definition (`checkAgentExists=true`; `400` on invalid graph/cycle/missing Agent or Schema).
 - `GET /api/v1/workflows`: List built-in + project custom workflow definitions.
-- `POST /api/v1/workflows/{name}/runs`: Start workflow (sync or `async: true` with optional `callbackUrl` via Q05 outbox, `vars`, `maxTotalTokens`, `maxTimeoutSeconds`).
-- `GET /api/v1/workflow-runs/{workflowRunId}`: Returns run status, aggregated `usage`, final `output`, and ordered `nodeExecutions[]` (with `childRunId`).
-- `POST /api/v1/workflow-runs/{workflowRunId}/cancel`: Cancels in-flight nodes & child runs; marks downstream nodes `SKIPPED`.
-- `POST /api/v1/workflow-runs/{workflowRunId}/resume`: Resumes failed/cancelled run, skipping all already `SUCCEEDED` nodes.
+- `POST /api/v1/workflows/{name}/runs`: Start workflow (sync or `async: true` with optional `callbackUrl` validated via `WebhookUrlValidator` -> `403` on deny, `vars` including optional `agentOverrides`, `maxTotalTokens`, `maxTimeoutSeconds`).
+- `GET /api/v1/workflow-runs?status=&workflowName=&limit=`: List project/env-scoped workflow runs for Vue `/admin/workflows` page.
+- `GET /api/v1/workflow-runs/{workflowRunId}`: Returns run status, aggregated `usage`, final `output`, and ordered `nodeExecutions[]` (with `childRunId`); `403` if outside caller's project scope.
+- `POST /api/v1/workflow-runs/{workflowRunId}/cancel`: Cancels in-flight nodes & child runs; marks downstream nodes `SKIPPED`; `403` if outside caller's project scope.
+- `POST /api/v1/workflow-runs/{workflowRunId}/resume`: Resumes failed/cancelled run, skipping all already `SUCCEEDED` nodes; `403` if outside caller's project scope.
 
-## 3. CLI Contract
+## 3. CLI Contract (`qos-agent workflow run`)
 
 ```bash
 qos-agent workflow run <name> --vars '{"buildId":"B-1001"}' --project order --env fat --output json
 ```
-- Exit code `0` on `SUCCEEDED`; non-zero on `FAILED` / `CANCELLED` / `BUDGET_EXCEEDED` / invalid args; pure JSON on stdout.
+- Stage-A `--project` / `--env` validation honors `qualityos.project.enforce-explicit` (identical to `RunCommand`).
+- Pure JSON emitted ONLY on `stdout` (logs/diagnostics routed to `stderr`); injectable `WorkflowRunner` test seam in `qualityos-cli`.
+- Pinned `WorkflowExitCode`:
+  - `0`: `SUCCEEDED`
+  - `1`: `FAILED` or `BUDGET_EXCEEDED`
+  - `2`: `INPUT_ERROR` (invalid flags/JSON/unknown workflow)
+  - `124`: `TIMED_OUT`
+  - `130`: `CANCELLED`

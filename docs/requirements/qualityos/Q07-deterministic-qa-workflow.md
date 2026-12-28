@@ -20,8 +20,8 @@
      - `DETERMINISTIC_TOOL_NODE`：**零 LLM Token** 直接调用指定确定性工具/MCP/容器命令（如跑 `mvn test`、跑 `playwright test`、拉取 Git Diff、计算覆盖率）；
      - `CONDITION_GATE_NODE`：基于上一节点结构化 JSON 字段（如 `exitCode == 0` 或 `triage.category == "TEST_SCRIPT_DRIFT"`）做确定性路由分支；
      - `PARALLEL_BRANCH_NODE`：在有界虚拟线程上并行执行多个只读/隔离节点（如同时跑接口测试与安全扫描），汇聚后继续。
-   - **全局预算与断点状态持久化（Flyway V26）**：
-     - 新增表 `workflow_definitions`、`workflow_runs`、`workflow_node_executions`；
+   - **全局预算与断点状态持久化（Flyway V30）**：
+     - 新增表 `workflow_definitions`、`workflow_runs`、`workflow_node_executions`（PG 时间列使用 `TIMESTAMPTZ`）；
      - 每个节点完成后持久化结构化输入/输出快照、耗时、子 `runId` 与状态（`PENDING | RUNNING | SUCCEEDED | FAILED | SKIPPED | CANCELLED`）；
      - 支持**单次工作流级总超时 + 总 Token 预算**，任一超限立刻中止后续节点并走统一失败收口；
      - 支持从指定失败节点**断点续跑（Resume）**，跳过已成功的前置节点避免重复烧 Token。
@@ -32,7 +32,7 @@
    - `Auto-Heal`：`定位失败用例与变更 Diff(Tool)` → `Healer Agent(Worktree 修补)` → `沙箱复跑验证(Tool, 最多 3 次)` → 失败自动回滚快照（025），成功产出补丁 Diff；
    - `Release-Risk-Gate`：并行汇合单测/接口/UI/安全/性能结果 → `Risk Analyst Agent(qa.quality_gate.v1)` → 输出 `PASS | WARN | BLOCK` 裁决。
 3. **API、CLI 与 Vue 调试台只读视图**：
-   - `POST /api/v1/workflows/{name}/runs`（同步/异步 + Webhook 回调）、`GET /api/v1/workflow-runs/{workflowRunId}`（含逐节点执行明细与子 `runId` 链接）、`POST /api/v1/workflow-runs/{id}/cancel`、`POST /api/v1/workflow-runs/{id}/resume`。
+   - `POST /api/v1/workflows/{name}/runs`（同步/异步 + Webhook 回调，经 `AccessAuthorizer` + `ProjectScopeRequestSupport` + `Sandbox.enforce` 校验）、`GET /api/v1/workflow-runs`（按当前作用域分页列出）、`GET /api/v1/workflow-runs/{workflowRunId}`（含逐节点执行明细与子 `runId` 链接，跨项目返回 403）、`POST /api/v1/workflow-runs/{id}/cancel`、`POST /api/v1/workflow-runs/{id}/resume`。
    - `qos-agent workflow run <name> --vars <json> --output json` 支持直接在 CI 跑整条测开流水线。
    - Vue 控制台新增轻量化只读页面/抽屉展示工作流节点状态与每步输入输出，便于测开调试流水线。
 
@@ -71,7 +71,7 @@
 
 ### H3 · 双轨迁移与前端构建
 
-- [ ] SQLite 与 PostgreSQL 双轨 `V26__qa_workflows.sql` 均通过回放与外键约束测试。
+- [ ] SQLite 与 PostgreSQL 双轨 `V30__qa_workflows.sql` 均通过回放与外键约束测试（PG 使用 `TIMESTAMPTZ`）。
 - [ ] 前端重建 `npm ci && npm run build` 通过，调试台可正常渲染工作流运行明细。
 
 ### H4 · 全局红线核对

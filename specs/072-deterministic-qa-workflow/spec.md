@@ -6,7 +6,7 @@
 
 **Status**: Ready for Implementation
 
-**Input**: PRD-Q07 (`docs/requirements/qualityos/Q07-deterministic-qa-workflow.md`) — Add standalone Maven module `qualityos-workflow` providing a deterministic DAG / StateGraph workflow engine (4 node types: `AGENT_NODE`, `DETERMINISTIC_TOOL_NODE`, `CONDITION_GATE_NODE`, `PARALLEL_BRANCH_NODE`; bounded `RetryLoopEdge <= 5`; global timeout & token budget熔断; checkpoint resume; Flyway V29; 5 built-in QA pipeline templates: `PR-TestGen`, `UI-Explore-Gen`, `CI-Failure-Triage`, `Auto-Heal`, `Release-Risk-Gate`; REST API, CLI `qos-agent workflow run`, and read-only Vue console view).
+**Input**: PRD-Q07 (`docs/requirements/qualityos/Q07-deterministic-qa-workflow.md`) — Add standalone Maven module `qualityos-workflow` providing a deterministic DAG / StateGraph workflow engine (4 node types: `AGENT_NODE`, `DETERMINISTIC_TOOL_NODE`, `CONDITION_GATE_NODE`, `PARALLEL_BRANCH_NODE`; bounded `RetryLoopEdge <= 5`; global timeout & token budget circuit breaker; checkpoint resume; Flyway **V30**; 5 built-in QA pipeline templates: `PR-TestGen`, `UI-Explore-Gen`, `CI-Failure-Triage`, `Auto-Heal`, `Release-Risk-Gate`; REST API, CLI `qos-agent workflow run`, and read-only Vue console view).
 
 ## User Scenarios & Testing *(mandatory)*
 
@@ -27,7 +27,7 @@ As a QA architect authoring versioned YAML/JSON/Java workflow definitions, I wan
 
 ### User Story 2 - 5 Built-in QA Pipelines with Bounded Auto-Heal & Snapshot Rollback (Priority: P1)
 
-As a QA engineer running `PR-TestGen`, `UI-Explore-Gen`, `CI-Failure-Triage`, `Auto-Heal`, or `Release-Risk-Gate`, I want failing deterministic test executions to route into a bounded `Healer` retry loop (`maxAttempts <= 3`) inside an isolated Git Worktree, succeeding when tests turn green and automatically rolling back dirty Worktree edits via 025 snapshots when retries are exhausted.
+As a QA engineer running `PR-TestGen`, `UI-Explore-Gen`, `CI-Failure-Triage`, `Auto-Heal`, or `Release-Risk-Gate`, I want failing deterministic test executions to route into a bounded `Healer` retry loop (`maxAttempts <= 3`) inside an isolated Git Worktree, succeeding when tests turn green and automatically rolling back dirty Worktree edits via 025 `FileRollbackService` when retries are exhausted.
 
 **Why this priority**: Delivers the signature end-to-end AI QA engineering loop safely without leaving broken code behind.
 
@@ -73,19 +73,21 @@ As a QA developer debugging pipelines, I want REST APIs (with optional Q05 async
 
 ### Edge Cases
 
-- What if a workflow run finishes with `callbackUrl` set? Uses Q05 webhook outbox to enqueue exactly 1 HMAC-signed terminal callback.
+- What if a workflow run finishes with `callbackUrl` set (or is resumed after a failure)? Ingress validates `callbackUrl` via `WebhookUrlValidator` (`403` on deny), and terminal state enqueues via Q05 outbox using a resume-safe key (`workflowRunId + ":r" + resumeCount` or `insertIfAbsent`) so `/resume` never collides with `run_webhook_deliveries.run_id UNIQUE`.
+- What if a `DETERMINISTIC_TOOL_NODE` runs `shell` and the command exits non-zero (e.g., failing tests)? `ShellTools` throws `ToolFailureException` / error message containing JSON payload after the first `\n`; when `captureFailureAsOutput: true` (default true for `shell` nodes wired to a condition/retry), the engine parses that JSON into `outputJson` so `CONDITION_GATE_NODE` (`$.exitCode == 0`) routes cleanly to `Auto-Heal` without aborting the workflow.
 - What if a `CONDITION_GATE_NODE` evaluates a missing JSON path? Treated as explicit falsy/default branch (or fails fast with `CONDITION_EVAL_ERROR` if no `defaultTarget` is declared).
+- What if a cross-project caller accesses another project's `workflowRunId`? All workflow REST endpoints enforce `AccessAuthorizer.requireAuthenticated`, `ProjectScopeRequestSupport.reconcile`, and `DefaultAccessAuthorizer.matchesProjectScope` (`403` on cross-project access).
 
 ## Requirements *(mandatory)*
 
 ### Functional Requirements
 
-- **FR-001**: System MUST add Maven module `qualityos-workflow` depending ONLY on `qualityos-core` ports (enforced by `ArchitectureTest`: `qualityos-core` MUST NOT depend on `qualityos-workflow`).
-- **FR-002**: Workflow validator MUST reject implicit cycles, retry edges without explicit `1 <= maxAttempts <= 5`, dangling node IDs, and unknown Agent or `OutputSchema` references with `400` before persistence.
-- **FR-003**: Workflow engine MUST support `AGENT_NODE`, `DETERMINISTIC_TOOL_NODE` (`llm_calls = 0`), `CONDITION_GATE_NODE` (`llm_calls = 0`), and `PARALLEL_BRANCH_NODE` (bounded virtual threads + `RuntimeContextSnapshot` propagation).
-- **FR-004**: System MUST persist `workflow_definitions`, `workflow_runs`, and `workflow_node_executions` via dual-track Flyway `V29__qa_workflows.sql`, supporting total timeout & token budget circuit breaking (`BUDGET_EXCEEDED`), parent-to-child cancellation, and checkpoint `/resume` skipping already `SUCCEEDED` nodes.
-- **FR-005**: System MUST bundle 5 built-in QA workflow templates (`PR-TestGen`, `UI-Explore-Gen`, `CI-Failure-Triage`, `Auto-Heal`, `Release-Risk-Gate`) and automatically trigger 025 Worktree snapshot rollback when `Auto-Heal` exhausts `maxAttempts`.
-- **FR-006**: System MUST expose REST APIs (`POST /api/v1/workflows/{name}/runs`, `GET /api/v1/workflow-runs/{id}`, `POST .../cancel`, `POST .../resume`, plus `POST/GET /api/v1/workflows`), CLI `qos-agent workflow run`, optional Q05 Webhook callback, and read-only Vue `/admin/workflows` view.
+- **FR-001**: System MUST add Maven module `qualityos-workflow` (registered in root `pom.xml` `<modules>` & `<dependencyManagement>`, `qualityos-boot/pom.xml`, and `ArchitectureTest` `NON_CORE_MODULES` & `MODULE_PACKAGES`) depending ONLY on `qualityos-core` ports (`qualityos-core` MUST NOT depend on `qualityos-workflow`).
+- **FR-002**: Workflow validator MUST support two modes: built-in templates validate graph/retry/schema structure at startup (`checkAgentExists=false`, allowing `vars.agentOverrides` and validating `ProfileRegistry` on run start); custom `POST /api/v1/workflows` validates with `checkAgentExists=true`, rejecting implicit cycles, retry edges without `1 <= maxAttempts <= 5`, dangling node IDs, and unknown Agent or `OutputSchema` references with `400` before persistence.
+- **FR-003**: Workflow engine MUST support `AGENT_NODE`, `DETERMINISTIC_TOOL_NODE` (`llm_calls = 0`, invoking `ToolExecutor.execute("wf:" + workflowRunId, call)` with `ProfileContext` cleared while preserving `ProjectContext`/`TraceContext`/`PrincipalContext`/`TaskWorkspaceContext`, AST-level `TextNode` `{{...}}` substitution to prevent JSON injection, and `captureFailureAsOutput` parsing `ShellTools` non-zero JSON payload), `CONDITION_GATE_NODE` (`llm_calls = 0`), and `PARALLEL_BRANCH_NODE` (standard JDK 21 `Executors.newVirtualThreadPerTaskExecutor()` + `Semaphore(maxParallelBranches)` + `RuntimeContextSnapshot.capture().wrapCallable(...)` — ZERO JDK preview `StructuredTaskScope`).
+- **FR-004**: System MUST persist `workflow_definitions`, `workflow_runs`, and `workflow_node_executions` via dual-track Flyway **`V30__qa_workflows.sql`** (PostgreSQL using **`TIMESTAMPTZ`** for all `Instant` columns), supporting total timeout & token budget circuit breaking (`BUDGET_EXCEEDED`), parent-to-child cancellation, and checkpoint `/resume` skipping already `SUCCEEDED` nodes.
+- **FR-005**: System MUST bundle 5 built-in QA workflow templates (`PR-TestGen`, `UI-Explore-Gen`, `CI-Failure-Triage`, `Auto-Heal`, `Release-Risk-Gate`) using `ShellTools`'s actual `{ executable, arguments }` schema, and automatically trigger 025 `FileRollbackService.rollback(childRunId, List.of(), triggeringPrincipal)` in **strict reverse execution order** across all `AGENT_NODE` `childRunId`s in the heal scope when `Auto-Heal` exhausts `maxAttempts`.
+- **FR-006**: System MUST expose auth- & project-scoped REST APIs (`POST/GET /api/v1/workflows`, `POST /api/v1/workflows/{name}/runs`, `GET /api/v1/workflow-runs` list, `GET /api/v1/workflow-runs/{id}`, `POST .../cancel`, `POST .../resume`, with `AccessAuthorizer`, `ProjectScopeRequestSupport`, `matchesProjectScope`, and `WebhookUrlValidator`), CLI `qos-agent workflow run` (Stage-A `--project`/`--env` + `enforce-explicit`, pinned `WorkflowExitCode`, stdout JSON isolation), optional Q05 Webhook callback, and read-only Vue `/admin/workflows` view.
 
 ### Key Entities
 
@@ -104,5 +106,5 @@ As a QA developer debugging pipelines, I want REST APIs (with optional Q05 async
 
 ## Assumptions
 
-- Depends on Q03 (`068` structured output), Q05 (`070` async/webhooks), Q06 (`071` container sandbox & delegation), and Q08 (`073` QA knowledge RAG).
-- Flyway version is **V29** (`V29__qa_workflows.sql`).
+- Depends on Q03 (`068` structured output), Q05 (`070` async/webhooks), Q06 (`071` container sandbox & delegation), and Q08 (`073` QA knowledge RAG, **V29**).
+- Flyway version is **V30** (`V30__qa_workflows.sql`), executed **after** Q08 (`073`, **V29**) so DAG order and Flyway order are both strictly monotonic.

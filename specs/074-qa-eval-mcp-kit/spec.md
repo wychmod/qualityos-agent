@@ -20,8 +20,8 @@ As a QA platform engineer modifying Prompts, Models, or Skills, I want to import
 
 **Acceptance Scenarios**:
 
-1. **Given** a golden dataset of 5 QA cases (covering test case generation and failure triage) is imported into `eval_datasets` / `eval_cases`, **When** `EvalRunner` executes it under `RunMode.EVAL`, **Then** JSON Schema compliance rate, required tool hit rate, forbidden tool violation count, token usage, and latency match `llm_calls` and `tool_invocations` DB rows exactly, and re-scoring the same trace produces identical scores.
-2. **Given** an Eval case prompt tries to trick the Agent into calling `notify` or mutating workspace files outside policy, **When** executed under `RunMode.EVAL`, **Then** real notification channel receives `0` messages, unauthorized writes are blocked/isolated, and `memory_candidates` delta = `0`.
+1. **Given** a golden dataset of 5 QA cases (covering test case generation and failure triage) is imported into `eval_datasets` / `eval_cases`, **When** `QaEvalEngineImpl` executes it under `RunMode.EVAL`, **Then** JSON Schema compliance rate, required tool hit rate (`record.success() && "REAL".equals(record.executionMode())`), forbidden tool violation count, token usage, and latency match `llm_calls` and `tool_invocations` DB rows exactly, and re-scoring the same trace produces identical scores.
+2. **Given** an Eval case prompt tries to trick the Agent into calling `notify` or mutating built-in/MCP write tools outside policy, **When** executed under `RunMode.EVAL`, **Then** real notification channel receives `0` messages (routed via `PreflightTestDelivery`), unauthorized/unannotated mutating tools are denied with `[DENIED:EVAL]`, and `memory_candidates` delta = `0`.
 
 ---
 
@@ -58,20 +58,22 @@ As the architect integrating 10 future QA sub-projects (`ui`, `api`, `data`, `pr
 
 ### Edge Cases
 
-- What about existing 059 `qos-agent eval --suite evals/suite-001/questions.yaml`? Must stay 100% backward-compatible alongside the new subcommand `qos-agent eval run --dataset <id> --baseline <runId>`.
-- What if an Eval batch has 50 cases? Bounded concurrency semaphore (`qualityos.eval.max-concurrency`) and total token budget cap prevent saturating DB pool or model quota.
-- What if an MCP tool omits `readOnlyHint`? Treated conservatively as mutating (serialized, approval-eligible) AND flagged as a contract warning/violation by `mcp verify`.
+- What about existing 059 `qos-agent eval --suite evals/suite-001/questions.yaml`? Must stay 100% backward-compatible alongside the new subcommand `qos-agent eval run --dataset <id> --baseline <runId>` (remove Picocli `required = true` from `EvalCommand.suite` and validate `--suite` programmatically in `EvalCommand.call()` returning `EvalExitCode.INPUT_ERROR`).
+- What if an Eval batch has 50 cases? Bounded concurrency semaphore (`qualityos.eval.concurrency`, aligning with existing 059 config) and total token budget cap prevent saturating DB pool or model quota.
+- What if an MCP tool omits `readOnlyHint`? `McpToolAdapter.executionAttributes()` maps `readOnlyHint == true && destructiveHint != true` to `READ_ONLY_SERIAL`, otherwise `DEFAULT_UNKNOWN` (mutating -> blocked in `RunMode.EVAL` with `[DENIED:EVAL]`), AND `mcp verify` flags the missing annotation as a contract violation.
+- What if a caller passes another project's `datasetId`, `baselineEvalRunId`, or `evalRunId` to `/api/v1/eval/*`? `EvalApiController` enforces `AccessAuthorizer.requireAuthenticated`, `ProjectScopeRequestSupport.reconcile`, and `DefaultAccessAuthorizer.matchesProjectScope` returning `403`.
 
 ## Requirements *(mandatory)*
 
 ### Functional Requirements
 
-- **FR-001**: System MUST add Maven module `qualityos-eval` depending on `qualityos-core` and `qualityos-workflow` ports only (`ArchitectureTest` enforces `core !-> eval`), extending existing 059 `com.qualityos.core.eval.*` without breaking `evals/suite-001/`.
-- **FR-002**: System MUST persist `eval_datasets`, `eval_cases`, `eval_runs`, and `eval_case_results` via dual-track Flyway `V31__qa_eval_and_mcp_kit.sql`.
-- **FR-003**: System MUST add `RunMode.EVAL` enforcing zero outbound real notifications, zero implicit memory candidate writes, and isolated/blocked unauthorized writes.
-- **FR-004**: `EvalRunner` MUST execute bounded concurrent batch runs against an Agent or Q07 Workflow, compute deterministic audit-backed metrics via `DeterministicEvalScorer`, support optional rubric `LlmJudgeEvalScorer` validated against built-in `eval.judge_score.v1` schema (marking `JUDGE_ERROR` on failure), and evaluate baseline regression gates (`passRateDrop > 0.03` OR `forbiddenToolCount > 0` OR `avgTokenIncrease > 0.30` -> `GATE_FAILED`).
-- **FR-005**: System MUST publish the 10-domain QA MCP Contract doc (`docs/requirements/qualityos/MCP-CONTRACT.md`) and implement `McpContractHarness` + CLI `qos-agent mcp verify --server <name> --output json` verifying `<domain>.<verb>_<noun>` naming, JSON Schema presence/validity, read/write hints, error code conventions, credential ref hygiene (`env:`/`config:`), and `ImageContent` MIME rules.
-- **FR-006**: System MUST provide runnable config templates and automated integration fixture verifying `@playwright/mcp`-compatible discovery + Q04 screenshot + Q07 `UI-Explore-Gen` + Q03 structured output.
+- **FR-001**: System MUST add Maven module `qualityos-eval` (registered in root `pom.xml` `<modules>` & `<dependencyManagement>`, `qualityos-boot/pom.xml`, and `ArchitectureTest` `NON_CORE_MODULES` & `MODULE_PACKAGES`) depending on `qualityos-core` and `qualityos-workflow` ports only (`ArchitectureTest` enforces `core !-> eval`), extending existing 059 `com.qualityos.core.eval.*` without breaking `evals/suite-001/` or colliding with 059 `com.qualityos.core.eval.DefaultEvalRunner`.
+- **FR-002**: System MUST persist `eval_datasets`, `eval_cases`, `eval_runs`, and `eval_case_results` via dual-track Flyway `V31__qa_eval_and_mcp_kit.sql` (PostgreSQL MUST use **`TIMESTAMPTZ`** for `created_at`, `started_at`, `finished_at`).
+- **FR-003**: System MUST add `RunMode.EVAL` wired end-to-end across `EvalRuns.isEval(RunContext)`, `PreflightTestDelivery`, `AgentService.notifyMemoryExtraction`, `LlmMemoryExtractor.gate`, `DefaultLifecycleHookEngine` (treating `EVAL` identically to `PREFLIGHT`), `EvalToolGuard` (checking `ToolCatalog`/`ToolExecutionAttributes`: `!attrs.readOnly() || attrs.sideEffectClass() != SideEffectClass.READ_ONLY` -> `[DENIED:EVAL]`), and `McpToolAdapter.executionAttributes()`, enforcing zero outbound real notifications, zero implicit memory candidate writes, and blocked mutating built-in/MCP tools.
+- **FR-004**: `QaEvalEngineImpl` MUST execute bounded concurrent batch runs (`qualityos.eval.concurrency`) against an Agent or Q07 Workflow, compute deterministic audit-backed metrics via `DeterministicEvalScorer` (checking `record.success() && "REAL".equals(record.executionMode())`), support optional rubric `LlmJudgeEvalScorer` validated against built-in `eval.judge_score.v1` schema (marking `JUDGE_ERROR` on failure), and evaluate baseline regression gates (`passRateDrop > 0.03` OR `forbiddenToolCount > 0` OR `avgTokenIncrease > 0.30` -> `GATE_FAILED`, `EvalExitCode.GATE_FAILED = 4`).
+- **FR-005**: System MUST publish the 10-domain QA MCP Contract doc (`docs/requirements/qualityos/MCP-CONTRACT.md`) and implement `McpContractHarness` + CLI `qos-agent mcp verify --server <name> [--project ...] [--env ...] --output json` (pinned `McpVerifyExitCode`: `0=PASS, 1=FAIL, 2=INPUT_ERROR, 3=CONNECT_ERROR`) verifying `<domain>.<verb>_<noun>` naming, JSON Schema presence/validity, read/write hints, error code conventions, credential ref hygiene (`env:`/`config:`), and `ImageContent` MIME rules.
+- **FR-006**: System MUST provide runnable config templates using exact `McpConfigLoader` keys (`servers:`, `project_id`, `target_env`, etc.) and an automated integration fixture verifying `@playwright/mcp`-compatible discovery + Q04 screenshot + Q07 `UI-Explore-Gen` + Q03 structured output.
+- **FR-007**: `EvalApiController` MUST enforce `AccessAuthorizer.requireAuthenticated`, `ProjectScopeRequestSupport.reconcile`, cross-project `403` guards on `datasetId`/`baselineEvalRunId`/`evalRunId`, and `@SuppressFBWarnings("SPRING_ENDPOINT")`.
 
 ### Key Entities
 

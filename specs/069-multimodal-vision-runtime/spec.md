@@ -36,8 +36,8 @@ As a QA engineer submitting UI screenshots to a vision-capable Agent, I want pur
 
 **Acceptance Scenarios**:
 
-1. **Given** the target model has `supportsVision = false`, **When** a request includes any `ImagePart`, **Then** `ModelCapabilityViolationException(VISION_NOT_SUPPORTED)` is thrown (HTTP `400`) and upstream provider invocation count is `0`.
-2. **Given** the target model has `supportsVision = true`, **When** a user sends text + uploaded PNG, **Then** `SpringAiMessageMapper` transmits the image `Media` to the provider while `sessions.messages_json` persists only `mediaId` metadata (no Base64).
+1. **Given** the target model has `supportsVision = false`, **When** a request includes any `ImagePart`, **Then** `SpringAiProviderServiceImpl.requireCapability(...)` throws 4-arg `ModelCapabilityViolationException(provider, model, "VISION_NOT_SUPPORTED", message)` (HTTP `400`) and upstream provider invocation count is `0`.
+2. **Given** the target model has `supportsVision = true`, **When** a user sends text + uploaded PNG, **Then** `SpringAiMessageMapper` (sync) and `SpringAiProviderServiceImpl.appendWireMessage` (OpenAI streaming) transmit the image to the provider while `sessions.messages_json` persists only `mediaId` metadata (no Base64).
 3. **Given** a multi-turn session accumulates multiple images exceeding the context token budget, **When** `PromptBuilder` compacts history, **Then** older turns degrade images to text placeholders (`[image: mediaId]`) without splitting atomic `HistoryUnit`s, preserving the current turn's images; if required segments + current images still exceed the window, fail with `CONTEXT_BUDGET_EXCEEDED`.
 
 ---
@@ -68,13 +68,13 @@ As a UI automation engineer running Playwright MCP or CLI diagnostics, I want `I
 
 ### Functional Requirements
 
-- **FR-001**: System MUST define sealed `ContentPart` (`TextPart`, `ImagePart`) and extend `ChatMessage` and `ToolResult` with optional multimodal parts / `List<MediaAttachment>` while preserving all existing plain-text constructors and JSON serialization compatibility.
-- **FR-002**: System MUST add `boolean supportsVision` to `ModelCapability` and enforce an upfront gate throwing `ModelCapabilityViolationException(VISION_NOT_SUPPORTED)` (`400`, 0 upstream calls) whenever images are present and `supportsVision == false`.
-- **FR-003**: System MUST persist managed media metadata via dual-track Flyway `V26__media_attachments.sql`, validating MIME allowlist (`image/png`, `image/jpeg`, `image/webp`), Magic Bytes, per-image byte limit (default 5 MiB), per-request image count (default 8), and streaming SHA-256 outside DB transactions.
-- **FR-004**: `sessions.messages_json` and `tool_invocations.result_json` MUST store lightweight `mediaId` metadata only — NEVER raw Base64 image payloads.
-- **FR-005**: `PromptBuilder` MUST account for image token estimates (configurable by `detailLevel = low | auto | high`) and degrade older history images to text placeholders before dropping required content.
-- **FR-006**: `SpringAiMessageMapper` MUST translate `TextPart` + `ImagePart` into Spring AI multimodal `Media`; `McpToolAdapter` MUST ingest MCP `ImageContent` into managed `media_attachments` and feed it to subsequent ReAct turns.
-- **FR-007**: System MUST expose `POST /api/v1/media` and `GET /api/v1/media/{mediaId}` with strict `(projectId, env)` & principal authorization, CLI `qos-agent run --image <path>` (repeatable), and Vue console upload/thumbnail support with zero `v-html`.
+- **FR-001**: System MUST define sealed `ContentPart` (`TextPart`, `ImagePart`) and extend `ChatMessage`, `SessionMessage`, `Session`, `MessageView`, and `ToolResult` with optional multimodal parts / `List<MediaAttachment>` while preserving all existing plain-text constructors and JSON serialization compatibility.
+- **FR-002**: System MUST add `boolean supportsVision` to `ModelCapability` / `ConfiguredModelCapabilityRegistry` and enforce an upfront gate inside `SpringAiProviderServiceImpl.requireCapability(...)` throwing 4-arg `ModelCapabilityViolationException(provider, model, "VISION_NOT_SUPPORTED", message)` (`400`, 0 upstream calls) whenever images are present and `supportsVision == false`.
+- **FR-003**: System MUST persist managed media metadata via dual-track Flyway `V26__media_attachments.sql` (PG `created_at` as `TIMESTAMPTZ`, `session_id` as `VARCHAR(255)`), validating MIME allowlist (`image/png`, `image/jpeg`, `image/webp`), Magic Bytes, per-image byte limit (default 5 MiB), per-request image count (default 8), and streaming SHA-256 outside DB transactions (deleting orphan disk files if DB insert fails).
+- **FR-004**: `sessions.messages_json` and `tool_invocations.result_json` MUST store lightweight `mediaId` metadata only — NEVER raw Base64 image payloads (`McpToolAdapter` MUST never pass `ImageContent` through `String.valueOf(c)`).
+- **FR-005**: `PromptBuilder` MUST include image token estimates (configurable by `detailLevel = low | auto | high`) in `mandatory`, `totalInput`, AND EMA `raw` prompt calibration, enforce `retainRecentImageTurns`, and degrade older history images to text placeholders before dropping `HistoryUnit`s.
+- **FR-006**: `SpringAiMessageMapper` (sync) AND `SpringAiProviderServiceImpl.appendWireMessage` (OpenAI streaming) MUST translate `TextPart` + `ImagePart` into multimodal payloads on demand from `MediaStore`; `McpToolAdapter` MUST pre-check Base64 length, ingest MCP `ImageContent` into managed `media_attachments`, and feed it inside the same `HistoryUnit` on subsequent ReAct turns.
+- **FR-007**: System MUST expose `POST /api/v1/media` and streaming `GET /api/v1/media/{mediaId}` with strict `(projectId, env)`, session, and principal authorization (`403`), accept `mediaIds[]` on real session/run endpoints (`StartRunRequest`, `SendMessageRequest`, and sync `POST /api/v1/runs` if present), CLI `qos-agent run --image <path>` (Stage-A validated, exit 2 on bad input, mutually exclusive with `--resume`), and Vue console upload/thumbnail support with zero `v-html`.
 
 ### Key Entities
 
