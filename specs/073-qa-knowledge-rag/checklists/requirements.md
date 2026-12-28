@@ -14,7 +14,7 @@
 
 - [x] No `[NEEDS CLARIFICATION]` markers remain
 - [x] All 6 FRs map directly to `TC-Q08-01` ~ `TC-Q08-06`
-- [x] Flyway version aligned to authoritative **V30**
+- [x] Flyway version aligned to authoritative **V29**
 
 ## Feature Readiness
 

@@ -13,7 +13,7 @@
 ## Requirement Completeness
 
 - [x] No `[NEEDS CLARIFICATION]` markers remain
-- [x] All 6 FRs map directly to `TC-Q05-01` ~ `TC-Q05-06`
+- [x] All 7 FRs map directly to `TC-Q05-01` ~ `TC-Q05-06`
 - [x] Flyway version aligned to authoritative **V27**
 
 ## Feature Readiness
