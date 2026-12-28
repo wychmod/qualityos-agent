@@ -1,14 +1,14 @@
 <!-- markdownlint-disable MD033 MD041 -->
 
 <p align="center">
-  <img src="docs/images/logo.svg" alt="SableOS: Self-hosted Java Agent OS" width="128">
+  <img src="docs/images/logo.svg" alt="QualityOS: Self-hosted Java QA & Agent Runtime" width="128">
 </p>
 
-<h1 align="center">SableOS</h1>
+<h1 align="center">QualityOS (<code>qualityos-agent</code>)</h1>
 
 <p align="center">
-  <strong>Define each Agent in a directory. Run them all from one JAR.</strong><br>
-  A Java-native, self-hosted Agent OS (Agent Harness Runtime) built for controllable, auditable single-node and private deployments.
+  <strong>Built primarily as a QA &amp; Quality Assurance Agent Runtime, while remaining compatible with general-purpose Agents and the embedded Vue 3 debug console.</strong><br>
+  A Java-native, self-hosted Agent Harness Runtime with 11 <code>qualityos-*</code> modules (including Knowledge Base V23, Persona Presets, Eval Suite, and dual-track V24 migrations).
 </p>
 
 <p align="center">
@@ -40,7 +40,7 @@
 
 ---
 
-**Current release: v0.2.0 single-node kernel (including 062 Persona Library and 063 Local Knowledge Base)** — JDK 21, Spring Boot 3.5, Apache License 2.0. Uses SQLite and a local workspace by default, serving the CLI, REST/SSE APIs, cron scheduler, and embedded Vue 3 console from a single executable JAR.
+**Current release: QualityOS v0.2.0 (11-module kernel, Q01 slimmed & rebranded on top of 063)** — JDK 21, Spring Boot 3.5, Apache License 2.0. Uses SQLite and a local workspace (`.qualityos/qualityos.db`) by default, serving the `qos-agent` CLI, REST/SSE APIs, local knowledge base, eval suite, and embedded Vue 3 debug console from a single executable JAR. See [QualityOS QA Roadmap (Q01–Q09)](docs/requirements/qualityos/README.md).
 
 > **Scope notice**: When you configure external LLM providers, MCP servers, or notification webhooks, relevant data is sent to those services — review data flows before deploying. Multi-tenancy, SSO, distributed scheduling, and enterprise IM inbound channels are planned; see [Roadmap](#roadmap) and [Deployment Boundaries](#deployment-boundaries).
 

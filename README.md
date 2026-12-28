@@ -1,14 +1,14 @@
 <!-- markdownlint-disable MD033 MD041 -->
 
 <p align="center">
-  <img src="docs/images/logo.svg" alt="SableOS：Java 原生的私有 Agent OS" width="128">
+  <img src="docs/images/logo.svg" alt="QualityOS：Java 原生的测开智能体与 Agent 运行时引擎" width="128">
 </p>
 
-<h1 align="center">SableOS</h1>
+<h1 align="center">QualityOS (<code>qualityos-agent</code>)</h1>
 
 <p align="center">
-  <strong>一个目录定义一个 Agent，一个 JAR 运行一群 Agent。</strong><br>
-  Java 原生的自托管 Agent 运行时（Agent Harness OS）——面向可控、可审计的单机与企业私有部署。
+  <strong>以测试开发与质量保障为主业，同时兼容普通通用 Agent 与内嵌 Vue 3 调试台。</strong><br>
+  Java 原生的自托管智能体运行时（Agent Harness Runtime）—— 11 个 <code>qualityos-*</code> 模块（含知识库 V23、角色预设库、评测套件与双轨 V24 迁移），单可执行 JAR 即可驱动 CLI（<code>qos-agent</code>）、REST/SSE 与控制台。
 </p>
 
 <p align="center">
@@ -40,7 +40,7 @@
 
 ---
 
-**当前版本：v0.2.0 单机内核（含 062 人格库与 063 本地知识库模块）**，基于 JDK 21、Spring Boot 3.5、Apache 2.0 协议。默认使用 SQLite 和本地工作区，单可执行 JAR 即可启动 CLI、REST/SSE 接口、定时调度与内嵌 Vue 3 管理台。
+**当前版本：QualityOS v0.2.0（11 模块内核，已基于 063 批次完成 Q01 瘦身与全线更名）**，基于 JDK 21、Spring Boot 3.5、Apache 2.0 协议。默认使用 SQLite 和本地工作区（`.qualityos/qualityos.db`），单可执行 JAR（`qualityos-boot-0.2.0.jar`）即可启动 `qos-agent` CLI、REST/SSE 接口、知识库检索、评测套件与内嵌 Vue 3 调试台。全栈测开演进路线（Q01–Q09）见 [docs/requirements/qualityos/README.md](docs/requirements/qualityos/README.md)。
 
 > **边界提示**：配置外部模型、MCP 工具或通知渠道时，相应数据会发送到所配置的外部服务，部署前请核对数据流向。多租户、SSO、分布式调度和企业 IM 入站仍在规划中，详见[路线图](#路线图)与[部署边界](#部署边界)。
 

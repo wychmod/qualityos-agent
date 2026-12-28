@@ -1,13 +1,13 @@
 # suite-001 题库说明
 
-固定评测集（当前 `suite-001@2`，共 6 题）。`sableos eval` 逐题在隔离环境里跑一遍，按**执行事实**判定，输出可对照的 JSON 报告。
+固定评测集（当前 `suite-001@2`，共 6 题）。`qos-agent eval` 逐题在隔离环境里跑一遍，按**执行事实**判定，输出可对照的 JSON 报告。
 
 ```bash
 # 首次：产出一份基准
-sableos eval --suite evals/suite-001/questions.yaml --agent <agent> --out eval-baseline.json
+qos-agent eval --suite evals/suite-001/questions.yaml --agent <agent> --out eval-baseline.json
 
 # 改完提示词 / Agent 配置后：与基准对照
-sableos eval --suite evals/suite-001/questions.yaml --agent <agent> \
+qos-agent eval --suite evals/suite-001/questions.yaml --agent <agent> \
   --baseline eval-baseline.json --out eval-current.json
 ```
 

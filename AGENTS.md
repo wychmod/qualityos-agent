@@ -1,8 +1,10 @@
-# SableOS 项目指南
+# QualityOS 项目指南（`qualityos-agent`）
 
 > **本文件（`AGENTS.md`）是仓库内 AI coding agent 的唯一权威指南**，Claude Code、Codex、Cursor 等一律读这一份。`CLAUDE.md` 只是指向本文件的入口，不含任何项目内容 —— 两边冲突时以本文件为准，且只需维护本文件。
 >
-> v0.2.0 单机运行时有 9 个模块，双轨迁移到 V22。当前验收和优先级见 [060 发布清单](specs/060-single-node-release/acceptance-report.md)。历史批次包括第 16–31 节课件（`001`–`016`）、017–034 批次与 035–048 增量批次；017–034 的串行顺序、前置与迁移号看 `specs/ROADMAP-018-034.md`，**17/17 已于 2026-12-07 全部完成开发验收**（Flyway **V8–V20**）。035–048 全部**无新增迁移**（最高仍为 **V20**），**8/8 已于 2026-12-11 完成开发验收**（`mvn -B verify` **1896 Surefire + 8 Failsafe** 全绿，见 §10-B）。050–059 增量批次于 2026-12-13 交付：054 用 **V21**（`work_orders` 续派）、057 用 **V22**（`run_checkpoints`），其余无新增迁移（最高 **V22**）。批次内的验收口径按序号记在 §10-B 索引：022（V11）、023（V12）、024（V13）、025（V14）、026（无迁移）、027（V15）、028（V16）、029（V17）、030（V18）、031（无迁移）、032（V19）、033（无迁移）、034（V20）。人格库、知识库和三个 IM 渠道模块仍是目标，还没有建库。动手前先读本文档，再读对应源文档；不确定某个文件该放哪，先看第 3 章。
+> **QualityOS 0.2.0 演进基线（2026-12-28，Feature `066-qualityos-slim-rebrand` / PRD-Q01 已基于上游 063 批次一次性验收落地）**：本仓库已演进为 **QualityOS 全栈测开体系的 Java 原生智能体引擎（`qualityos-agent`）**——主业服务测试自动化与质量保障流水线，同时保留普通通用 Agent 与内嵌 Vue 3 调试控制台。共 **11 个 `qualityos-*` 模块**（含 `qualityos-knowledge` V23 知识库、`qualityos-persona` 角色预设库、`evals/` 固定评测套件，以及 041–061 全部运行增强）、坐标 `com.qualityos:qualityos-agent-parent`、Java 包名 `com.qualityos.*`、配置前缀 `qualityos.*` / `QUALITYOS_*`、默认工作区 `.qualityos/qualityos.db`、CLI 命令 `qos-agent`。原课程展示资产（`website/`、`design/`、`examples/lesson31/`、`docs/sableos.md`、`docs/sable-labs.md`、`pages.yml`）、Mem0 外部记忆后端、v1 废弃定时端点与 `team_tasks` 团队看板已移除（双轨 Flyway **V24** 删表，保留 `session_todos`）。后续测开改造 PRD 总索引见 `docs/requirements/qualityos/README.md`（Q01–Q09）；独立官网 `qualityos-docs` 规划至 Phase 5 独立建仓。`.specify/memory/constitution.md` 依治理条款未由 AI 擅改。
+>
+> **当前全量门禁基线（Q01 验收，2026-12-28）**：`mvn -B clean verify` 全绿，**Surefire 2434 + Failsafe 15（合计 2449），0 失败、0 错误、skipped 3（3 项 PostgreSQL IT 本地无 PG 实库 `assumeTrue`）**。
 
 ## 1. 项目是什么
 

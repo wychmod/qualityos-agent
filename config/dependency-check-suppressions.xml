@@ -48,7 +48,7 @@ Timestamp: 2026-10-14
   1) Maven Central 核验：1.1.x OSS 线终版即 1.1.8，此前无 1.1.9+；
      官方修复随 Spring AI 2.x（需 Spring Boot 4），无任何可用的 1.1.x 修复版本。
   2) 可达性分析：该 CVE 的触发路径是 Spring AI 的自动 tool 执行
-     （per-request 工具清单在 dispatch 时未被强制）。SableOS 按宪法原则 III
+     （per-request 工具清单在 dispatch 时未被强制）。QualityOS 按宪法原则 III
      显式禁用自动 tool 执行——internalToolExecutionEnabled(false) 在工厂
      defaultOptions 与 per-call options 两处设置，且由回归测试
      toolSchemaCall_disablesInternalToolExecution 钉死；工具调度完全由自研
@@ -87,7 +87,7 @@ Timestamp: 2026-12-05
      交给模板引擎二次解析。swagger-ui 的 DOMPurify 调用不开启
      SAFE_FOR_TEMPLATES（5.36.0 bundle 中该选项仅出现在 DOMPurify 自身
      默认配置解析处），也不存在「净化后交给模板引擎重编译」的路径；
-     且 SableOS 的 Swagger UI 仅本机开发时访问，生产部署不暴露
+     且 QualityOS 的 Swagger UI 仅本机开发时访问，生产部署不暴露
      /swagger-ui/**，不渲染第三方不可信内容。
   4) 匹配方式用 sha1 而非 packageUrl：该条目是 jar 内的 JS 文件，
      没有 maven packageUrl。sha1 精确锁定 5.36.0 的文件内容，

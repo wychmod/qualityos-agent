@@ -4,15 +4,11 @@ on:
   push:
     branches: [main, 'codex/release-*']
     paths-ignore:
-      - 'website/**'
-      - 'design/**'
       - 'docs/**'
       - '**.md'
   pull_request:
     branches: [main]
     paths-ignore:
-      - 'website/**'
-      - 'design/**'
       - 'docs/**'
       - '**.md'
 
@@ -34,13 +30,13 @@ jobs:
       postgres:
         image: postgres:16
         env:
-          POSTGRES_USER: sableos_it
-          POSTGRES_DB: sableos_it
+          POSTGRES_USER: qualityos_it
+          POSTGRES_DB: qualityos_it
           POSTGRES_PASSWORD: ci_ephemeral
         ports:
           - 5432/tcp
         options: >-
-          --health-cmd "pg_isready -U sableos_it -d sableos_it"
+          --health-cmd "pg_isready -U qualityos_it -d qualityos_it"
           --health-interval 5s --health-timeout 5s --health-retries 12
     steps:
       - uses: actions/checkout@v5
@@ -60,9 +56,9 @@ jobs:
       # failures are not retried.
       - name: mvn verify
         env:
-          SABLEOS_TEST_POSTGRES_URL: jdbc:postgresql://127.0.0.1:${{ job.services.postgres.ports[5432] }}/sableos_it
-          SABLEOS_TEST_POSTGRES_USER: sableos_it
-          SABLEOS_TEST_POSTGRES_PASSWORD: ci_ephemeral
+          QUALITYOS_TEST_POSTGRES_URL: jdbc:postgresql://127.0.0.1:${{ job.services.postgres.ports[5432] }}/qualityos_it
+          QUALITYOS_TEST_POSTGRES_USER: qualityos_it
+          QUALITYOS_TEST_POSTGRES_PASSWORD: ci_ephemeral
         run: |
           set -euo pipefail
           log="${RUNNER_TEMP:-/tmp}/mvn-verify.log"
@@ -84,7 +80,7 @@ jobs:
       - name: Stage verified single-node package
         run: |
           mkdir -p dist
-          cp sableos-boot/target/sableos-boot-*.jar examples/quickstart/verify.py dist/
+          cp qualityos-boot/target/qualityos-boot-*.jar examples/quickstart/verify.py dist/
           cd dist
           sha256sum *.jar verify.py > SHA256SUMS
       - uses: actions/upload-artifact@v7
@@ -109,7 +105,7 @@ jobs:
       - name: Verify artifact without source checkout
         run: |
           sha256sum -c SHA256SUMS
-          python3 verify.py sableos-boot-*.jar
+          python3 verify.py qualityos-boot-*.jar
 
   # 008：白名单规则与存储行为必须三平台一致（Windows 路径分隔符 / 盘符、macOS 大小写）。
   # 只跑聚焦测试，全量门禁仍由上面的 Ubuntu job 承担，避免 macOS runner 拖慢流水线。
@@ -136,7 +132,7 @@ jobs:
       - name: focused tests
         shell: bash
         run: >-
-          mvn -B -pl sableos-core,sableos-storage,sableos-tool,sableos-web -am test
+          mvn -B -pl qualityos-core,qualityos-storage,qualityos-tool,qualityos-web -am test
           -Dtest='WhitelistRulesTest,WhitelistPolicyRefreshTest,WhitelistSandboxTest,SandboxWhitelistAdminTest,SandboxWhitelistEntryRepositoryTest,JpaSandboxWhitelistStoreTest,SandboxWhitelistSeedTest,SandboxWhitelistControllerTest,ShellToolsLaunchTest,ShellToolsOutputPublisherTest'
           -Dsurefire.failIfNoSpecifiedTests=false
           -Dspotless.check.skip=true -Dcheckstyle.skip=true -Dpmd.skip=true

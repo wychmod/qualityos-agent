@@ -11,12 +11,12 @@
     <relativePath/>
   </parent>
 
-  <groupId>com.sableos</groupId>
-  <artifactId>sableos-parent</artifactId>
+  <groupId>com.qualityos</groupId>
+  <artifactId>qualityos-agent-parent</artifactId>
   <version>0.2.0</version>
   <packaging>pom</packaging>
 
-  <name>SableOS</name>
+  <name>QualityOS</name>
   <description>企业能完全掌控的、Java 原生的、私有可审计的 Agent OS（Agent Harness OS）</description>
 
   <licenses>
@@ -27,17 +27,17 @@
   </licenses>
 
   <modules>
-    <module>sableos-core</module>
-    <module>sableos-persona</module>
-    <module>sableos-provider</module>
-    <module>sableos-memory</module>
-    <module>sableos-tool</module>
-    <module>sableos-channel-cli</module>
-    <module>sableos-web</module>
-    <module>sableos-storage</module>
-    <module>sableos-knowledge</module>
-    <module>sableos-cli</module>
-    <module>sableos-boot</module>
+    <module>qualityos-core</module>
+    <module>qualityos-persona</module>
+    <module>qualityos-provider</module>
+    <module>qualityos-memory</module>
+    <module>qualityos-tool</module>
+    <module>qualityos-channel-cli</module>
+    <module>qualityos-web</module>
+    <module>qualityos-storage</module>
+    <module>qualityos-knowledge</module>
+    <module>qualityos-cli</module>
+    <module>qualityos-boot</module>
   </modules>
 
   <properties>
@@ -82,7 +82,7 @@
     <jackson3.version>3.1.7</jackson3.version>
 
     <!-- 架构约束测试：ArchUnit 1.4.x（1.x 线最新）；仅 test scope，
-         用于把"结构性纪律"变成 CI 红线（见 sableos-tool 的 ToolSandboxWiringTest）。 -->
+         用于把"结构性纪律"变成 CI 红线（见 qualityos-tool 的 ToolSandboxWiringTest）。 -->
     <archunit.version>1.4.1</archunit.version>
 
     <!-- web_fetch 的 HTML 解析（唯一新增依赖）。1.24.1 无已知 CVE；
@@ -216,58 +216,58 @@
 
       <!-- 内部模块 -->
       <dependency>
-        <groupId>com.sableos</groupId>
-        <artifactId>sableos-core</artifactId>
+        <groupId>com.qualityos</groupId>
+        <artifactId>qualityos-core</artifactId>
         <version>${project.version}</version>
       </dependency>
       <dependency>
-        <groupId>com.sableos</groupId>
-        <artifactId>sableos-persona</artifactId>
+        <groupId>com.qualityos</groupId>
+        <artifactId>qualityos-persona</artifactId>
         <version>${project.version}</version>
       </dependency>
       <dependency>
-        <groupId>com.sableos</groupId>
-        <artifactId>sableos-provider</artifactId>
+        <groupId>com.qualityos</groupId>
+        <artifactId>qualityos-provider</artifactId>
         <version>${project.version}</version>
       </dependency>
       <dependency>
-        <groupId>com.sableos</groupId>
-        <artifactId>sableos-memory</artifactId>
+        <groupId>com.qualityos</groupId>
+        <artifactId>qualityos-memory</artifactId>
         <version>${project.version}</version>
       </dependency>
       <dependency>
-        <groupId>com.sableos</groupId>
-        <artifactId>sableos-tool</artifactId>
+        <groupId>com.qualityos</groupId>
+        <artifactId>qualityos-tool</artifactId>
         <version>${project.version}</version>
       </dependency>
       <dependency>
-        <groupId>com.sableos</groupId>
-        <artifactId>sableos-channel-cli</artifactId>
+        <groupId>com.qualityos</groupId>
+        <artifactId>qualityos-channel-cli</artifactId>
         <version>${project.version}</version>
       </dependency>
       <dependency>
-        <groupId>com.sableos</groupId>
-        <artifactId>sableos-web</artifactId>
+        <groupId>com.qualityos</groupId>
+        <artifactId>qualityos-web</artifactId>
         <version>${project.version}</version>
       </dependency>
       <dependency>
-        <groupId>com.sableos</groupId>
-        <artifactId>sableos-storage</artifactId>
+        <groupId>com.qualityos</groupId>
+        <artifactId>qualityos-storage</artifactId>
         <version>${project.version}</version>
       </dependency>
       <dependency>
-        <groupId>com.sableos</groupId>
-        <artifactId>sableos-knowledge</artifactId>
+        <groupId>com.qualityos</groupId>
+        <artifactId>qualityos-knowledge</artifactId>
         <version>${project.version}</version>
       </dependency>
       <dependency>
-        <groupId>com.sableos</groupId>
-        <artifactId>sableos-cli</artifactId>
+        <groupId>com.qualityos</groupId>
+        <artifactId>qualityos-cli</artifactId>
         <version>${project.version}</version>
       </dependency>
       <dependency>
-        <groupId>com.sableos</groupId>
-        <artifactId>sableos-boot</artifactId>
+        <groupId>com.qualityos</groupId>
+        <artifactId>qualityos-boot</artifactId>
         <version>${project.version}</version>
       </dependency>
       <dependency>
@@ -544,7 +544,7 @@
           <excludedGroups>${excludedGroups}</excludedGroups>
           <failIfNoSpecifiedTests>false</failIfNoSpecifiedTests>
           <systemPropertyVariables>
-            <sableos.security.mode>unauthenticated-local</sableos.security.mode>
+            <qualityos.security.mode>unauthenticated-local</qualityos.security.mode>
           </systemPropertyVariables>
           <!-- Mockito 5 的 inline mock maker 在测试期动态挂载 byte-buddy agent，JDK 21 默认
                打印 4 行「dynamic agent loading」警告（未来 JDK 将直接禁止）。显式开启后只保留

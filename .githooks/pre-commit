@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# SableOS 本地提交门禁（git 原生钩子版；pre-commit 框架版见 .pre-commit-config.yaml，二选一）。
+# QualityOS 本地提交门禁（git 原生钩子版；pre-commit 框架版见 .pre-commit-config.yaml，二选一）。
 # 启用一次：git config core.hooksPath .githooks
-# 紧急跳过：SKIP_SABLEOS_HOOKS=1 git commit ...
+# 紧急跳过：SKIP_QUALITYOS_HOOKS=1 git commit ...
 set -euo pipefail
-[ "${SKIP_SABLEOS_HOOKS:-0}" = "1" ] && exit 0
+[ "${SKIP_QUALITYOS_HOOKS:-0}" = "1" ] && exit 0
 
 cd "$(git rev-parse --show-toplevel)"
 

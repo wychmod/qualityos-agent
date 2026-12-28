@@ -1,4 +1,4 @@
-# MCP server 配置示例：复制为 .sableos/mcp_servers.yaml 并按需增删条目。
+# MCP server 配置示例：复制为 .qualityos/mcp_servers.yaml 并按需增删条目。
 # 文件缺失视为零 server（启动照常）；结构非法（servers 非列表 / 条目非对象）会点名报错。
 servers:
   # server 名：日志与点名使用；重名由注册表统一拒绝

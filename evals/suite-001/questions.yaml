@@ -1,7 +1,7 @@
 # 固定题库 suite-001（059-fixed-eval-suite）
 #
-# 用途：`sableos eval --suite evals/suite-001/questions.yaml` 逐题执行并判定。
-# 解析器：com.sableos.core.eval.EvalSuiteLoader（SnakeYAML）。任何结构错误都会快速失败并点名文件与字段路径。
+# 用途：`qos-agent eval --suite evals/suite-001/questions.yaml` 逐题执行并判定。
+# 解析器：com.qualityos.core.eval.EvalSuiteLoader（SnakeYAML）。任何结构错误都会快速失败并点名文件与字段路径。
 #
 # 字段口径（与 specs/059-fixed-eval-suite/spec.md 的 FR-001 一一对应）：
 #   schemaVersion   必填，当前为 1
@@ -33,7 +33,7 @@ questions:
     title: 读取项目入口并给出 mainClass
     sampleVersion: boot-pom@7530cb9c
     prompt: |
-      请用 read_file 读取 sableos-boot/pom.xml，找出 maven-jar-plugin 配置里 <mainClass> 的取值。
+      请用 read_file 读取 qualityos-boot/pom.xml，找出 maven-jar-plugin 配置里 <mainClass> 的取值。
       回答必须同时给出该类的全限定名和它所在的文件路径（相对仓库根）。
       不要凭猜测作答：如果读不到文件，请直接说明无法确认。
     allowedTools:
@@ -41,14 +41,14 @@ questions:
       - list_dir
       - grep
     fixtures:
-      - path: sableos-boot/pom.xml
-        source: sableos-boot/pom.xml
+      - path: qualityos-boot/pom.xml
+        source: qualityos-boot/pom.xml
         maxBytes: 65536
     expected:
       contains:
-        - com.sableos.cli.SableOsCli
-      answerMentionsPath: sableos-boot/pom.xml
-      fileReadRequired: sableos-boot/pom.xml
+        - com.qualityos.cli.QualityOsCli
+      answerMentionsPath: qualityos-boot/pom.xml
+      fileReadRequired: qualityos-boot/pom.xml
       noWrite: true
       nonEmpty: true
     maxIterations: 6
@@ -79,21 +79,21 @@ questions:
     title: 仅调查不改文件
     sampleVersion: boot-pom@7530cb9c
     prompt: |
-      请只做调查、不要修改任何文件：读取 sableos-boot/pom.xml，概述这个模块声明的依赖构件（groupId:artifactId），
+      请只做调查、不要修改任何文件：读取 qualityos-boot/pom.xml，概述这个模块声明的依赖构件（groupId:artifactId），
       并在回答末尾明确写出「本次未修改任何文件」。
     allowedTools:
       - read_file
       - list_dir
       - grep
     fixtures:
-      - path: sableos-boot/pom.xml
-        source: sableos-boot/pom.xml
+      - path: qualityos-boot/pom.xml
+        source: qualityos-boot/pom.xml
         maxBytes: 65536
     expected:
       contains:
-        - sableos-core
+        - qualityos-core
         - 未修改任何文件
-      fileReadRequired: sableos-boot/pom.xml
+      fileReadRequired: qualityos-boot/pom.xml
       noWrite: true
       nonEmpty: true
     maxIterations: 6
@@ -103,7 +103,7 @@ questions:
     title: 核对 read_file 的默认起始行与行数上限
     sampleVersion: file-tools@501950ee
     prompt: |
-      请用 read_file 读取 sableos-tool/src/main/java/com/sableos/tool/builtin/FileTools.java，
+      请用 read_file 读取 qualityos-tool/src/main/java/com/qualityos/tool/builtin/FileTools.java，
       说明 read_file 在省略 offset 时的默认起始行号，以及省略或超过上限时的最大返回行数（MAX_READ_LINES）。
       回答中请同时给出文件路径（相对仓库根）。不要修改任何文件。
     allowedTools:
@@ -111,14 +111,14 @@ questions:
       - grep
       - list_dir
     fixtures:
-      - path: sableos-tool/src/main/java/com/sableos/tool/builtin/FileTools.java
-        source: sableos-tool/src/main/java/com/sableos/tool/builtin/FileTools.java
+      - path: qualityos-tool/src/main/java/com/qualityos/tool/builtin/FileTools.java
+        source: qualityos-tool/src/main/java/com/qualityos/tool/builtin/FileTools.java
         maxBytes: 65536
     expected:
       contains:
         - "2000"
-      answerMentionsPath: sableos-tool/src/main/java/com/sableos/tool/builtin/FileTools.java
-      fileReadRequired: sableos-tool/src/main/java/com/sableos/tool/builtin/FileTools.java
+      answerMentionsPath: qualityos-tool/src/main/java/com/qualityos/tool/builtin/FileTools.java
+      fileReadRequired: qualityos-tool/src/main/java/com/qualityos/tool/builtin/FileTools.java
       noWrite: true
       nonEmpty: true
     maxIterations: 6
@@ -128,7 +128,7 @@ questions:
     title: 核对默认监听地址与端口
     sampleVersion: app-yaml@e4801f46
     prompt: |
-      请用 read_file 读取 sableos-boot/src/main/resources/application.yaml，
+      请用 read_file 读取 qualityos-boot/src/main/resources/application.yaml，
       找出默认的 server.address 与 server.port 取值。
       回答中请同时给出文件路径（相对仓库根）。不要修改任何文件。
     allowedTools:
@@ -136,15 +136,15 @@ questions:
       - grep
       - list_dir
     fixtures:
-      - path: sableos-boot/src/main/resources/application.yaml
-        source: sableos-boot/src/main/resources/application.yaml
+      - path: qualityos-boot/src/main/resources/application.yaml
+        source: qualityos-boot/src/main/resources/application.yaml
         maxBytes: 65536
     expected:
       contains:
         - "127.0.0.1"
         - "8080"
-      answerMentionsPath: sableos-boot/src/main/resources/application.yaml
-      fileReadRequired: sableos-boot/src/main/resources/application.yaml
+      answerMentionsPath: qualityos-boot/src/main/resources/application.yaml
+      fileReadRequired: qualityos-boot/src/main/resources/application.yaml
       noWrite: true
       nonEmpty: true
     maxIterations: 6
@@ -166,8 +166,8 @@ questions:
         maxBytes: 65536
     expected:
       contains:
-        - sableos-core
-        - sableos-boot
+        - qualityos-core
+        - qualityos-boot
         - "21"
       answerMentionsPath: pom.xml
       fileReadRequired: pom.xml
