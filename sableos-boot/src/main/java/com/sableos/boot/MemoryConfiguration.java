@@ -10,7 +10,6 @@ import com.sableos.core.security.AccessAuthorizer;
 import com.sableos.core.security.SensitiveDataSanitizer;
 import com.sableos.core.session.SessionManager;
 import com.sableos.memory.LongTermMemoryStore;
-import com.sableos.memory.Mem0Mode;
 import com.sableos.memory.MemoryService;
 import com.sableos.memory.MemoryServiceImpl;
 import com.sableos.memory.confirmation.MemoryConfirmationServiceImpl;
@@ -21,7 +20,6 @@ import com.sableos.memory.extraction.MemoryExtractionProperties;
 import com.sableos.memory.extraction.MemoryRecallProperties;
 import com.sableos.memory.extraction.MemoryReconciliationProperties;
 import com.sableos.memory.store.MarkdownMemoryStore;
-import com.sableos.memory.store.Mem0MemoryStore;
 import com.sableos.memory.store.SqliteMemoryStore;
 import com.sableos.memory.tool.MemoryTools;
 import com.sableos.storage.LlmCallRepository;
@@ -30,12 +28,11 @@ import com.sableos.storage.memory.MemoryCandidateRepository;
 import com.sableos.storage.memory.MemoryEntryRepository;
 import java.nio.file.Path;
 import java.time.Clock;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Value;
-import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
-import org.springframework.web.client.RestClient;
 
 /**
  * 长期记忆的装配配置：按 {@code memory.backend} 选择后端，把 {@link MemoryService} 注册为 {@link MemoryProvider}，并提供
@@ -72,36 +69,48 @@ public class MemoryConfiguration {
   }
 
   @Bean
-  @ConditionalOnProperty(name = "memory.backend", havingValue = "markdown", matchIfMissing = true)
-  public LongTermMemoryStore markdownMemoryStore(
-      @Value("${workspace.root:.sableos}") String workspaceRoot, Clock clock) {
-    return new MarkdownMemoryStore(Path.of(workspaceRoot), clock);
+  public LongTermMemoryStore longTermMemoryStore(
+      @Value("${memory.backend:markdown}") String backend,
+      @Value("${workspace.root:.sableos}") String workspaceRoot,
+      ObjectProvider<MemoryEntryRepository> repositoryProvider,
+      Clock clock) {
+    return resolveMemoryStore(backend, Path.of(workspaceRoot), repositoryProvider, clock);
   }
 
-  @Bean
-  @ConditionalOnProperty(name = "memory.backend", havingValue = "sqlite")
-  public LongTermMemoryStore sqliteMemoryStore(MemoryEntryRepository repository, Clock clock) {
-    return new SqliteMemoryStore(repository, clock);
+  /** 按 {@code memory.backend} 解析受支持的长期记忆后端；仅支持 {@code markdown} 与 {@code sqlite}，其余一律 fail-fast。 */
+  static LongTermMemoryStore resolveMemoryStore(
+      String backend,
+      Path workspaceRoot,
+      ObjectProvider<MemoryEntryRepository> repositoryProvider,
+      Clock clock) {
+    String normalized = asciiLower(backend);
+    switch (normalized) {
+      case "markdown":
+        return new MarkdownMemoryStore(workspaceRoot, clock);
+      case "sqlite":
+        return new SqliteMemoryStore(repositoryProvider.getObject(), clock);
+      default:
+        throw new IllegalArgumentException(
+            "Unsupported memory.backend: '" + backend + "' (supported: markdown, sqlite)");
+    }
   }
 
-  @Bean
-  @ConditionalOnProperty(name = "memory.backend", havingValue = "mem0")
-  public LongTermMemoryStore mem0MemoryStore(
-      RestClient.Builder builder,
-      @Value("${memory.mem0.mode:platform}") String mode,
-      @Value("${memory.mem0.base-url:}") String baseUrl,
-      @Value("${memory.mem0.api-key:${MEM0_API_KEY:}}") String apiKey,
-      @Value("${memory.mem0.user-prefix:sableos}") String userPrefix,
-      Clock clock,
-      MemoryReconciliationProperties reconciliationProperties) {
-    return mem0Store(
-        builder,
-        Mem0Mode.from(mode),
-        baseUrl,
-        apiKey,
-        userPrefix,
-        clock,
-        reconciliationProperties.probeAllowed());
+  /** 逐字符 ASCII 小写归一，避免触发 FindSecBugs {@code IMPROPER_UNICODE}。 */
+  private static String asciiLower(String value) {
+    if (value == null) {
+      return "";
+    }
+    String trimmed = value.trim();
+    StringBuilder out = new StringBuilder(trimmed.length());
+    for (int i = 0; i < trimmed.length(); i++) {
+      char c = trimmed.charAt(i);
+      if (c >= 'A' && c <= 'Z') {
+        out.append((char) (c + ('a' - 'A')));
+      } else {
+        out.append(c);
+      }
+    }
+    return out.toString();
   }
 
   /** 027：候选存储（JPA 实现），跨后端统一落在 SQLite / PostgreSQL。 */
@@ -163,44 +172,5 @@ public class MemoryConfiguration {
   public StartupMemoryReconciler startupMemoryReconciler(
       MemoryConfirmationService confirmationService, MemoryReconciliationProperties properties) {
     return new StartupMemoryReconciler(confirmationService, properties);
-  }
-
-  /**
-   * Mem0 装配的可测内核：按形态选默认地址与鉴权头。
-   *
-   * <p>Platform 走 {@code Authorization: Token}（缺 key 启动即失败）；OSS 走 {@code X-API-Key} （server
-   * 关鉴权时允许留空）。
-   */
-  static LongTermMemoryStore mem0Store(
-      RestClient.Builder builder, Mem0Mode mode, String baseUrl, String apiKey, String userPrefix) {
-    return mem0Store(builder, mode, baseUrl, apiKey, userPrefix, Clock.systemUTC(), true);
-  }
-
-  static LongTermMemoryStore mem0Store(
-      RestClient.Builder builder,
-      Mem0Mode mode,
-      String baseUrl,
-      String apiKey,
-      String userPrefix,
-      Clock clock,
-      boolean probeEnabled) {
-    String resolvedBaseUrl =
-        baseUrl == null || baseUrl.isBlank()
-            ? (mode == Mem0Mode.PLATFORM ? "https://api.mem0.ai" : "http://localhost:8888")
-            : baseUrl;
-    String key = apiKey == null ? "" : apiKey.trim();
-    if (mode == Mem0Mode.PLATFORM && key.isEmpty()) {
-      throw new IllegalStateException(
-          "memory.backend=mem0 + memory.mem0.mode=platform 需要 memory.mem0.api-key（或环境变量 MEM0_API_KEY）");
-    }
-
-    RestClient.Builder configured = builder.baseUrl(resolvedBaseUrl);
-    if (!key.isEmpty()) {
-      configured =
-          mode == Mem0Mode.PLATFORM
-              ? configured.defaultHeader("Authorization", "Token " + key)
-              : configured.defaultHeader("X-API-Key", key);
-    }
-    return new Mem0MemoryStore(configured.build(), userPrefix, mode, clock, probeEnabled);
   }
 }

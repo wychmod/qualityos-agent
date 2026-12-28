@@ -17,7 +17,6 @@ import com.sableos.web.error.ProviderUnavailableException;
 import com.sableos.web.error.ResourceNotFoundException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
@@ -29,6 +28,7 @@ import org.springframework.web.bind.MissingServletRequestParameterException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
 import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
+import org.springframework.web.servlet.NoHandlerFoundException;
 import org.springframework.web.servlet.resource.NoResourceFoundException;
 
 /**
@@ -154,8 +154,8 @@ public class GlobalExceptionHandler {
   }
 
   /** 404 — 请求路径没有任何 handler / 静态资源可匹配。 */
-  @ExceptionHandler(NoResourceFoundException.class)
-  public ResponseEntity<ApiResponse<Void>> handleNotFound(NoResourceFoundException ex) {
+  @ExceptionHandler({NoResourceFoundException.class, NoHandlerFoundException.class})
+  public ResponseEntity<ApiResponse<Void>> handleNotFound(Exception ex) {
     LOG.warn("Not found: {}", sanitize(ex.getMessage()));
     return error(HttpStatus.NOT_FOUND, "Resource not found");
   }
@@ -256,45 +256,6 @@ public class GlobalExceptionHandler {
       com.sableos.core.delegation.WorkOrderNotFoundException ex) {
     LOG.warn("Work order not found: {}", sanitize(ex.getMessage()));
     return error(HttpStatus.NOT_FOUND, ex.getMessage());
-  }
-
-  /** 404 — 共享任务不存在（024）。message 固定话术，任务 ID 只进日志。 */
-  @ExceptionHandler(com.sableos.core.task.TaskNotFoundException.class)
-  public ResponseEntity<ApiResponse<Void>> handleTaskNotFound(
-      com.sableos.core.task.TaskNotFoundException ex) {
-    LOG.warn("Team task not found: taskId={}", sanitize(ex.taskId()));
-    return error(HttpStatus.NOT_FOUND, ex.getMessage());
-  }
-
-  /** 409 — 共享任务乐观锁版本冲突或幂等键冲突（024）。 版本冲突时附带最新 {@code ETag}，调用方可直接用它重试。 */
-  @ExceptionHandler(com.sableos.core.task.TaskConflictException.class)
-  public ResponseEntity<ApiResponse<Void>> handleTaskConflict(
-      com.sableos.core.task.TaskConflictException ex) {
-    LOG.warn(
-        "Team task conflict: taskId={} code={} expected={} current={}",
-        sanitize(ex.taskId()),
-        sanitize(ex.conflictCode()),
-        ex.expectedVersion(),
-        ex.currentVersion());
-    ResponseEntity.BodyBuilder builder = ResponseEntity.status(HttpStatus.CONFLICT);
-    if (ex.currentVersion() != null) {
-      builder.header(HttpHeaders.ETAG, "\"" + ex.currentVersion() + "\"");
-    }
-    // ETag 只放纯版本号，与 TeamTaskApiController.etag 口径一致，调用方可直接回填 If-Match。
-    return builder
-        .contentType(MediaType.APPLICATION_JSON)
-        .body(ApiResponse.error(409, ex.getMessage()));
-  }
-
-  /** 409 — 共享任务依赖成环 / 未满足前置 / 非法流转（024）。 */
-  @ExceptionHandler(com.sableos.core.task.TaskDependencyException.class)
-  public ResponseEntity<ApiResponse<Void>> handleTaskDependency(
-      com.sableos.core.task.TaskDependencyException ex) {
-    LOG.warn(
-        "Team task dependency or transition rejected: taskId={} reason={}",
-        sanitize(ex.taskId()),
-        sanitize(ex.reasonCode()));
-    return error(HttpStatus.CONFLICT, ex.getMessage());
   }
 
   /** 404 — 运行不存在（025 变更查询 / 预览 / 回退按 runId 定位）。 */

@@ -323,10 +323,6 @@ class ToolAuditArgumentMinimizerTest {
             "discover_tools",
             "delegate_task",
             "query_work_order",
-            "team_task_list",
-            "team_task_create",
-            "team_task_claim",
-            "team_task_update",
             "file_change_rollback");
   }
 

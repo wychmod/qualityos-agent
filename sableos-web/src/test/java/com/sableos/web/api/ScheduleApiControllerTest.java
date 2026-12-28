@@ -45,8 +45,7 @@ class ScheduleApiControllerTest {
     mvc =
         MockMvcBuilders.standaloneSetup(
                 new ScheduleApiController(store, scheduler),
-                new ScheduleAgentRunController(store, scheduler),
-                new LegacyScheduleApiController(store, scheduler))
+                new ScheduleAgentRunController(store, scheduler))
             .setControllerAdvice(new GlobalExceptionHandler())
             .build();
   }
@@ -194,49 +193,10 @@ class ScheduleApiControllerTest {
   }
 
   @Test
-  @DisplayName("v1列表_与v2同一份数据")
-  void v1List_returnsSameTasks() throws Exception {
-    when(store.list()).thenReturn(List.of(task(1L, "demo", "daily", true, false)));
-
-    mvc.perform(get("/api/v1/schedules"))
-        .andExpect(status().isOk())
-        .andExpect(jsonPath("$.data", hasSize(1)))
-        .andExpect(jsonPath("$.data[0].scheduleKey").value("daily"));
-  }
-
-  @Test
-  @DisplayName("v1按key定位_多个Agent撞key返回409且不执行")
-  void v1Run_duplicateKeyReturns409() throws Exception {
-    when(store.list())
-        .thenReturn(
-            List.of(
-                task(1L, "agent-a", "daily", true, false),
-                task(2L, "agent-b", "daily", true, false)));
-
-    mvc.perform(post("/api/v1/schedules/daily/run"))
-        .andExpect(status().isConflict())
-        .andExpect(jsonPath("$.code").value(409));
-
-    verify(scheduler, never()).runNow(anyLong());
-  }
-
-  @Test
-  @DisplayName("v1按key定位_唯一命中正常执行")
-  void v1Run_singleMatchExecutes() throws Exception {
-    when(store.list()).thenReturn(List.of(task(1L, "demo", "daily", true, false)));
-    when(scheduler.runNow(1L)).thenReturn(Optional.of(execution(13L, 1L, true)));
-
-    mvc.perform(post("/api/v1/schedules/daily/run"))
-        .andExpect(status().isOk())
-        .andExpect(jsonPath("$.data.id").value(13));
-  }
-
-  @Test
-  @DisplayName("v1按key定位_0条返回404")
-  void v1Run_missingReturns404() throws Exception {
-    when(store.list()).thenReturn(List.of());
-
-    mvc.perform(post("/api/v1/schedules/ghost/run")).andExpect(status().isNotFound());
+  @DisplayName("TC-Q01-02：v1废弃定时端点已下线，返回404")
+  void v1LegacyEndpoints_return404() throws Exception {
+    mvc.perform(get("/api/v1/schedules")).andExpect(status().isNotFound());
+    mvc.perform(post("/api/v1/schedules/daily/run")).andExpect(status().isNotFound());
   }
 
   private static ScheduledTaskView task(

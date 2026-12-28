@@ -48,13 +48,6 @@ class ToolSandboxWiringTest {
   /** 被规则扫描的包：{@code @Tool} 注解工具的归属地。 */
   private static final String BUILTIN_PACKAGE = "com.sableos.tool.builtin";
 
-  /** 024 共享任务工具四条豁免共用的理由。 */
-  private static final String TEAM_TASK_EXEMPTION =
-      "仅读写内部关系库中的共享任务表（team_tasks / team_task_dependencies / team_task_audit），"
-          + "不产生文件、进程或网络涉外动作，没有可交白名单校验的目标；"
-          + "访问边界由 018 PrincipalContext 与 TaskScopeAuthorizer 在服务端强制校验（401/403），"
-          + "工具执行审计仍由 ToolExecutor 落 tool_invocations";
-
   /**
    * 已知豁免：方法全名 → 豁免理由。豁免必须写理由，且由 {@link #exemptions_must_reference_existing_tool_methods()}
    * 防止表项腐化（方法被删或改名后过期豁免会让 CI 红）。
@@ -94,18 +87,6 @@ class ToolSandboxWiringTest {
           Map.entry(
               "com.sableos.tool.builtin.DelegationTools.queryWorkOrder(java.lang.String)",
               "只按工单标识读取本进程 / 本库中的工单状态，不产生文件、进程或网络动作，没有涉外目标可供校验"),
-          Map.entry(
-              "com.sableos.tool.builtin.TeamTaskTools.teamTaskList(java.lang.String)",
-              TEAM_TASK_EXEMPTION),
-          Map.entry(
-              "com.sableos.tool.builtin.TeamTaskTools.teamTaskCreate(java.lang.String, java.lang.String, java.lang.String, java.lang.String, java.lang.String, java.util.List, java.lang.String, java.lang.String)",
-              TEAM_TASK_EXEMPTION),
-          Map.entry(
-              "com.sableos.tool.builtin.TeamTaskTools.teamTaskClaim(java.lang.String, long, java.lang.Boolean, java.lang.String)",
-              TEAM_TASK_EXEMPTION),
-          Map.entry(
-              "com.sableos.tool.builtin.TeamTaskTools.teamTaskUpdate(java.lang.String, long, java.lang.String, java.lang.String, java.lang.String, java.util.List, java.lang.String)",
-              TEAM_TASK_EXEMPTION),
           Map.entry(
               "com.sableos.tool.builtin.SkillTools.loadSkillBody(java.lang.String)",
               "028：仅按当前 Profile 对应 Agent 的受控相对软链接读取 .sableos/skills/<name>/SKILL.md 正文，"

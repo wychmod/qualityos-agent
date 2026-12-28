@@ -1,86 +1,77 @@
 package com.sableos.boot;
 
-import static org.junit.jupiter.api.Assertions.assertThrows;
-import static org.springframework.test.web.client.match.MockRestRequestMatchers.header;
-import static org.springframework.test.web.client.match.MockRestRequestMatchers.method;
-import static org.springframework.test.web.client.match.MockRestRequestMatchers.requestTo;
-import static org.springframework.test.web.client.response.MockRestResponseCreators.withSuccess;
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 import com.sableos.memory.LongTermMemoryStore;
-import com.sableos.memory.Mem0Mode;
-import com.sableos.memory.MemoryScope;
+import com.sableos.memory.store.MarkdownMemoryStore;
+import com.sableos.memory.store.SqliteMemoryStore;
+import com.sableos.storage.memory.MemoryEntryRepository;
+import java.nio.file.Path;
+import java.time.Clock;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
-import org.springframework.http.HttpMethod;
-import org.springframework.http.MediaType;
-import org.springframework.test.web.client.MockRestServiceServer;
-import org.springframework.web.client.RestClient;
+import org.junit.jupiter.api.io.TempDir;
+import org.springframework.beans.factory.ObjectProvider;
 
-/** Mem0 装配测试：两种形态的默认地址、鉴权头与缺 key 快速失败。 */
+/** 长期记忆后端装配测试（TC-Q01-02）：仅允许 markdown 与 sqlite；mem0 或未知后端启动即 fail-fast。 */
 class MemoryConfigurationTest {
 
+  @TempDir Path tempDir;
+
   @Test
-  @DisplayName("platform：默认 api.mem0.ai + Authorization: Token")
-  void platformUsesTokenHeaderAndDefaultBaseUrl() {
-    RestClient.Builder builder = RestClient.builder();
-    MockRestServiceServer server = MockRestServiceServer.bindTo(builder).build();
+  @DisplayName("markdown 后端正常装配为 MarkdownMemoryStore")
+  void markdownBackendResolvesMarkdownStore() {
+    @SuppressWarnings("unchecked")
+    ObjectProvider<MemoryEntryRepository> provider = mock(ObjectProvider.class);
+
     LongTermMemoryStore store =
-        MemoryConfiguration.mem0Store(builder, Mem0Mode.PLATFORM, null, "test-key", "sableos");
+        MemoryConfiguration.resolveMemoryStore("markdown", tempDir, provider, Clock.systemUTC());
 
-    server
-        .expect(requestTo("https://api.mem0.ai/v3/memories/add/"))
-        .andExpect(method(HttpMethod.POST))
-        .andExpect(header("Authorization", "Token test-key"))
-        .andRespond(withSuccess("{\"results\":[]}", MediaType.APPLICATION_JSON));
-
-    store.append("x", MemoryScope.CORE, "p1");
-
-    server.verify();
+    assertThat(store).isInstanceOf(MarkdownMemoryStore.class);
   }
 
   @Test
-  @DisplayName("oss：默认 localhost:8888 + X-API-Key")
-  void ossUsesApiKeyHeaderAndLocalDefault() {
-    RestClient.Builder builder = RestClient.builder();
-    MockRestServiceServer server = MockRestServiceServer.bindTo(builder).build();
+  @DisplayName("sqlite 后端正常装配为 SqliteMemoryStore")
+  void sqliteBackendResolvesSqliteStore() {
+    @SuppressWarnings("unchecked")
+    ObjectProvider<MemoryEntryRepository> provider = mock(ObjectProvider.class);
+    MemoryEntryRepository repository = mock(MemoryEntryRepository.class);
+    when(provider.getObject()).thenReturn(repository);
+
     LongTermMemoryStore store =
-        MemoryConfiguration.mem0Store(builder, Mem0Mode.OSS, null, "m0sk_test", "sableos");
+        MemoryConfiguration.resolveMemoryStore("sqlite", tempDir, provider, Clock.systemUTC());
 
-    server
-        .expect(requestTo("http://localhost:8888/memories"))
-        .andExpect(method(HttpMethod.POST))
-        .andExpect(header("X-API-Key", "m0sk_test"))
-        .andRespond(withSuccess("[]", MediaType.APPLICATION_JSON));
-
-    store.append("x", MemoryScope.ARCHIVAL, "p1");
-
-    server.verify();
+    assertThat(store).isInstanceOf(SqliteMemoryStore.class);
   }
 
   @Test
-  @DisplayName("oss 关鉴权：无 api-key 时不发鉴权头")
-  void ossWithoutKeyOmitsHeader() {
-    RestClient.Builder builder = RestClient.builder();
-    MockRestServiceServer server = MockRestServiceServer.bindTo(builder).build();
-    LongTermMemoryStore store =
-        MemoryConfiguration.mem0Store(builder, Mem0Mode.OSS, null, "", "sableos");
+  @DisplayName("TC-Q01-02：配置已下线的 mem0 后端时启动即 fail-fast，不静默回退")
+  void mem0BackendFailsFast() {
+    @SuppressWarnings("unchecked")
+    ObjectProvider<MemoryEntryRepository> provider = mock(ObjectProvider.class);
 
-    server
-        .expect(requestTo("http://localhost:8888/memories"))
-        .andRespond(withSuccess("[]", MediaType.APPLICATION_JSON));
-
-    store.append("x", MemoryScope.ARCHIVAL, "p1");
-
-    server.verify();
+    assertThatThrownBy(
+            () ->
+                MemoryConfiguration.resolveMemoryStore(
+                    "mem0", tempDir, provider, Clock.systemUTC()))
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessageContaining("mem0");
   }
 
   @Test
-  @DisplayName("platform 缺 key：启动即失败，不静默发匿名请求")
-  void platformWithoutKeyFailsFast() {
-    assertThrows(
-        IllegalStateException.class,
-        () ->
-            MemoryConfiguration.mem0Store(
-                RestClient.builder(), Mem0Mode.PLATFORM, null, "", "sableos"));
+  @DisplayName("未知后端名称启动即 fail-fast")
+  void unknownBackendFailsFast() {
+    @SuppressWarnings("unchecked")
+    ObjectProvider<MemoryEntryRepository> provider = mock(ObjectProvider.class);
+
+    assertThatThrownBy(
+            () ->
+                MemoryConfiguration.resolveMemoryStore(
+                    "redis", tempDir, provider, Clock.systemUTC()))
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessageContaining("redis");
   }
 }

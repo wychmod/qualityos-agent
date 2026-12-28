@@ -272,7 +272,6 @@ public class ToolConfiguration {
       com.sableos.core.tool.ToolAuthorizationService toolAuthorizationService,
       com.sableos.core.tool.SessionToolDiscoveryState sessionToolDiscoveryState,
       com.sableos.core.task.SessionTodoStore sessionTodoStore,
-      com.sableos.core.task.TeamTaskService teamTaskService,
       // 025 三个参数刻意不加 @Lazy：它们与 ToolRegistry 无构造期环，而 FileChangePolicy 是 final 类，
       // 延迟注入会走 CGLIB 代理并直接启动失败（Cannot subclass final class）。
       com.sableos.core.filechange.ProtectedFileCommitter protectedFileCommitter,
@@ -302,8 +301,6 @@ public class ToolConfiguration {
     registry.registerAnnotated(new WebFetchTools(sandbox, restClient));
     // 024：任务清单按当前会话持久化到 session_todos（跨重启可恢复）；工具自己拒绝缺失的会话 / Profile。
     registry.registerAnnotated(new TodoTools(sessionTodoStore));
-    // 024：共享团队任务与 todo_write 严格隔离，只按单项 taskId 读写，绝不整表覆盖。
-    registry.registerAnnotated(new com.sableos.tool.builtin.TeamTaskTools(teamTaskService));
     // 019：按当前会话读取被预算压缩的大工具结果原文（只读、会话硬锁定）。
     registry.registerAnnotated(new com.sableos.tool.builtin.ToolResultRefTools(toolResultRefStore));
     // 021：按需发现工具，候选集永远经授权过滤；未启用发现的 Profile 不会把它发给模型。

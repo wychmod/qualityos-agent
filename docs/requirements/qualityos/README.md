@@ -1,0 +1,61 @@
+# QualityOS（`qualityos-agent`）改造功能拆分与 PRD 总索引
+
+> **本总索引是干什么的**：将 `SableOS` 改造为 **QualityOS 全栈测开体系的智能体引擎（`qualityos-agent`，以测试与质量保障为主业、兼容普通通用 Agent 并保留 Vue 调试控制台）** 的全部工作，拆分为 **9 份独立、串行有序、带强 Harness 验收门槛的 PRD（`Q01` – `Q09`）**。每一份 PRD 必须通过其定义的 **H1–H5 Harness 全部验证项**，才能勾选完成并进入下一阶段。
+
+---
+
+## 1. 功能拆分总览与依赖关系
+
+```mermaid
+flowchart LR
+    Q01["Q01 仓库瘦身与更名 QualityOS (V21)"] --> Q02["Q02 双模式运行与项目环境隔离 (V22)"]
+    Q02 --> Q03["Q03 结构化输出与 JSON Schema 强约束"]
+    Q02 --> Q04["Q04 多模态消息与视觉附件 (V23)"]
+    Q02 --> Q05["Q05 长耗时异步运行、Webhook 与证据归档 (V24)"]
+    Q02 --> Q06["Q06 容器执行沙箱与跨 Agent 委派 (V25)"]
+
+    Q03 --> Q07["Q07 确定性测开工作流引擎 qualityos-workflow (V26)"]
+    Q05 --> Q07
+    Q06 --> Q07
+
+    Q02 --> Q08["Q08 测开业务知识库 RAG qualityos-knowledge (V27)"]
+    Q08 --> Q07
+
+    Q03 --> Q09["Q09 Agent 评测引擎 qualityos-eval 与 MCP 接入规范 (V28)"]
+    Q07 --> Q09
+```
+
+| 序号 | PRD 文档 | 阶段 | 一句话定位 | 前置依赖 | Flyway 迁移 | 状态 |
+| --- | --- | --- | --- | --- | --- | --- |
+| **Q01** | [Q01-slim-and-rebrand.md](./Q01-slim-and-rebrand.md) | Phase 0 | 清理原课程/冲突包袱，全线更名 `QualityOS`，保留 Vue 调试台 | 无 | **V21**（删冗余表） | `[x]` 已验收（`042-qualityos-slim-rebrand`） |
+| **Q02** | [Q02-dual-mode-and-project-isolation.md](./Q02-dual-mode-and-project-isolation.md) | Phase 1 | 建立 `qa / general` 双模式隔离与 `(projectId, env)` 多空间隔离 | Q01 | **V22** | `[ ]` 待开发 |
+| **Q03** | [Q03-structured-output-contract.md](./Q03-structured-output-contract.md) | Phase 1 | 为 Provider 与 ReAct 补齐 JSON Schema 强约束结构化输出及自纠 | Q02 | 无（复用运行与审计表） | `[ ]` 待开发 |
+| **Q04** | [Q04-multimodal-vision-runtime.md](./Q04-multimodal-vision-runtime.md) | Phase 1 | 支持图文多模态消息、工具截图附件、视觉能力门禁与 Vue 预览 | Q02 | **V23** | `[ ]` 待开发 |
+| **Q05** | [Q05-async-long-run-and-webhook.md](./Q05-async-long-run-and-webhook.md) | Phase 1 | 解除 60s/10 轮限制，支持异步长任务、签名 Webhook 回调与证据永久归档 | Q02 | **V24** | `[ ]` 待开发 |
+| **Q06** | [Q06-container-sandbox-and-delegation.md](./Q06-container-sandbox-and-delegation.md) | Phase 1 | 为 Shell 工具补齐 Docker/K8s 容器执行沙箱，放开受控跨 Agent 委派 | Q02 | **V25** | `[ ]` 待开发 |
+| **Q07** | [Q07-deterministic-qa-workflow.md](./Q07-deterministic-qa-workflow.md) | Phase 2 | 新增 `qualityos-workflow` 确定性 DAG/状态机编排与 5 条测开流水线 | Q03, Q05, Q06, Q08 | **V26** | `[ ]` 待开发 |
+| **Q08** | [Q08-qa-knowledge-rag.md](./Q08-qa-knowledge-rag.md) | Phase 2 | 新增 `qualityos-knowledge` 测开知识库（PRD/OpenAPI/Diff/历史缺陷混合检索） | Q02 | **V27** | `[ ]` 待开发 |
+| **Q09** | [Q09-agent-eval-and-mcp-kit.md](./Q09-agent-eval-and-mcp-kit.md) | Phase 3–4 | 新增 `qualityos-eval` 评测门禁与 10 大测试域 MCP Server 接入契约规范 | Q03, Q07 | **V28** | `[ ]` 待开发 |
+
+---
+
+## 2. 全局统一 Harness 验证标准（每份 PRD 必须共同遵守）
+
+在每一份 PRD 自身专属的业务验收用例（`TC-Qxx-*`）之外，以下 **5 层全局 Harness 门禁** 构成统一完成定义（DoD），**任意一项未通过均不得标记完成**：
+
+| 门禁层 | 验证内容 | 权威执行命令 / 证据口径 |
+| --- | --- | --- |
+| **H1 · 静态与架构门禁** | Spotless 格式、阿里 P3C（PMD 6.55）、Checkstyle、SpotBugs + Find Security Bugs、ArchUnit 模块依赖方向 | `mvn -B spotless:check` + `mvn -B clean verify` 全绿；`*-core` 保持零反向依赖 |
+| **H2 · 自动化单测与集成用例** | 该 PRD 定义的全部 `TC-Qxx-01..N` 必须落地为真实 JUnit 5 自动化用例（禁止只写手工步骤、禁止空断言、禁止靠 `Thread.sleep` 碰运气） | 统计口径以 `target/surefire-reports/TEST-*.xml` 及 Maven `Results: Tests run:` 为准，Failures = 0、Errors = 0 |
+| **H3 · 数据库双轨迁移与前端构建** | 涉及新增 Flyway 迁移的 PRD 必须同时提供 `sqlite` 与 `postgresql` 双轨脚本并验证回放；涉及前端改动的必须重建静态产物 | `mvn -B clean verify` 覆盖 SQLite 迁移；前端执行 `npm ci && npm run build` 产出入库 |
+| **H4 · 运行时硬红线核对** | ① JDK 21 虚拟线程内禁用 `synchronized` 包裹阻塞 I/O（改用 `ReentrantLock`）；② 容器唯一 `TaskDecorator` + `RuntimeContextSnapshot` 显式传播；③ 禁用 Spring AI 自动 Tool 执行；④ HTTP 五字段信封恒定；⑤ 用户输入进日志前字面量 CRLF 净化；⑥ 安全校验一律 fail-closed | 代码评审 + `ArchitectureTest` + 对应专项负向用例（401/403/400/DENIED） |
+| **H5 · 验收留证与文档同步** | 在对应 feature 目录输出 `acceptance-report.md`（记录提交哈希、实跑测试数、每条 `TC-Qxx-*` 对应测试方法与结果、已知偏差），并同步勾选本索引表 | 未出 `acceptance-report.md` 或有核心 TC 缺失自动化覆盖的，一律视为**未完成** |
+
+---
+
+## 3. 推荐推进节奏
+
+1. **先打通底座（Q01 → Q02）**：必须严格串行，先完成干净改名与双模/项目隔离。
+2. **内核四件套可并行/分批（Q03 / Q04 / Q05 / Q06）**：均仅依赖 Q02，推荐优先级：**Q03（结构化输出）→ Q05（长异步与回调）→ Q04（多模态）→ Q06（容器沙箱与委派）**。
+3. **测开业务大脑闭环（Q08 → Q07 → Q09）**：先有知识检索（Q08），再落地多 Agent 确定性编排流水线（Q07），最后用评测引擎与 MCP 契约规范（Q09）把你陆续建设的 10 大测开子项目全部串成闭环。
+4. **独立官网与文档门户（收官外围项目 `qualityos-docs`）**：原仓库 `website/`、`design/` 已确定在 **Q01** 中直接删除；待 QualityOS 引擎与测开子项目体系成型后，单独建仓（如 VitePress/Docusaurus）打造统一的 QualityOS 官网与全栈文档站，不与后端引擎仓耦合。

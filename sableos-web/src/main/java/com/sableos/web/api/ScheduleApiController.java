@@ -22,8 +22,8 @@ import org.springframework.web.bind.annotation.RestController;
 /**
  * 定时任务管理 v2 端点（第 28 节，契约见 {@code contracts/management-api.md}）。
  *
- * <p>薄门面：只做定位、参数校验与响应包装；状态与历史委托 {@link ScheduledTaskStore}，立即执行委托 {@link AgentScheduler}。 管理台只调用
- * v2；v1 兼容层在 {@link LegacyScheduleApiController}。
+ * <p>薄门面：只做定位、参数校验与响应包装；状态与历史委托 {@link ScheduledTaskStore}，立即执行委托 {@link AgentScheduler}。 管理台与外部统一调用
+ * v2（v1 废弃端点已下线）。
  */
 @RestController
 @RequestMapping("/api/v2/schedules")

@@ -1,10 +1,6 @@
 package com.sableos.memory.store;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.springframework.test.web.client.match.MockRestRequestMatchers.content;
-import static org.springframework.test.web.client.match.MockRestRequestMatchers.method;
-import static org.springframework.test.web.client.match.MockRestRequestMatchers.requestTo;
-import static org.springframework.test.web.client.response.MockRestResponseCreators.withSuccess;
 
 import com.sableos.core.memory.MemoryCategory;
 import com.sableos.core.memory.MemoryEntryRecord;
@@ -25,10 +21,8 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
-import org.springframework.test.web.client.MockRestServiceServer;
-import org.springframework.web.client.RestClient;
 
-/** TC-027-04 / TC-027-05：三档后端旧格式记录兼容、save_memory / recall_memory 回归、来源与时间可查、授权作废、重启保留。 */
+/** TC-027-04 / TC-027-05：两档受支持后端（Markdown / SQLite）旧格式兼容、save_memory / recall_memory 回归与作废验证。 */
 class ThreeBackendCompatibilityTest {
 
   private static final Instant NOW = Instant.parse("2026-12-03T04:00:00Z");
@@ -186,88 +180,6 @@ class ThreeBackendCompatibilityTest {
 
       assertThat(loaded).contains("旧核心事实").contains("已过期·待复核");
       assertThat(loaded).doesNotContain("旧归档事实");
-    }
-  }
-
-  @Nested
-  @DisplayName("Mem0")
-  class Mem0 {
-
-    private MockRestServiceServer server;
-    private Mem0MemoryStore store;
-
-    private void bind(boolean probeEnabled) {
-      RestClient.Builder builder = RestClient.builder().baseUrl("http://localhost:8888");
-      server = MockRestServiceServer.bindTo(builder).build();
-      store =
-          new Mem0MemoryStore(
-              builder.build(), "sableos", com.sableos.memory.Mem0Mode.OSS, CLOCK, probeEnabled);
-    }
-
-    @Test
-    @DisplayName("旧记录无元信息字段仍按 scope 正常读取")
-    void legacyRecordsCompatible() {
-      bind(true);
-      server
-          .expect(
-              requestTo(org.hamcrest.Matchers.containsString("/memories?user_id=sableos:agent-a")))
-          .andRespond(
-              withSuccess(
-                  "[{\"id\":\"m1\",\"memory\":\"旧归档\",\"metadata\":{\"scope\":\"ARCHIVAL\"}}]",
-                  org.springframework.http.MediaType.APPLICATION_JSON));
-
-      assertThat(store.load(PROFILE)).contains("旧归档");
-    }
-
-    @Test
-    @DisplayName("带元信息写入携带 correlation_id，探针命中返回 FOUND")
-    void metadataWrittenAndProbeFound() {
-      bind(true);
-      server
-          .expect(requestTo("http://localhost:8888/memories"))
-          .andExpect(method(org.springframework.http.HttpMethod.POST))
-          .andExpect(
-              content()
-                  .string(org.hamcrest.Matchers.containsString("\"correlation_id\":\"cid-9\"")))
-          .andRespond(withSuccess("[]", org.springframework.http.MediaType.APPLICATION_JSON));
-      server
-          .expect(
-              requestTo(org.hamcrest.Matchers.containsString("/memories?user_id=sableos:agent-a")))
-          .andRespond(
-              withSuccess(
-                  "[{\"id\":\"m9\",\"memory\":\"事实\",\"metadata\":{\"scope\":\"CORE\",\"correlation_id\":\"cid-9\"}}]",
-                  org.springframework.http.MediaType.APPLICATION_JSON));
-
-      store.appendWithMetadata(
-          "事实",
-          MemoryScope.CORE,
-          PROFILE,
-          new MemoryFactMetadata(
-              "mc_9",
-              "cid-9",
-              "run-9",
-              null,
-              MemoryCategory.FACT,
-              null,
-              "admin-1",
-              NOW,
-              null,
-              null));
-      MemoryReconciliationProbe.ProbeResult probe =
-          store.probeByCorrelationId(PROFILE, MemoryScope.CORE, "cid-9");
-
-      assertThat(probe.outcome()).isEqualTo(MemoryReconciliationProbe.ProbeOutcome.FOUND);
-      assertThat(probe.entryId()).isEqualTo("m9");
-      server.verify();
-    }
-
-    @Test
-    @DisplayName("探针被禁用时恒返回 INDETERMINATE，绝不误判不存在")
-    void probeDisabledIndeterminate() {
-      bind(false);
-      MemoryReconciliationProbe.ProbeResult probe =
-          store.probeByCorrelationId(PROFILE, MemoryScope.CORE, "cid-x");
-      assertThat(probe.outcome()).isEqualTo(MemoryReconciliationProbe.ProbeOutcome.INDETERMINATE);
     }
   }
 }

@@ -96,9 +96,8 @@ class ScheduledTaskE2ETest {
         put("/api/v2/schedules/" + scheduleId, Map.of("enabled", false)).path("data");
     assertThat(disabled.path("enabled").asBoolean()).isFalse();
 
-    JsonNode legacy = get("/api/v1/schedules").path("data");
-    assertThat(legacy).hasSize(1);
-    assertThat(legacy.get(0).path("scheduleKey").asText()).isEqualTo(SCHEDULE_KEY);
+    ResponseEntity<String> legacy = rest.getForEntity("/api/v1/schedules", String.class);
+    assertThat(legacy.getStatusCode().value()).isEqualTo(404);
   }
 
   private JsonNode get(String path) throws IOException {

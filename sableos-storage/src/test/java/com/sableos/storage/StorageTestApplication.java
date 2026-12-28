@@ -91,17 +91,6 @@ public class StorageTestApplication {
         repository, taskClock, transactionManager);
   }
 
-  /** 024：共享团队任务持久化。 */
-  @Bean
-  public com.sableos.storage.task.JpaTeamTaskStore teamTaskStore(
-      com.sableos.storage.task.TeamTaskRepository taskRepository,
-      com.sableos.storage.task.TeamTaskDependencyRepository dependencyRepository,
-      com.sableos.storage.task.TeamTaskAuditRepository auditRepository,
-      org.springframework.transaction.PlatformTransactionManager transactionManager) {
-    return new com.sableos.storage.task.JpaTeamTaskStore(
-        taskRepository, dependencyRepository, auditRepository, transactionManager);
-  }
-
   /** 025：受保护文件变更记录持久化。 */
   @Bean
   public com.sableos.storage.filechange.JpaFileChangeStore fileChangeStore(

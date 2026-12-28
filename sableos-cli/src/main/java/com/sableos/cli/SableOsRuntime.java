@@ -21,7 +21,6 @@ import com.sableos.core.security.Principal;
 import com.sableos.core.session.SessionManager;
 import com.sableos.core.skill.SkillPackageStore;
 import com.sableos.core.task.SessionTodoStore;
-import com.sableos.core.task.TeamTaskStore;
 import com.sableos.core.terminal.SequentialTerminalInputArbiter;
 import com.sableos.core.terminal.ShortcutCommandRegistry;
 import com.sableos.core.terminal.TerminalInputArbiter;
@@ -46,11 +45,7 @@ import com.sableos.storage.scheduler.TaskExecutionRepository;
 import com.sableos.storage.skill.JpaSkillPackageStore;
 import com.sableos.storage.skill.SkillPackageRepository;
 import com.sableos.storage.task.JpaSessionTodoStore;
-import com.sableos.storage.task.JpaTeamTaskStore;
 import com.sableos.storage.task.SessionTodoRepository;
-import com.sableos.storage.task.TeamTaskAuditRepository;
-import com.sableos.storage.task.TeamTaskDependencyRepository;
-import com.sableos.storage.task.TeamTaskRepository;
 import com.sableos.tool.sandbox.FileSandboxProperties;
 import com.sableos.tool.sandbox.HttpSandboxProperties;
 import com.sableos.tool.sandbox.Sandbox;
@@ -149,7 +144,7 @@ public class SableOsRuntime {
     return new JpaSandboxWhitelistStore(entryRepository, seedRepository);
   }
 
-  /** 会话任务清单持久化（024）：按 sessionId 隔离，跨重启可恢复；与共享任务三张表物理隔离。 */
+  /** 会话任务清单持久化（024）：按 sessionId 隔离，跨重启可恢复。 */
   @Bean
   public SessionTodoStore sessionTodoStore(
       SessionTodoRepository repository,
@@ -157,17 +152,6 @@ public class SableOsRuntime {
       PlatformTransactionManager transactionManager) {
     return new JpaSessionTodoStore(
         repository, clockProvider.getIfAvailable(Clock::systemUTC), transactionManager);
-  }
-
-  /** 共享团队任务持久化（024）：条件版本 CAS + 依赖边 + 审计同事务落库。 */
-  @Bean
-  public TeamTaskStore teamTaskStore(
-      TeamTaskRepository taskRepository,
-      TeamTaskDependencyRepository dependencyRepository,
-      TeamTaskAuditRepository auditRepository,
-      PlatformTransactionManager transactionManager) {
-    return new JpaTeamTaskStore(
-        taskRepository, dependencyRepository, auditRepository, transactionManager);
   }
 
   /** 文件变更记录持久化（025）：按 runId 单调 changeSeq + 回退结果回写。 */

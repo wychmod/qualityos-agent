@@ -507,22 +507,6 @@ public final class ToolAuditArgumentMinimizer {
                 length("taskTitle", "taskTitleChars"), length("taskPrompt", "taskPromptChars"))));
     rules.put(
         "query_work_order", rule("query-work-order", List.of(plain("workOrderId")), List.of()));
-    rules.put("team_task_list", rule("team-task-list", List.of(plain("scopeId")), List.of()));
-    rules.put(
-        "team_task_create",
-        rule(
-            "team-task-create",
-            List.of(plain("scopeId"), plain("scopeType"), plain("taskId")),
-            List.of(length("title", "titleChars"))));
-    rules.put(
-        "team_task_claim",
-        rule("team-task-claim", List.of(plain("taskId"), plain("expectedVersion")), List.of()));
-    rules.put(
-        "team_task_update",
-        rule(
-            "team-task-update",
-            List.of(plain("taskId"), plain("expectedVersion"), plain("status")),
-            List.of()));
     // 025 回退审计：入参是自造的 {runId, changeId}，不含凭据、也不是模型入参 ⇒ 显式原样保留。
     rules.put(
         "file_change_rollback",
