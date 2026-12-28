@@ -49,12 +49,12 @@
 
 ---
 
-## Phase 4: User Story 3 - 12-Domain QA MCP Contract Harness & Benchmark Templates (Priority: P2)
+## Phase 4: User Story 3 - 14-Domain QA MCP Contract Harness & Benchmark Templates (Priority: P2)
 
-**Goal**: Publish 12-domain MCP contract spec (incl. `case`, `design` & `git`), deliver `McpContractHarness` + `qos-agent mcp verify --server <name>`, and verify Playwright MCP -> Q04 -> Q07 -> Q03 integration plus GitHub read-only / CODING thin-adapter templates.
+**Goal**: Publish 14-domain MCP contract spec (incl. `case`, `design`, `git`, `precision`, `perf`, `metrics` & `env`), deliver `McpContractHarness` + `qos-agent mcp verify --server <name>`, and verify Playwright MCP -> Q04 -> Q07 -> Q03 integration plus GitHub read-only / CODING thin-adapter templates.
 **Independent Test**: `TC-Q09-05` and `TC-Q09-06` pass.
 
-- [ ] T015 [P] [US3] Write the authoritative 12-domain QA MCP Contract specification (incl. `case.*` QualityOS Hub tools, `design.*` tools & `git.*` GitHub/CODING adapter spec) in `docs/requirements/qualityos/MCP-CONTRACT.md`, and benchmark config templates using exact `McpConfigLoader` keys (`servers:`, `project_id`, `target_env`) in `examples/mcp-templates/playwright-mcp.yaml` and `examples/mcp-templates/github-readonly-mcp.yaml`
+- [ ] T015 [P] [US3] Write the authoritative 14-domain QA MCP Contract specification (incl. `case.*`/`metrics.*` QualityOS Hub tools, `design.*`, `git.*` GitHub/CODING adapter, `precision.*`, `perf.*`, `env.*`) in `docs/requirements/qualityos/MCP-CONTRACT.md`, and benchmark config templates using exact `McpConfigLoader` keys (`servers:`, `project_id`, `target_env`) in `examples/mcp-templates/playwright-mcp.yaml` and `examples/mcp-templates/github-readonly-mcp.yaml`
 - [ ] T016 [US3] Implement `McpContractHarness`, `McpContractRule`, `McpContractViolation`, and `McpContractReport` validating `<domain>.<verb>_<noun>` naming, JSON Schema validity, `readOnlyHint`/`destructiveHint`/`idempotentHint`, error code compliance, `env:`/`config:` credential refs, and `ImageContent` MIME rules in `qualityos-tool/src/main/java/com/qualityos/tool/mcp/`
 - [ ] T017 [US3] Create `McpCommand` (`qos-agent mcp verify --server <name> [--project] [--env] --output json`, pinned `McpVerifyExitCode` `0/1/2/3`) and register it in `qualityos-cli/src/main/java/com/qualityos/cli/QualityOsCli.java`
 - [ ] T018 [P] [US3] Implement `TC-Q09-05` (`mcp verify` against compliant local test MCP -> exit 0 vs broken MCP -> exact violations & non-zero exit) in `qualityos-tool/src/test/java/com/qualityos/tool/mcp/McpContractHarnessTest.java`

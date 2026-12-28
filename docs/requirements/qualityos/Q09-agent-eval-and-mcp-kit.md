@@ -1,6 +1,6 @@
 # PRD-Q09：Agent 质量评测引擎（`qualityos-eval`）与测开 MCP 接入规范
 
-> **本 PRD 是干什么的**：完成测开智能体工程的最后一环——**用测试的思维测试 AI Agent 本身（Test-for-AI）**，并定立整个 QualityOS 生态的 **MCP 工具接入标准**。一方面新增 **`qualityos-eval`** 模块，基于真实审计轨迹（`llm_calls` + `tool_invocations`）对黄金测试集自动跑分（覆盖确定性指标 + LLM-as-a-Judge 语义指标），在修改 Prompt、升级模型或改版 Skill 时提供自动化回归门禁；另一方面发布 **《QualityOS 测开 12 大能力域 MCP 接入契约》**（含核心 `case` 用例中台域、`design` 测试设计资产域与 `git` 代码平台域）与自动化契约检验器（MCP Contract Harness），并跑通 `@playwright/mcp` 与 GitHub 官方 / CODING 薄封装代码仓 MCP 的标杆接入验证。
+> **本 PRD 是干什么的**：完成测开智能体工程的最后一环——**用测试的思维测试 AI Agent 本身（Test-for-AI）**，并定立整个 QualityOS 生态的 **MCP 工具接入标准**。一方面新增 **`qualityos-eval`** 模块，基于真实审计轨迹（`llm_calls` + `tool_invocations`）对黄金测试集自动跑分（覆盖确定性指标 + LLM-as-a-Judge 语义指标），在修改 Prompt、升级模型或改版 Skill 时提供自动化回归门禁；另一方面发布 **《QualityOS 测开 14 大能力域 MCP 接入契约》**（含核心 `case` 用例中台、`design` 测试设计、`git` 代码平台、`precision` 精准、`perf` 压测、`metrics` 度量 BI、`env` 环境治理等）与自动化契约检验器（MCP Contract Harness），并跑通 `@playwright/mcp` 与 GitHub 官方 / CODING 薄封装代码仓 MCP 的标杆接入验证。
 
 ---
 
@@ -24,9 +24,9 @@
    - **基线对比与 CI 质量门禁**：
      - 落库 `eval_runs` 与 `eval_case_results`；支持将本次 `evalRun` 与历史基线 `baselineEvalRunId` 逐维度对比（如通过率下降 > 3% 或越权工具次数 > 0 或单样本平均 Token 暴涨 > 30% 时判 `GATE_FAILED`）；
      - 新增 CLI 命令 `qos-agent eval run --dataset <id> --baseline <runId> --output json`：门禁通过退出码 0，退化返回非零退出码，直接作为 `qualityos-agent` 自身及业务测试 Agent 上线前的 CI 卡点。
-2. **QualityOS 测开 12 大能力域 MCP 接入契约与检验器（`McpContractHarness`）**：
+2. **QualityOS 测开 14 大能力域 MCP 接入契约与检验器（`McpContractHarness`）**：
    - 定义统一接入规范文档与自动化校验规则：
-     - **命名空间规范**：`<domain>.<verb>_<noun>`，12 大标准域为 **`case`（用例中台：`case.search_cases`、`case.get_case`、`case.create_draft_cases`、`case.link_execution_result`）**、**`design`（测试设计：`design.parse_prd`、`design.verify_artifacts`）**、**`git`（GitHub 官方 MCP / CODING OpenAPI 薄封装：`git.get_mr_diff`、`git.get_file`、`git.get_linked_issue`、`git.create_mr`）**、`ui`（`ui.take_screenshot`）、`api`（`api.execute_suite`）、`data`（`data.seed_order`）、`precision`（`precision.analyze_diff`）、`perf`（`perf.run_k6`）、`chaos`（`chaos.inject_fault`）、`sec`（`sec.scan_endpoint`）、`obs`（`obs.query_trace`）、`report`；
+     - **命名空间规范**：`<domain>.<verb>_<noun>`，14 大标准域为 **`case`（用例中台：`case.search_cases`、`case.get_case`、`case.create_draft_cases`、`case.link_execution_result`）**、**`design`（测试设计：`design.parse_prd`、`design.verify_artifacts`）**、**`git`（GitHub 官方 MCP / CODING OpenAPI 薄封装：`git.get_mr_diff`、`git.get_file`、`git.get_linked_issue`、`git.create_mr`）**、`ui`（`ui.take_screenshot`）、`api`（`api.execute_suite`）、`data`（`data.seed_order`）、`precision`（`precision.analyze_diff_impact`、`precision.find_uncovered_changes`）、`perf`（`perf.run_k6`、`perf.query_bottleneck`）、`chaos`（`chaos.inject_fault`）、`sec`（`sec.scan_endpoint`）、`obs`（`obs.query_trace`）、**`metrics`（质量与 AI 效能度量：`metrics.query_quality_kpi`、`metrics.get_flaky_topn`、`metrics.get_ai_roi`）**、**`env`（环境治理：`env.check_health`）**、`report`；
      - **读写属性声明**：每个 MCP Tool 必须显式标注 `readOnlyHint` / `destructiveHint` / `idempotentHint`，未标注一律按保守写工具串行处理且纳入审批候选；
      - **结构化错误码规范**：禁止裸抛大段堆栈，须返回可机读错误类别（`INVALID_PARAM | AUTH_DENIED | ENV_UNAVAILABLE | TARGET_TIMEOUT | BUSINESS_ASSERTION_FAILED`）；
      - **大载荷与多模态约束**：超大日志/Diff/报告须返回分页游标、截断保护或文件引用，图片须返回合规 `ImageContent(image/png|jpeg|webp)` 供 Q04 接入；
