@@ -4,11 +4,11 @@
 
 ## Summary
 
-Add the 13th Maven module **`qualityos-eval`** building on existing 059 `com.qualityos.core.eval.*` and Q03/Q07, plus the 10-domain QA MCP Contract Harness (`McpContractHarness` + `qos-agent mcp verify`):
+Add the 13th Maven module **`qualityos-eval`** building on existing 059 `com.qualityos.core.eval.*` and Q03/Q07, plus the 12-domain QA MCP Contract Harness (`McpContractHarness` + `qos-agent mcp verify`):
 1. Dual-track Flyway **V31** (`V31__qa_eval_and_mcp_kit.sql`, PostgreSQL `Instant` columns using **`TIMESTAMPTZ`**) for `eval_datasets`, `eval_cases`, `eval_runs`, and `eval_case_results`.
 2. `RunMode.EVAL` complete hard side-effect isolation wired across `EvalRuns.isEval`, `PreflightTestDelivery`, `AgentService.notifyMemoryExtraction`, `LlmMemoryExtractor.gate`, `DefaultLifecycleHookEngine`, `EvalToolGuard` (also checking `ToolCatalog`/`ToolExecutionAttributes`), and `McpToolAdapter.executionAttributes()`.
 3. `QaEvalEngineImpl` (distinct from 059 `com.qualityos.core.eval.DefaultEvalRunner`) + `DeterministicEvalScorer` (checking `record.success() && "REAL".equals(record.executionMode())`) + `LlmJudgeEvalScorer` (built-in Q03 schema `eval.judge_score.v1`) + `BaselineRegressionGate` + auth/project-scoped REST `/api/v1/eval/*` + CLI `qos-agent eval run --dataset --baseline [--project] [--env]` (removing `required = true` on `EvalCommand.suite` so legacy `eval --suite` stays 100% intact).
-4. `McpContractHarness` + CLI `qos-agent mcp verify --server <name> [--project] [--env]` + `docs/requirements/qualityos/MCP-CONTRACT.md` + Playwright MCP benchmark template (matching exact `McpConfigLoader` keys) & integration fixture.
+4. `McpContractHarness` + CLI `qos-agent mcp verify --server <name> [--project] [--env]` + `docs/requirements/qualityos/MCP-CONTRACT.md` (12 domains incl. `case`, `design` & `git`) + Playwright & GitHub read-only MCP benchmark templates (matching exact `McpConfigLoader` keys) & integration fixture.
 
 ## Technical Context
 
@@ -91,8 +91,9 @@ qualityos-boot/
 ├── src/main/java/com/qualityos/boot/eval/QaEvalConfiguration.java       # NEW distinct Spring wiring (does NOT collide with 059 EvalConfiguration)
 └── src/test/java/com/qualityos/arch/ArchitectureTest.java               # MODIFY: register qualityos-eval in NON_CORE_MODULES & MODULE_PACKAGES
 
-docs/requirements/qualityos/MCP-CONTRACT.md                              # NEW 10-domain QA MCP specification
+docs/requirements/qualityos/MCP-CONTRACT.md                              # NEW 12-domain QA MCP specification (case, design, git, ui, api, data, precision, perf, chaos, sec, obs, report)
 examples/mcp-templates/playwright-mcp.yaml                               # NEW benchmark config template using exact McpConfigLoader keys (servers:, project_id, target_env)
+examples/mcp-templates/github-readonly-mcp.yaml                          # NEW benchmark read-only GitHub MCP template (X-MCP-Readonly: true, repos/pull_requests/actions) + CODING adapter notes
 ```
 
 ## Ordinary-Model Execution Guardrails

@@ -16,12 +16,12 @@
 - `RunMode.EVAL` wires into `EvalRuns.isEval`, `PreflightTestDelivery`, `AgentService.notifyMemoryExtraction`, `LlmMemoryExtractor.gate`, `DefaultLifecycleHookEngine`, `EvalToolGuard` (denying any tool where `!attrs.readOnly() || attrs.sideEffectClass() != SideEffectClass.READ_ONLY` with `[DENIED:EVAL]`), and `McpToolAdapter.executionAttributes()` (`readOnlyHint == true && destructiveHint != true` -> `READ_ONLY_SERIAL`, else `DEFAULT_UNKNOWN`).
 - **Rationale**: Re-running the scorer on the same persisted `runId` is 100% deterministic and unannotated/mutating MCP tools cannot escape `RunMode.EVAL`.
 
-## R-04: 10-Domain QA MCP Naming & Annotation Rules
+## R-04: 12-Domain QA MCP Naming & Annotation Rules
 - **Decision**: `McpContractHarness` enforces:
-  - Allowed domain prefixes: `ui`, `api`, `data`, `precision`, `perf`, `chaos`, `sec`, `obs`, `git`, `report`
-  - Tool name regex: `^(ui|api|data|precision|perf|chaos|sec|obs|git|report)\.[a-z][a-z0-9_]*$`
+  - Allowed domain prefixes: `case`, `design`, `git`, `ui`, `api`, `data`, `precision`, `perf`, `chaos`, `sec`, `obs`, `report`
+  - Tool name regex: `^(case|design|git|ui|api|data|precision|perf|chaos|sec|obs|report)\.[a-z][a-z0-9_]*$`
   - Non-empty valid JSON Schema (`inputSchema` has `"type": "object"`)
   - Explicit annotations (`readOnlyHint`, `destructiveHint`, `idempotentHint`) present
   - Server config contains zero plaintext secrets (all secret headers/env use `env:` or `config:` references)
   - Optional smoke probe verifies structured error codes and valid `ImageContent` MIME types
-- **Rationale**: Catches integration defects across all 10 future QA sub-projects in seconds via `qos-agent mcp verify`.
+- **Rationale**: Catches integration defects across all 12 QA capability domains (including QualityOS Hub `case.*`, `qualityos-design` `design.*`, and GitHub/CODING `git.*`) in seconds via `qos-agent mcp verify`.

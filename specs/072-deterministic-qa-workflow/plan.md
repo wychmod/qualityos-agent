@@ -4,7 +4,7 @@
 
 ## Summary
 
-Add the 12th Maven module **`qualityos-workflow`** adhering strictly to dependency inversion (contracts/ports in `qualityos-core/workflow`, engine/validator/5 YAML templates in `qualityos-workflow`, JPA persistence & Flyway **V30** in `qualityos-storage`, REST + Vue read-only page in `qualityos-web`, `qos-agent workflow run` in `qualityos-cli`, auto-configuration in `qualityos-boot`).
+Add the 12th Maven module **`qualityos-workflow`** adhering strictly to dependency inversion (contracts/ports in `qualityos-core/workflow`, engine/validator/6 YAML templates including zero-clone MCP `PR-CaseGen` in `qualityos-workflow`, JPA persistence & Flyway **V30** in `qualityos-storage`, REST + Vue read-only page in `qualityos-web`, `qos-agent workflow run` in `qualityos-cli`, auto-configuration in `qualityos-boot`).
 
 ## Technical Context
 
@@ -46,7 +46,8 @@ qualityos-workflow/                                                      # NEW M
 ├── pom.xml                                                              # depends on qualityos-core + managed jackson-dataformat-yaml (no <version>) + slf4j-api + spotbugs-annotations (provided)
 └── src/main/
     ├── resources/workflows/builtin/
-    │   ├── PR-TestGen.yaml                                              # NEW (shell toolArgs: { executable, arguments })
+    │   ├── PR-CaseGen.yaml                                              # NEW zero-clone MCP testcase gen (git.* diff -> search_qa_knowledge -> case.* dedupe -> qa.test_cases.v1 -> case.* draft)
+    │   ├── PR-TestGen.yaml                                              # NEW containerized automated test code gen (shell toolArgs: { executable, arguments })
     │   ├── UI-Explore-Gen.yaml                                          # NEW
     │   ├── CI-Failure-Triage.yaml                                       # NEW
     │   ├── Auto-Heal.yaml                                               # NEW
@@ -54,7 +55,7 @@ qualityos-workflow/                                                      # NEW M
     └── java/com/qualityos/workflow/
         ├── WorkflowGraphValidator.java                                  # NEW DFS cycle check, retry cap <=5, dual mode (checkAgentExists=false for builtin startup, true for custom API & run start)
         ├── ConditionExpressionEvaluator.java                            # NEW safe JSON path equality/comparison evaluator (no SpEL/JS eval!)
-        ├── BuiltinWorkflowCatalog.java                                  # NEW loads 5 YAML templates with strict YAML LoaderOptions anti-bomb limits
+        ├── BuiltinWorkflowCatalog.java                                  # NEW loads 6 YAML templates with strict YAML LoaderOptions anti-bomb limits
         ├── DefaultWorkflowEngine.java                                   # NEW StateGraph executor (AST TextNode substitution, captureFailureAsOutput, FileRollbackService reverse rollback, budget guard, resume-safe Q05 webhook)
         └── package-info.java
 
