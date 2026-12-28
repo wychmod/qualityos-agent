@@ -51,11 +51,11 @@ def verify(jar, work):
         port = listener.getsockname()[1]
     token = secrets.token_hex(24)
     env = {k: v for k, v in os.environ.items()
-           if not k.upper().startswith(("SABLEOS_", "SPRING_", "SERVER_", "WORKSPACE_"))}
-    env.update(SABLEOS_PROVIDERS_0_NAME="mock", SABLEOS_PROVIDERS_0_TYPE="mock",
+           if not k.upper().startswith(("QUALITYOS_", "SPRING_", "SERVER_", "WORKSPACE_"))}
+    env.update(QUALITYOS_PROVIDERS_0_NAME="mock", QUALITYOS_PROVIDERS_0_TYPE="mock",
                SERVER_ADDRESS="127.0.0.1", SERVER_PORT=str(port),
-               SABLEOS_SANDBOX_ADMIN_ENABLED="false",
-               SABLEOS_SECURITY_TOKENS_0_ID="smoke", SABLEOS_SECURITY_TOKENS_0_TOKEN=token)
+               QUALITYOS_SANDBOX_ADMIN_ENABLED="false",
+               QUALITYOS_SECURITY_TOKENS_0_ID="smoke", QUALITYOS_SECURITY_TOKENS_0_TOKEN=token)
 
     def cli(*args, expected=0):
         proc = subprocess.run(java + list(args), cwd=work, env=env, input="/quit\n",
@@ -66,9 +66,9 @@ def verify(jar, work):
         return proc.stdout, proc.stderr
 
     version = cli("--version")[0].strip()
-    check(version == "SableOS 0.2.0", f"Unexpected version {version!r}")
+    check(version == "QualityOS 0.2.0", f"Unexpected version {version!r}")
     cli("init")
-    agent = work / ".sableos/agents/mock-agent"
+    agent = work / ".qualityos/agents/mock-agent"
     agent.mkdir()
     (agent / "AGENT.md").write_text(AGENT, encoding="utf-8")
     out, err = cli("chat", "--profile", "missing", expected=2)
@@ -136,7 +136,7 @@ def verify(jar, work):
                 server.wait()
 
     # Check persisted rows after shutdown, including Windows file handle release.
-    with closing(sqlite3.connect(work / ".sableos/sableos.db")) as db:
+    with closing(sqlite3.connect(work / ".qualityos/qualityos.db")) as db:
         for session in (result["sessionId"], sid):
             llm = db.execute("SELECT COUNT(*) FROM llm_calls WHERE session_id=?",
                              (session,)).fetchone()[0]
@@ -149,7 +149,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("jar", type=Path)
     args = parser.parse_args()
-    with tempfile.TemporaryDirectory(prefix="sableos-") as folder:
+    with tempfile.TemporaryDirectory(prefix="qualityos-") as folder:
         verify(args.jar.resolve(strict=True), Path(folder))
 
     print("PASS: 2 sessions, each with 2 llm_calls and 1 tool_invocations row")

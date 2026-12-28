@@ -17,7 +17,8 @@
   <packaging>pom</packaging>
 
   <name>QualityOS</name>
-  <description>企业能完全掌控的、Java 原生的、私有可审计的 Agent OS（Agent Harness OS）</description>
+  <description>QualityOS 全栈测开体系的 Java 原生智能体运行时引擎（qualityos-agent）</description>
+  <url>https://github.com/wychmod/qualityos-agent</url>
 
   <licenses>
     <license>

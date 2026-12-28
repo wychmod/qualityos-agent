@@ -93,7 +93,7 @@ def exercise(port, token, seconds, log, work):
             break
 
     sessions = USERS + (rounds + 1) * len(AGENTS)
-    with closing(sqlite3.connect(work / ".sableos/sableos.db")) as db:
+    with closing(sqlite3.connect(work / ".qualityos/qualityos.db")) as db:
         rows = [db.execute("SELECT COUNT(*) FROM " + table).fetchone()[0]
                 for table in ("sessions", "llm_calls", "tool_invocations")]
     check(rows == [sessions, 2 * sessions, sessions], f"audit counts {rows}")
@@ -117,7 +117,7 @@ def main():
 
         work = Path(tmp)
         for name in AGENTS:
-            agent = work / ".sableos/agents" / name
+            agent = work / ".qualityos/agents" / name
             agent.mkdir(parents=True)
             (agent / "AGENT.md").write_text(AGENT.replace("mock-agent", name), encoding="utf8")
         with socket.socket() as sock:
@@ -125,11 +125,11 @@ def main():
             port = sock.getsockname()[1]
         token = secrets.token_hex(24)
         env = {k: v for k, v in os.environ.items()
-               if not k.upper().startswith(("SABLEOS_", "SERVER_", "SPRING_", "WORKSPACE_"))}
-        env.update(SABLEOS_PROVIDERS_0_NAME="mock", SABLEOS_PROVIDERS_0_TYPE="mock",
+               if not k.upper().startswith(("QUALITYOS_", "SERVER_", "SPRING_", "WORKSPACE_"))}
+        env.update(QUALITYOS_PROVIDERS_0_NAME="mock", QUALITYOS_PROVIDERS_0_TYPE="mock",
                    SERVER_ADDRESS="127.0.0.1", SERVER_PORT=str(port),
-                   SABLEOS_SANDBOX_ADMIN_ENABLED="false", SABLEOS_SECURITY_TOKENS_0_ID="probe",
-                   SABLEOS_SECURITY_TOKENS_0_TOKEN=token)
+                   QUALITYOS_SANDBOX_ADMIN_ENABLED="false", QUALITYOS_SECURITY_TOKENS_0_ID="probe",
+                   QUALITYOS_SECURITY_TOKENS_0_TOKEN=token)
         log("start", jar=jar.name, sha256=hashlib.sha256(jar.read_bytes()).hexdigest(),
             seconds=args.seconds, agents=AGENTS)
         with (work / "node.log").open("wb") as output:
