@@ -25,17 +25,17 @@ flowchart LR
     Q07 --> Q09
 ```
 
-| 序号 | PRD 文档 | 阶段 | 一句话定位 | 前置依赖 | Flyway 迁移 | 状态 |
-| --- | --- | --- | --- | --- | --- | --- |
-| **Q01** | [Q01-slim-and-rebrand.md](./Q01-slim-and-rebrand.md) | Phase 0 | 基于上游 063 批次清理原课程/冲突包袱，11 模块全线更名 `QualityOS`，保留 Vue 调试台、知识库与角色库 | 无 | **V24**（删冗余表） | `[x]` 已验收（`066-qualityos-slim-rebrand`） |
-| **Q02** | [Q02-dual-mode-and-project-isolation.md](./Q02-dual-mode-and-project-isolation.md) | Phase 1 | 建立 `qa / general` 双模式隔离与 `(projectId, env)` 多空间隔离 | Q01 | **V25** | `[ ]` 待开发 |
-| **Q03** | [Q03-structured-output-contract.md](./Q03-structured-output-contract.md) | Phase 1 | 为 Provider 与 ReAct 补齐 JSON Schema 强约束结构化输出及自纠 | Q02 | 无（复用运行与审计表） | `[ ]` 待开发 |
-| **Q04** | [Q04-multimodal-vision-runtime.md](./Q04-multimodal-vision-runtime.md) | Phase 1 | 支持图文多模态消息、工具截图附件、视觉能力门禁与 Vue 预览 | Q02 | **V26** | `[ ]` 待开发 |
-| **Q05** | [Q05-async-long-run-and-webhook.md](./Q05-async-long-run-and-webhook.md) | Phase 1 | 解除 60s/10 轮限制，支持异步长任务、签名 Webhook 回调与证据永久归档 | Q02 | **V27** | `[ ]` 待开发 |
-| **Q06** | [Q06-container-sandbox-and-delegation.md](./Q06-container-sandbox-and-delegation.md) | Phase 1 | 为 Shell 工具补齐 Docker/K8s 容器执行沙箱，放开受控跨 Agent 委派 | Q02 | **V28** | `[ ]` 待开发 |
-| **Q07** | [Q07-deterministic-qa-workflow.md](./Q07-deterministic-qa-workflow.md) | Phase 2 | 新增 `qualityos-workflow` 确定性 DAG/状态机编排与 5 条测开流水线 | Q03, Q05, Q06, Q08 | **V29** | `[ ]` 待开发 |
-| **Q08** | [Q08-qa-knowledge-rag.md](./Q08-qa-knowledge-rag.md) | Phase 2 | 在既有 `qualityos-knowledge`（V23）基础上增强测开专属解析（OpenAPI/DDL/Diff/历史缺陷）与项目隔离 | Q02 | **V30** | `[ ]` 待增强 |
-| **Q09** | [Q09-agent-eval-and-mcp-kit.md](./Q09-agent-eval-and-mcp-kit.md) | Phase 3–4 | 在既有 `evals/`（059）基础上扩展 `qualityos-eval` 退化门禁与 10 大测试域 MCP 契约自检器 | Q03, Q07 | **V31** | `[ ]` 待增强 |
+| 序号 | PRD 文档 | 阶段 | 一句话定位 | 前置依赖 | Flyway 迁移 | Spec-Kit 包 | 状态 |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| **Q01** | [Q01-slim-and-rebrand.md](./Q01-slim-and-rebrand.md) | Phase 0 | 基于上游 063 批次清理原课程/冲突包袱，11 模块全线更名 `QualityOS`，保留 Vue 调试台、知识库与角色库 | 无 | **V24**（删冗余表） | [066](../../../specs/066-qualityos-slim-rebrand/) | `[x]` 已验收 |
+| **Q02** | [Q02-dual-mode-and-project-isolation.md](./Q02-dual-mode-and-project-isolation.md) | Phase 1 | 建立 `qa / general` 双模式隔离与 `(projectId, env)` 多空间隔离 | Q01 | **V25** | [067](../../../specs/067-dual-mode-project-isolation/) | `[ ]` 规格就绪 |
+| **Q03** | [Q03-structured-output-contract.md](./Q03-structured-output-contract.md) | Phase 1 | 为 Provider 与 ReAct 补齐 JSON Schema 强约束结构化输出及自纠 | Q02 | 无（复用运行与审计表） | [068](../../../specs/068-structured-output-contract/) | `[ ]` 规格就绪 |
+| **Q04** | [Q04-multimodal-vision-runtime.md](./Q04-multimodal-vision-runtime.md) | Phase 1 | 支持图文多模态消息、工具截图附件、视觉能力门禁与 Vue 预览 | Q02 | **V26** | [069](../../../specs/069-multimodal-vision-runtime/) | `[ ]` 规格就绪 |
+| **Q05** | [Q05-async-long-run-and-webhook.md](./Q05-async-long-run-and-webhook.md) | Phase 1 | 解除 60s/10 轮限制，支持异步长任务、签名 Webhook 回调与证据永久归档 | Q02 | **V27** | [070](../../../specs/070-async-long-run-webhook/) | `[ ]` 规格就绪 |
+| **Q06** | [Q06-container-sandbox-and-delegation.md](./Q06-container-sandbox-and-delegation.md) | Phase 1 | 为 Shell 工具补齐 Docker/K8s 容器执行沙箱，放开受控跨 Agent 委派 | Q02 | **V28** | [071](../../../specs/071-container-sandbox-delegation/) | `[ ]` 规格就绪 |
+| **Q07** | [Q07-deterministic-qa-workflow.md](./Q07-deterministic-qa-workflow.md) | Phase 2 | 新增 `qualityos-workflow` 确定性 DAG/状态机编排与 5 条测开流水线 | Q03, Q05, Q06, Q08 | **V29** | [072](../../../specs/072-deterministic-qa-workflow/) | `[ ]` 规格就绪 |
+| **Q08** | [Q08-qa-knowledge-rag.md](./Q08-qa-knowledge-rag.md) | Phase 2 | 在既有 `qualityos-knowledge`（V23）基础上增强测开专属解析（OpenAPI/DDL/Diff/历史缺陷）与项目隔离 | Q02 | **V30** | [073](../../../specs/073-qa-knowledge-rag/) | `[ ]` 规格就绪 |
+| **Q09** | [Q09-agent-eval-and-mcp-kit.md](./Q09-agent-eval-and-mcp-kit.md) | Phase 3–4 | 在既有 `evals/`（059）基础上扩展 `qualityos-eval` 退化门禁与 10 大测试域 MCP 契约自检器 | Q03, Q07 | **V31** | [074](../../../specs/074-qa-eval-mcp-kit/) | `[ ]` 规格就绪 |
 
 ---
 
