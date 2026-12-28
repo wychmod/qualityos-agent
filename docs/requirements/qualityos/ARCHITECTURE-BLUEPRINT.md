@@ -19,7 +19,7 @@
 | 层级 | 项目 / 平台名 | 核心定位 |
 | --- | --- | --- |
 | **核心智能体引擎（本仓库）** | **`qualityos-agent`** | QualityOS 的 Java 原生 AI Agent 运行时底座（一核两用：本机 CLI/Vue 调试 + 内网常驻 Workflow 服务；双模 `qa / general`）；Q01/Q02 已落地（Flyway V25），Q03–Q09 规格已定稿 |
-| **质量控制面与度量中台** | **`qualityos-hub`** | 统一测开平台（独立前端 + 后端）：需求与**用例生产/管理（TMS，消费 `qualityos-design` + `PR-CaseGen` 草稿箱评审）**、测试计划调度、质量门禁、统一报告与证据中心、缺陷与 Flaky 治理、**质量与 AI 效能度量 BI 驾驶舱**（对外暴露 `case.*` & `metrics.*` MCP） |
+| **质量控制面与度量中台** | **`qualityos-hub`** | 统一测开平台（独立前端 + 后端）：需求与**统一用例管理（TMS：手工功能用例 + 自动化用例 `@CaseId` 双向元数据绑定、Flaky 隔离、草稿箱评审）**、混排测试计划调度、质量门禁、统一报告与证据中心、**质量与 AI 效能度量 BI 驾驶舱**（对外暴露 `case.*` & `metrics.*` MCP） |
 | **测试设计资产包（已有仓库）** | **`qualityos-design`**（原 `test-generator`） | **L5-T1 能力供给方**：保留既有 26 宿主 Skill 与技能市场包不动，向体系输出 Phase 0～5 分角色资产、质量权重与确定性解析/验收脚本（可封装 `design.*` MCP） |
 | **精准测试平台** | **`qualityos-precision`** | **变更影响面与最小回归集引擎**：AST 静态调用链（Call Graph）+ 动态覆盖率采集（JaCoCo / Go cover / Istanbul）+ 线上真实流量录制回放 Diff；实现“改 1 行代码 → 精准定位受影响接口/存量用例 + 精准提示未覆盖高危变更去补测”（暴露 `precision.*` MCP） |
 | **AI 智能压测平台** | **`qualityos-perf`** | **AI 建模 + 确定性施压熔断 + AI 瓶颈诊断**：基于线上流量/OpenAPI 自动生成混合配比压测脚本（k6 / JMeter / Locust），联动造数铺底；由确定性引擎施压并执行毫秒级硬熔断停压（绝不由 LLM 决策停压）；压后 AI 联查监控/慢 SQL/火焰图/GC/Trace 输出根因报告与基线对比（暴露 `perf.*` MCP） |
@@ -48,7 +48,7 @@ flowchart TB
 
     subgraph L2["L2 · QualityOS 质量控制面与度量中台 (确定性业务平台: qualityos-hub)"]
         direction LR
-        TMS["用例生产与管理 TMS (草稿箱评审 / 存量去重 / 双向追溯)"]
+        TMS["统一用例管理 TMS (手工用例 + 自动化 @CaseId 双向绑定 / 草稿评审 / Flaky 隔离)"]
         PLAN["测试计划与调度中心 (排程 / 批次 / 并发控制)"]
         GATE["质量门禁引擎 (精准覆盖 / 功能 / 性能基线 / 安全 / AI Eval 红线)"]
         RPT["统一测试报告与证据中心 (Allure / Trace / 截图 / 火焰图)"]
@@ -188,7 +188,19 @@ flowchart TB
      - 回放顺带采集 Core Web Vitals（LCP / CLS / 白屏时长）与静态资源 4xx/5xx，直接汇入 `qualityos-hub` 报告与度量中心。
   5. **标准 `ui.*` MCP 工具契约**：暴露 `ui.explore_page`、`ui.take_screenshot`（返回合规 `ImageContent` 接 Q04）、`ui.run_suite`、`ui.inspect_trace`、`ui.visual_diff`。
 
-### 3.6 三项关键实战闭环补强
+### 3.6 `qualityos-hub` 统一用例模型（手工 + 自动化 `@CaseId` 双向绑定）
+
+- **边界铁律**：Hub 统一管理**手工功能用例 + 自动化用例的元数据、关联映射、执行状态与治理开关**；代码级自动化脚本（单测 / 接口代码 / Playwright）源码仍留在 **Git 仓库**作为代码真源（配置/声明式接口用例可由 Hub/`qualityos-api` 在线编辑并导出 YAML 入 Git）。
+- **核心数据关系**：
+  - `test_case` 统一字段：`caseId`、所属模块、关联需求、`automationStatus`（`MANUAL_ONLY | AUTOMATED | QUARANTINED | DEPRECATED`）、自动化类型（`UNIT | API | UI | PERF`）；
+  - `case_automation_bindings` 映射表：`caseId ↔ repo + filePath + testSymbol`、`lastRunStatus`、耗时与 `flakyScore`。
+- **四大工程闭环**：
+  1. **零手工同步**：自动化脚本统一标注 `@CaseId("TC-xxx")`（或 Playwright tag `@TC-xxx`），CI 上报 JUnit/Allure 结果后自动回写 Hub 刷新 `AUTOMATED` 状态、通过率、Flaky 榜单与 Q05 证据链接；
+  2. **Flaky 一键隔离**：抖动用例在 Hub 切为 `QUARANTINED` 即可立刻移出阻断门禁并自动触发 `Auto-Heal` 工单，无需改代码发版；
+  3. **混排测试计划**：同一发版计划自动将 `AUTOMATED` 用例派发给 `qualityos-api`/`qualityos-ui` 零 Token 并发跑、将 `MANUAL_ONLY` 分配给人工执行，汇总产出同一张质量门禁报告；
+  4. **赋能 `case.*` MCP**：`case.search_cases` 返回完整 `automationStatus` 与绑定信息——`PR-CaseGen` 据此防重生成功能用例，`PR-TestGen`/`UI-Explore-Gen` 精准识别 `MANUAL_ONLY` 缺口补写脚本并自动带 `@CaseId` 回绑 Hub。
+
+### 3.7 三项关键实战闭环补强
 
 1. **测试环境治理与泳道管控（`qualityos-env` + `env.*` MCP）**：自动化/压测执行前先确定性调用 `env.check_health` 校验环境状态，提供环境占用锁与 MR 临时泳道隔离，避免把“环境挂了”误报成业务 Bug。
 2. **生产故障 → 知识库 & 回归用例反哺飞轮**：线上 P0/P1 故障经 `obs.*` RCA 复盘后，自动将根因写入 Q08 `DEFECT_HISTORY` 知识库并触发 `PR-CaseGen` 生成防复发回归用例进入草稿箱，保证同类线上故障不再二次逃逸。
