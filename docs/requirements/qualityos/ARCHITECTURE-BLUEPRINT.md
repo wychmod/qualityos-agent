@@ -24,7 +24,8 @@
 | **精准测试平台** | **`qualityos-precision`** | **变更影响面与最小回归集引擎**：AST 静态调用链（Call Graph）+ 动态覆盖率采集（JaCoCo / Go cover / Istanbul）+ 线上真实流量录制回放 Diff；实现“改 1 行代码 → 精准定位受影响接口/存量用例 + 精准提示未覆盖高危变更去补测”（暴露 `precision.*` MCP） |
 | **AI 智能压测平台** | **`qualityos-perf`** | **AI 建模 + 确定性施压熔断 + AI 瓶颈诊断**：基于线上流量/OpenAPI 自动生成混合配比压测脚本（k6 / JMeter / Locust），联动造数铺底；由确定性引擎施压并执行毫秒级硬熔断停压（绝不由 LLM 决策停压）；压后 AI 联查监控/慢 SQL/火焰图/GC/Trace 输出根因报告与基线对比（暴露 `perf.*` MCP） |
 | **AI 评测平台** | **`qualityos-eval-platform`** | **Test-for-AI 独立评测平台**（基于引擎 Q09 `qualityos-eval` 内核向上扩展）：既评测测开 Agent 自身，也评测公司内部业务 LLM/RAG/Agent；提供黄金评测集版本管理、多模型/多 Prompt A/B 盲测横评、确定性指标 + LLM-as-a-Judge 裁判矩阵、幻觉与安全红队评测、基线趋势大盘与 CI 卡点 |
-| **其他测试专业能力子项目** | `qualityos-api` / `qualityos-ui` / `qualityos-data` / `qualityos-chaos` / `qualityos-sec` / `qualityos-obs` / `qualityos-env` | 分别覆盖接口契约（含 OpenAPI Breaking Change）、UI/E2E（Playwright + Vision + 移动端）、造数与 Mock、混沌容错、安全合规、可观测与日志 RCA、测试环境治理与泳道管控；均可独立确定性运行并暴露标准 MCP |
+| **UI 自动化测试平台** | **`qualityos-ui`** | **Web / 移动端 / 小程序全栈 UI 自动化平台**：无障碍树优先（Playwright）+ Vision 视觉兜底（Canvas/小程序/非标控件）+ 分布式浏览器/真机池零 Token 并发回放（全量 Trace/录屏/HAR/截图入 Q05 永久证据）+ 视觉回归 Diff + 定位器自愈（只修定位器不改业务断言）+ Core Web Vitals 体验监测（暴露 `ui.*` MCP） |
+| **其他测试专业能力子项目** | `qualityos-api` / `qualityos-data` / `qualityos-chaos` / `qualityos-sec` / `qualityos-obs` / `qualityos-env` | 分别覆盖接口契约（含 OpenAPI Breaking Change）、造数与 Mock、混沌容错、安全合规、可观测与日志 RCA、测试环境治理与泳道管控；均可独立确定性运行并暴露标准 MCP |
 | **标准化 MCP 生态** | `qualityos-mcp-*` | 统一遵循 Q09 **14 大标准能力域契约**（`case`, `design`, `git`, `ui`, `api`, `data`, `precision`, `perf`, `chaos`, `sec`, `obs`, `metrics`, `env`, `report`）；代码仓接入支持 **GitHub 官方 MCP（只读模式）** 与 **CODING OpenAPI 薄封装 `git.*` MCP** |
 | **独立官网与文档门户** | **`qualityos-docs`** | QualityOS 全家桶统一官网与开发者文档站（VitePress / Docusaurus，Phase 5 独立建仓部署） |
 
@@ -125,7 +126,7 @@ flowchart TB
 
 ---
 
-## 3. 四大核心高阶子平台设计细化
+## 3. 五大核心高阶子平台设计细化
 
 ### 3.1 精准测试平台（`qualityos-precision`）
 
@@ -169,7 +170,25 @@ flowchart TB
     4. **安全与鲁棒性红队评测**：Prompt 注入、越权调工具、跨项目知识套取、幻觉率专项测试集；
     5. **CI 回归门禁联动**：评测退化直接阻断 Prompt/Skill/模型版本上线。
 
-### 3.5 三项关键实战闭环补强
+### 3.5 UI 自动化测试平台（`qualityos-ui`）
+
+- **解决什么痛点**：传统 UI 自动化“脚本难写、页面一改就全红、维护成本高到没人用、Canvas/小程序无 DOM 测不了、失败后很难分清是真 Bug 还是定位器漂移”。
+- **确定性执行底座 + 多模态 AI 协同（严守“只修定位器、绝不篡改业务断言”铁律）**：
+  1. **双端统一覆盖（Web + 移动端 / 小程序）**：
+     - **Web 端**：以 **Playwright** 为核心，优先采用无障碍树（Accessibility Tree）与语义定位器（`getByRole` / `getByTestId`），告别脆弱绝对 XPath；
+     - **移动端 / 小程序**：预留真机云与模拟器池（Appium / Airtest / ATX），针对无标准 DOM、Canvas 图表、富文本及非标弹窗通过 **Q04 Vision 多模态视觉理解**做坐标与状态兜底。
+  2. **AI 探索建脚本 + 零 Token 分布式并发回放**：
+     - 建脚本阶段：`qualityos-agent` 通过 `@playwright/mcp`（`ui.*` MCP）跑 `UI-Explore-Gen` 工作流，抓取页面无障碍树与截图，自动生成规范的 Page Object（POM）分层脚本；
+     - 日常回归阶段：由 `qualityos-ui` 的 **Docker 浏览器池 / 真机池** 零 Token 确定性并发回放全量套件，自动采集 **Playwright Trace、执行录屏、Console 报错、Network HAR 与失败截图**，统一经 Q05 归档为 `PERMANENT` 测试证据。
+  3. **多模态失败分诊与定位器受控自愈（Vision + `Auto-Heal`）**：
+     - 用例失败时，Agent 同时读取 **失败截图（Q04 Vision）+ DOM 快照 + Console/Network 5xx 日志**，精准区分三类根因：① **页面渲染错乱/接口异常（真 Bug → 直接提缺陷草稿）**；② **环境/网络抖动（标记 Flaky）**；③ **仅前端按钮文案/DOM 结构微调（脚本漂移）**；
+     - 仅当确认为脚本漂移时，在临时 Git Worktree 自动修补定位器并沙箱复跑验证（最多 2~3 轮，失败自动 025 回滚），跑绿后经 `git.*` MCP 提 MR 交测开评审——**硬约束禁止自愈节点放宽或删除业务断言**。
+  4. **视觉回归（Visual Diff）与前端体验监测**：
+     - 支持基准截图像素/区域比对（可配置忽略时间、价格、广告位等动态遮罩区），并由多模态模型辅助判定视觉差异是“预期改版”还是“样式错位/文字遮挡”；
+     - 回放顺带采集 Core Web Vitals（LCP / CLS / 白屏时长）与静态资源 4xx/5xx，直接汇入 `qualityos-hub` 报告与度量中心。
+  5. **标准 `ui.*` MCP 工具契约**：暴露 `ui.explore_page`、`ui.take_screenshot`（返回合规 `ImageContent` 接 Q04）、`ui.run_suite`、`ui.inspect_trace`、`ui.visual_diff`。
+
+### 3.6 三项关键实战闭环补强
 
 1. **测试环境治理与泳道管控（`qualityos-env` + `env.*` MCP）**：自动化/压测执行前先确定性调用 `env.check_health` 校验环境状态，提供环境占用锁与 MR 临时泳道隔离，避免把“环境挂了”误报成业务 Bug。
 2. **生产故障 → 知识库 & 回归用例反哺飞轮**：线上 P0/P1 故障经 `obs.*` RCA 复盘后，自动将根因写入 Q08 `DEFECT_HISTORY` 知识库并触发 `PR-CaseGen` 生成防复发回归用例进入草稿箱，保证同类线上故障不再二次逃逸。
@@ -197,6 +216,6 @@ flowchart TB
 | **Phase 0（✅ 已完成）** | **Q01 (`066`, V24)**：清理历史课程包袱、11 模块更名 `qualityos-*`、保留 Vue 调试台与知识库 | `mvn -B clean verify` 全绿 |
 | **Phase 1（进行中：Q02 ✅ → Q03–Q06）** | **引擎内核补强**：双模与项目隔离（Q02 ✅）、JSON Schema 结构化输出（Q03）、多模态 Vision（Q04, V26）、异步长任务/Webhook/证据归档（Q05, V27）、Docker 容器沙箱与跨 Agent 委派（Q06, V28） | `qualityos-agent` 引擎内核全部就绪，可稳定对接 CI 与外部平台 |
 | **Phase 2（Q08 → Q07 → Hub）** | 1. 引擎侧落地 **Q08（V29 测开知识库增强）** 与 **Q07（V30 确定性工作流，含零克隆 `PR-CaseGen` 与容器 `PR-TestGen`）**<br>2. 建设 **`qualityos-hub` v1**（用例生产/草稿评审 TMS + 计划/报告 + `case.*` MCP）并接入 GitHub 官方 / CODING 薄封装 `git.*` MCP 与 `qualityos-design` 资产 | 跑通「MR 触发零 Clone 生成功能用例进草稿箱人工评审 + CI 失败自动归因」生产闭环 |
-| **Phase 3（自动化执行 + 精准 + 数据环境）** | 1. 建设 **`qualityos-api`**（接口契约 + OpenAPI Breaking Change）与 **`qualityos-ui`**（Playwright + Vision 自愈）<br>2. 建设 **`qualityos-precision`（精准测试平台）**（AST 调用链 + 动态覆盖率 + 最小回归集 + 未覆盖变更补测）<br>3. 建设 **`qualityos-data`（造数/Mock）** 与 **`qualityos-env`（环境锁与健康自检）** | MR 变更实现“精准圈选最小回归集 + 缺口自动补测 + UI 定位器自愈” |
+| **Phase 3（UI 平台 + 接口 + 精准 + 数据环境）** | 1. 建设 **`qualityos-ui`（UI 自动化测试平台）**（Playwright 无障碍树 + Q04 Vision 兜底与视觉回归 + 浏览器池零 Token 并发回放 + 定位器自愈 + Core Web Vitals）<br>2. 建设 **`qualityos-api`**（接口契约 + OpenAPI Breaking Change）<br>3. 建设 **`qualityos-precision`（精准测试平台）**（AST 调用链 + 动态覆盖率 + 最小回归集 + 未覆盖变更补测）<br>4. 建设 **`qualityos-data`（造数/Mock）** 与 **`qualityos-env`（环境锁与健康自检）** | MR 变更实现“精准圈选最小回归集 + 缺口自动补测 + UI 多模态分诊与定位器自愈” |
 | **Phase 4（AI 压测 + AI 度量 + AI 评测 + 混沌安全）** | 1. 落地引擎 **Q09（V31 `qualityos-eval` 内核 + 14 域 MCP 契约校验）**，并向上建设独立 **`qualityos-eval-platform`（AI 评测平台）**<br>2. 建设 **`qualityos-perf`（AI 智能压测平台）**（AI 建模 + 确定性施压硬熔断 + AI 瓶颈诊断）<br>3. 在 `qualityos-hub` 上线 **质量与 AI 效能度量 BI 中心（`metrics.*` MCP + ChatBI 周报 + AI ROI 统计）**<br>4. 补齐 **`qualityos-chaos`**、**`qualityos-sec`** 与线上事故反哺知识库/回归用例飞轮 | 建成覆盖功能、精准、压测、稳定性、安全、度量、Test-for-AI 的完整 QualityOS 工程体系 |
 | **Phase 5（独立官网与生态发布）** | 独立建仓 **`qualityos-docs`**（VitePress / Docusaurus）：发布 QualityOS 全景架构、各子平台文档、14 域 MCP 接入指南与实战案例 | 形成可对外开源/展示的完整测开技术体系门面 |
