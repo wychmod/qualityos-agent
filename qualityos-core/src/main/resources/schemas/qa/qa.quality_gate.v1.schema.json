@@ -1,0 +1,76 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "qualityos:qa.quality_gate.v1",
+  "title": "QA Quality Gate v1",
+  "description": "质量门禁裁决：通过 / 警告 / 阻断、阻断项、指标与证据引用。",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["verdict", "summary", "blockers", "metrics", "evidenceRefs"],
+  "properties": {
+    "verdict": {
+      "type": "string",
+      "enum": ["PASS", "WARN", "BLOCK"],
+      "description": "门禁裁决"
+    },
+    "summary": {
+      "type": "string",
+      "minLength": 1,
+      "description": "裁决摘要"
+    },
+    "blockers": {
+      "type": "array",
+      "description": "阻断项列表",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "severity", "message", "evidenceRef"],
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "severity": {
+            "type": "string",
+            "enum": ["CRITICAL", "HIGH", "MEDIUM", "LOW"]
+          },
+          "message": {
+            "type": "string",
+            "minLength": 1
+          },
+          "evidenceRef": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      }
+    },
+    "metrics": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "质量指标（各字段可选）",
+      "properties": {
+        "passRate": {
+          "type": "number",
+          "minimum": 0.0,
+          "maximum": 1.0
+        },
+        "lineCoverage": {
+          "type": "number",
+          "minimum": 0.0,
+          "maximum": 1.0
+        },
+        "failedCount": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "evidenceRefs": {
+      "type": "array",
+      "description": "证据引用",
+      "items": {
+        "type": "string"
+      }
+    }
+  }
+}

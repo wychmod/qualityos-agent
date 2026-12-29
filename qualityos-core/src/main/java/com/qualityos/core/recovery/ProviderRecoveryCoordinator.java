@@ -98,9 +98,32 @@ public final class ProviderRecoveryCoordinator {
       Profile profile,
       StreamDeltaConsumer deltaConsumer,
       Runnable beforeAttempt) {
+    return executeModelStep(turn, session, profile, deltaConsumer, beforeAttempt, null);
+  }
+
+  /**
+   * 068：与 {@link #executeModelStep(int, Session, Profile, StreamDeltaConsumer, Runnable)}
+   * 相同，但把**本步骤首次**物理尝试记为 {@code initialAction}。
+   *
+   * <p>结构化输出纠偏轮的上游原因是「上一轮输出未通过 Schema 校验」，它不是 Provider 故障，也不消耗 018 的故障恢复预算；只体现在 {@code
+   * ProviderAttemptContext} / {@code RECOVERY_STAGE} 归因上，便于观测与审计区分 260 的自动恢复轮次。{@code null} 等价于
+   * {@link RecoveryAction#NONE}。
+   *
+   * @param initialAction 首次尝试的恢复动作归因（可空）
+   */
+  public StepExecutionResult executeModelStep(
+      int turn,
+      Session session,
+      Profile profile,
+      StreamDeltaConsumer deltaConsumer,
+      Runnable beforeAttempt,
+      RecoveryAction initialAction) {
     checkpoint();
     Instant deadlineAt = stepDeadline();
     StepState state = new StepState(promptBuilder.buildWithBudget(session, profile));
+    if (initialAction != null) {
+      state.action = initialAction;
+    }
 
     while (true) {
       checkpoint();
@@ -689,10 +712,12 @@ public final class ProviderRecoveryCoordinator {
       List<ChatMessage> messages = new ArrayList<>(original.messages());
       messages.add(ChatMessage.assistant(delivered, List.of()));
       messages.add(ChatMessage.user(CONTINUATION_INSTRUCTION));
-      return new ProviderRequest(null, messages, original.availableTools());
+      return new ProviderRequest(null, messages, original.availableTools())
+          .withOutputSchema(original.outputSchema());
     }
     return new ProviderRequest(
-        delivered + "\n\n" + CONTINUATION_INSTRUCTION, original.availableTools());
+            delivered + "\n\n" + CONTINUATION_INSTRUCTION, original.availableTools())
+        .withOutputSchema(original.outputSchema());
   }
 
   private ContextBudgetPolicy aggressivePolicy(

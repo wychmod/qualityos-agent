@@ -118,6 +118,11 @@ public class ReactConfiguration {
       org.springframework.beans.factory.ObjectProvider<
               com.qualityos.core.prompt.ContextDiagnosticsStore>
           contextDiagnosticsStore,
+      // 068：模型能力注册表。可选注入——只跑提示词的轻量切片没有 provider 配置，此时按「不支持原生结构化输出」
+      // 处理：多一段确定性的 Schema 指令，绝不因此启动失败。
+      org.springframework.beans.factory.ObjectProvider<
+              com.qualityos.core.provider.ModelCapabilityRegistry>
+          modelCapabilityRegistry,
       com.qualityos.boot.prompt.ContextBudgetProperties contextBudgetProperties) {
     // 未配置时回落 JVM 默认时区（兼容现有部署）；配置了就按 IANA 名解析。
     // 不用 TimeZone.getTimeZone——它对非法 ID 静默回落 GMT，配错时区却毫无提示（同 AgentScheduler 的踩坑记录）。
@@ -139,7 +144,8 @@ public class ReactConfiguration {
         sessionToolDiscoveryState,
         readStalenessChecker.getIfAvailable(),
         contextDiagnosticsStore.getIfAvailable(),
-        contextBudgetProperties.diagnosticsEnabled());
+        contextBudgetProperties.diagnosticsEnabled(),
+        modelCapabilityRegistry.getIfAvailable());
   }
 
   /**

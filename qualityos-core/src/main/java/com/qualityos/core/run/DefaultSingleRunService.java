@@ -56,6 +56,9 @@ public final class DefaultSingleRunService implements SingleRunService {
   /** 056：v2 RUN_TERMINAL 负载里的结果详情键。 */
   private static final String PAYLOAD_OUTCOME = "outcome";
 
+  /** 068：RUN_TERMINAL 负载里的结构化输出键（与 {@code RunCoordinator} 同名字面量）。 */
+  private static final String PAYLOAD_STRUCTURED_OUTPUT = "structuredOutput";
+
   private static final List<String> TOKEN_FIELDS =
       List.of(
           "promptTokens", "completionTokens", "totalTokens", "cacheReadTokens", "cacheWriteTokens");
@@ -625,21 +628,15 @@ public final class DefaultSingleRunService implements SingleRunService {
     try {
       subscription = runEventBus.subscribe(runId, capture);
       AutoCloseable cancelLink = cancellation.onCancel(() -> runCoordinator.cancel(runId));
-      String reply = "";
+      // 068：答复与结构化产物一起在运行作用域内取走（见 runAgent 的 finally）；异常路径也保留已取到的部分。
+      java.util.concurrent.atomic.AtomicReference<AgentRunResult> captured =
+          new java.util.concurrent.atomic.AtomicReference<>(AgentRunResult.EMPTY);
       try {
         runCoordinator.publishAccepted(runId);
         if (cancellation.isCancelled()) {
           runCoordinator.cancel(runId);
         }
-        try (RunContext.Scope ignored = RunContext.open(runCoordinator.context(runId))) {
-          // 051：点名只在「本轮」生效——挂到本次运行的 RunContext 上，运行结束随作用域一起失效。
-          // 必须在 agentService.process 之前设置（提示在 process 内部组装）；恢复分支不带点名。
-          markSelectedSkills(selectedSkills);
-          reply =
-              request.resume()
-                  ? agentService.resumeFromCheckpoint(session, runId, resumeNoticeIds)
-                  : agentService.process(session, request.message());
-        }
+        runAgent(runId, session, request, selectedSkills, resumeNoticeIds, captured);
       } catch (RuntimeException failure) {
         RunRecord current = runCoordinator.find(runId).orElse(null);
         if (current == null || !current.status().isTerminal()) {
@@ -670,7 +667,10 @@ public final class DefaultSingleRunService implements SingleRunService {
             request);
         return output;
       }
-      SingleRunOutput output = outputOf(record, reply, request);
+      AgentRunResult agentRun = captured.get();
+      SingleRunOutput output =
+          outputOf(record, agentRun.reply(), request)
+              .withStructuredOutput(agentRun.structuredOutput());
       forwardTerminal(capture, record, output, eventListener, terminalForwarded, request);
       return output;
     } catch (RuntimeException failure) {
@@ -685,6 +685,55 @@ public final class DefaultSingleRunService implements SingleRunService {
     } finally {
       closeQuietly(subscription);
     }
+  }
+
+  /**
+   * 068：把一次调用收敛到「答复 + 上下文产物」这一步（从 {@code drive} 拆出，控制方法长度）。
+   *
+   * <p>作用域内必须完成三件事：点名与 Schema 先挂上下文、再调 Agent、最后在作用域内取走结构化输出与失败明细。
+   * 三者拆开会让「交付物在收尾后凭空消失」（协调器收尾时会把活跃上下文出表）。
+   *
+   * @return Agent 最终答复
+   */
+  private void runAgent(
+      String runId,
+      Session session,
+      SingleRunRequest request,
+      List<String> selectedSkills,
+      java.util.Set<String> resumeNoticeIds,
+      java.util.concurrent.atomic.AtomicReference<AgentRunResult> captured) {
+    try (RunContext.Scope ignored = RunContext.open(runCoordinator.context(runId))) {
+      // 051：点名只在「本轮」生效——挂到本次运行的 RunContext 上，运行结束随作用域一起失效。
+      // 必须在 agentService.process 之前设置（提示在 process 内部组装）；恢复分支不带点名。
+      markSelectedSkills(selectedSkills);
+      // 068：结构化输出规格同样挂在本次运行的上下文上：CLI --schema 的显式请求优先于 AGENT.md 的默认声明。
+      markOutputSchema(request);
+      String reply = "";
+      try {
+        reply =
+            request.resume()
+                ? agentService.resumeFromCheckpoint(session, runId, resumeNoticeIds)
+                : agentService.process(session, request.message());
+      } finally {
+        // 作用域在这里关闭，之后协调器还会把活跃上下文出表：两者之前不取走，交付物就再也拿不到了。
+        // 失败路径（异常穿透）同样记录：终态视图要用 errorDetail 给出字段路径。
+        RunContext context = RunContext.current();
+        captured.set(
+            context == null
+                ? new AgentRunResult(reply, null, java.util.List.of())
+                : new AgentRunResult(
+                    reply, context.structuredOutput(), context.structuredOutputErrors()));
+      }
+    }
+  }
+
+  /** 068：一次 Agent 调用的产物（答复 + 结构化输出 + 失败明细），在运行作用域关闭前取走。 */
+  private record AgentRunResult(
+      String reply,
+      com.fasterxml.jackson.databind.JsonNode structuredOutput,
+      java.util.List<String> structuredOutputErrors) {
+
+    private static final AgentRunResult EMPTY = new AgentRunResult("", null, java.util.List.of());
   }
 
   /** 受理后的未恢复异常：尽量先收敛运行终态，再返回 FAILED(1)；绝不向上抛给 CLI 兜底。 */
@@ -794,7 +843,28 @@ public final class DefaultSingleRunService implements SingleRunService {
     } catch (RuntimeException ignored) {
       // 终态与退出码优先；审计不可用时由 usage / summary / cost 保持 null 明示，不伪造零值。
     }
-    return toOutput(record, reply, usage, summary, cost, exitOnPartial(request), version2(request));
+    return toOutput(record, reply, usage, summary, cost, exitOnPartial(request), version2(request))
+        .withStructuredOutput(structuredOutputFor(record));
+  }
+
+  /**
+   * 068：已通过校验的结构化输出（终态视图用）。
+   *
+   * <p>只对 {@code COMPLETED} 取值：失败运行可能在校验期间短暂解析出合法 JSON，但那不是交付物，绝不能随终态视图透给脚本； 非结构化运行的上下文里本来就是 {@code
+   * null}，因此既有 13/14 字段契约不受影响（{@code SingleRunOutputWriter} 只在非 null 时追加该键）。
+   *
+   * <p>取值口是协调器的只读旁路（{@code contextOrNull}）而不是活跃表强校验：运行已终态时活跃句柄可能刚被移除， 强校验版会把一次正常收尾炸成 {@code
+   * IllegalStateException}。取不到就返回 {@code null}（宁缺，不伪造）。
+   */
+  private com.fasterxml.jackson.databind.JsonNode structuredOutputFor(RunRecord record) {
+    if (record == null
+        || record.status() != RunStatus.COMPLETED
+        || record.runId() == null
+        || runCoordinator == null) {
+      return null;
+    }
+    RunContext context = runCoordinator.contextOrNull(record.runId());
+    return context == null ? null : context.structuredOutput();
   }
 
   /** v2 事件负载是否追加 outcome：只有显式选择的 json2 / jsonl2 才生效。 */
@@ -889,7 +959,7 @@ public final class DefaultSingleRunService implements SingleRunService {
       boolean exitOnPartial,
       boolean version2) {
     RunStatus status = record.status();
-    SingleRunExitCode exitCode = SingleRunExitCode.fromStatus(status);
+    SingleRunExitCode exitCode = exitCodeOf(record);
     SingleRunError error = errorOf(record);
     String completedReply = status == RunStatus.COMPLETED ? reply : null;
     Instant accepted = record.acceptedAt();
@@ -921,6 +991,20 @@ public final class DefaultSingleRunService implements SingleRunService {
         outcome);
   }
 
+  /**
+   * 068：终态 → 退出码。
+   *
+   * <p>{@code FAILED} 且有结构化输出失败原因时改用 {@link SingleRunExitCode#STRUCTURED_OUTPUT_INVALID}(5)：CI
+   * 需要把「模型没按契约交付」与「一般执行失败」分开处理，而 {@code 1} 无法区分两者。
+   */
+  private static SingleRunExitCode exitCodeOf(RunRecord record) {
+    if (record.status() == RunStatus.FAILED
+        && SingleRunError.STRUCTURED_OUTPUT_INVALID.equals(record.terminalReason())) {
+      return SingleRunExitCode.STRUCTURED_OUTPUT_INVALID;
+    }
+    return SingleRunExitCode.fromStatus(record.status());
+  }
+
   private SingleRunError errorOf(RunRecord record) {
     RunStatus status = record.status();
     if (status == RunStatus.COMPLETED) {
@@ -950,6 +1034,9 @@ public final class DefaultSingleRunService implements SingleRunService {
       code = com.qualityos.core.context.ContextRuleFileTooLargeException.ERROR_CODE;
     } else if (RunCoordinator.REASON_INTERNAL_ERROR.equals(reason)) {
       code = SingleRunError.EXECUTION_FAILED;
+    } else if (SingleRunError.STRUCTURED_OUTPUT_INVALID.equals(reason)) {
+      // 068：终态原因本身就是稳定错误码，脚本可用同一个字符串分别读 stdout 与 runs.terminal_reason。
+      code = SingleRunError.STRUCTURED_OUTPUT_INVALID;
     } else {
       code = SingleRunError.PROVIDER_FAILURE;
     }
@@ -968,6 +1055,10 @@ public final class DefaultSingleRunService implements SingleRunService {
     payload.put("durationMs", output.durationMs());
     payload.put("exitCode", output.exitCode());
     payload.put("error", output.error());
+    // 068：终态事件带解析后的 JSON 节点（不是转义字符串）；未声明 Schema 的运行不追加该键，既有键集合逐字节不变。
+    if (output.structuredOutput() != null) {
+      payload.put(PAYLOAD_STRUCTURED_OUTPUT, output.structuredOutput());
+    }
     // 056：只有显式选择的 v2 才追加 outcome；旧 JSONL 的 payload 键集合逐字节不变。
     if (version2 && output.outcome() != null) {
       payload.put(PAYLOAD_OUTCOME, output.outcome());
@@ -1053,6 +1144,16 @@ public final class DefaultSingleRunService implements SingleRunService {
    *
    * <p>写的是<b>副本</b>（{@code RunContext} 内部再 {@code List.copyOf}），调用方之后修改原列表不会影响本轮提示。
    */
+  private static void markOutputSchema(SingleRunRequest request) {
+    if (request == null || request.outputSchema() == null) {
+      return;
+    }
+    RunContext context = RunContext.current();
+    if (context != null) {
+      context.outputSchema(request.outputSchema());
+    }
+  }
+
   private static void markSelectedSkills(List<String> selectedSkills) {
     if (selectedSkills == null || selectedSkills.isEmpty()) {
       return;

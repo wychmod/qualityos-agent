@@ -25,6 +25,7 @@ import com.qualityos.core.run.RunEvent;
 import com.qualityos.core.run.RunEventSink;
 import com.qualityos.core.run.RunEventType;
 import com.qualityos.core.run.RunMode;
+import com.qualityos.core.schema.OutputSchemaSpec;
 import com.qualityos.core.security.SensitiveDataSanitizer;
 import com.qualityos.core.session.Session;
 import java.time.Clock;
@@ -384,6 +385,44 @@ class ProviderRecoveryCoordinatorTest {
   }
 
   @Test
+  @DisplayName("068：结构化输出请求截断续写时，续写请求仍携带 outputSchema")
+  void continuationKeepsOutputSchema() {
+    OutputSchemaSpec schema = new OutputSchemaSpec("custom", "{\"type\":\"object\"}");
+    PromptBuildResult base = build("hello", 220, 220);
+    initialBuild =
+        new PromptBuildResult(
+            base.request().withOutputSchema(schema),
+            base.breakdown(),
+            base.rawHeuristicPromptTokens(),
+            base.toolResultRefs(),
+            base.appliedSummary());
+    when(promptBuilder.buildWithBudget(any(Session.class), any(Profile.class)))
+        .thenReturn(initialBuild);
+    ProviderResponse truncated = new ProviderResponse("abcd", List.of(), null, FinishReason.LENGTH);
+    ProviderResponse continuation =
+        new ProviderResponse("abcdef", List.of(), null, FinishReason.STOP);
+    when(classifier.classifyResponse(
+            any(), any(), any(), org.mockito.ArgumentMatchers.anyBoolean()))
+        .thenReturn(null);
+    when(classifier.classifyResponse(
+            any(),
+            any(),
+            org.mockito.ArgumentMatchers.same(truncated),
+            org.mockito.ArgumentMatchers.eq(false)))
+        .thenReturn(pureTextTruncated());
+    ScriptedProvider provider = new ScriptedProvider(truncated, continuation);
+
+    try (RunContext.Scope ignored = runContext(Duration.ofSeconds(5), new CancellationToken())) {
+      coordinator(provider, enabledPolicy(), new AdvancingSleeper(clock))
+          .executeModelStep(1, session, profile, null);
+
+      assertThat(provider.requests).hasSize(2);
+      assertThat(provider.requests)
+          .allSatisfy(request -> assertThat(request.outputSchema()).isSameAs(schema));
+    }
+  }
+
+  @Test
   @DisplayName("041：恢复路径的每次物理尝试前都回调一次，次数与尝试次数一致")
   void beforeAttemptRunsOncePerPhysicalAttempt() {
     ScriptedProvider provider =
@@ -714,6 +753,7 @@ class ProviderRecoveryCoordinatorTest {
 
     private final List<Object> steps;
     private final List<String> attempts = new ArrayList<>();
+    private final List<ProviderRequest> requests = new ArrayList<>();
     private int calls;
 
     private ScriptedProvider(Object... steps) {
@@ -734,6 +774,7 @@ class ProviderRecoveryCoordinatorTest {
         CancellationToken cancellationToken) {
       ProviderAttemptContext.AttemptMeta attempt = ProviderAttemptContext.currentOrDefault();
       attempts.add(attempt.attemptIndex() + ":" + attempt.recoveryAction());
+      requests.add(request);
       Object step = steps.get(Math.min(calls, steps.size() - 1));
       calls++;
       if (step instanceof RuntimeException error) {

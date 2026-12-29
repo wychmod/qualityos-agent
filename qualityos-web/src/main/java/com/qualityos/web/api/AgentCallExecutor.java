@@ -65,10 +65,26 @@ final class AgentCallExecutor {
    * @throws AgentTimeoutException 超过上限
    */
   String process(Session session, String userMessage) {
-    return process(session, userMessage, "web_sync");
+    return process(session, userMessage, "web_sync", null).reply();
   }
 
   String process(Session session, String userMessage, String entryPoint) {
+    return process(session, userMessage, entryPoint, null).reply();
+  }
+
+  /**
+   * 068：在超时上限内跑完一次完整处理，并带回本次运行的结构化输出。
+   *
+   * <p>结构化输出必须在运行上下文的作用域内取走：运行收尾后协调器会把活跃上下文出表，之后再查只能拿到 null， 「已通过校验的 JSON」就会在同步响应里凭空消失。
+   *
+   * @param outputSchema 本次运行期望的结构化输出规格；{@code null} = 自由文本（既有行为）
+   * @return 答复与（可能为空的）结构化输出
+   */
+  CallResult process(
+      Session session,
+      String userMessage,
+      String entryPoint,
+      com.qualityos.core.schema.OutputSchemaSpec outputSchema) {
     if (runCoordinator != null) {
       var waiting = runCoordinator.waitingForSession(session.id());
       if (waiting.isPresent()) {
@@ -78,7 +94,10 @@ final class AgentCallExecutor {
       }
     }
     if (runCoordinator == null) {
-      return await(executor.submit(() -> agentService.process(session, userMessage)));
+      return new CallResult(
+          await(executor.submit(() -> agentService.process(session, userMessage))),
+          null,
+          java.util.List.of());
     }
     var principal = PrincipalContext.current();
     String owner = principal.isAuthenticated() ? principal.id() : null;
@@ -95,9 +114,123 @@ final class AgentCallExecutor {
                 null));
     runCoordinator.publishAccepted(runId);
     try (RunContext.Scope ignored = RunContext.open(runCoordinator.context(runId))) {
+      if (outputSchema != null) {
+        RunContext.current().outputSchema(outputSchema);
+      }
       Future<String> future = executor.submit(() -> agentService.process(session, userMessage));
       try {
-        return await(future);
+        String reply = await(future);
+        return new CallResult(
+            reply,
+            RunContext.current().structuredOutput(),
+            RunContext.current().structuredOutputErrors());
+      } catch (AgentTimeoutException timeoutError) {
+        runCoordinator.timeout(runId);
+        throw timeoutError;
+      }
+    }
+  }
+
+  /**
+   * 一次同步调用的结果。
+   *
+   * @param reply 最终答复
+   * @param structuredOutput 已通过 Schema 校验的解析结果；自由文本运行为 null
+   * @param structuredOutputErrors 结构化输出最终失败的字段路径清单；无此类失败时为空表
+   */
+  @edu.umd.cs.findbugs.annotations.SuppressFBWarnings(
+      value = "EI_EXPOSE_REP",
+      justification = "确认误报：JsonNode 由 RunContext.structuredOutput() 返回深拷贝，调用方拿到的是独立副本。")
+  record CallResult(
+      String reply,
+      com.fasterxml.jackson.databind.JsonNode structuredOutput,
+      java.util.List<String> structuredOutputErrors) {}
+
+  /**
+   * 068：同步运行的完整结果：终态、标识与结构化输出一起返回，供 {@code POST /api/v1/runs} 直接渲染。
+   *
+   * <p>与 {@link #process} 的区别只有一处：结构化输出失败<b>不抛异常</b>，而是折成 {@code FAILED /
+   * STRUCTURED_OUTPUT_INVALID} 的结果对象——同步端点的契约是「用一个响应信封说明这次运行的结果」， 让客户端再解析一次 500 才能拿到字段路径，等于把契约拆成两套。
+   *
+   * @param status 终态（{@code COMPLETED} / {@code FAILED}）
+   * @param terminalReason 终态原因
+   * @param reply 最终答复（失败时为 null）
+   * @param runId 运行标识
+   * @param sessionId 会话标识
+   * @param structuredOutput 已通过校验的解析结果（失败或未声明 Schema 时为 null）
+   * @param errorDetail 结构化输出失败的字段路径清单（成功时为空表）
+   */
+  @edu.umd.cs.findbugs.annotations.SuppressFBWarnings(
+      value = "EI_EXPOSE_REP",
+      justification = "确认误报：JsonNode 与 List 都由 RunContext 的访问器返回不可变副本。")
+  record SyncResult(
+      String status,
+      String terminalReason,
+      String reply,
+      String runId,
+      String sessionId,
+      com.fasterxml.jackson.databind.JsonNode structuredOutput,
+      java.util.List<String> errorDetail) {}
+
+  /**
+   * 068：跑一次同步运行并把结果与结构化输出一起带回。
+   *
+   * <p>未装配协调器时（轻量装配）没有运行标识可报，按 {@code COMPLETED} 且无结构化输出返回——与 26 节的降级口径一致。
+   */
+  SyncResult runSync(
+      Session session,
+      String userMessage,
+      String entryPoint,
+      com.qualityos.core.schema.OutputSchemaSpec outputSchema) {
+    if (runCoordinator == null) {
+      String reply = await(executor.submit(() -> agentService.process(session, userMessage)));
+      return new SyncResult(
+          "COMPLETED", null, reply, null, session.id(), null, java.util.List.of());
+    }
+    var waiting = runCoordinator.waitingForSession(session.id());
+    if (waiting.isPresent()) {
+      RunCoordinator.WaitingRun run = waiting.get();
+      throw new com.qualityos.core.interaction.SessionBusyException(
+          session.id(), run.runId(), run.requestId());
+    }
+    var principal = PrincipalContext.current();
+    String owner = principal.isAuthenticated() ? principal.id() : null;
+    String runId =
+        runCoordinator.accept(
+            new RunCoordinator.Request(
+                session.id(),
+                session.profileName(),
+                entryPoint,
+                RunMode.NORMAL,
+                owner,
+                TraceContext.traceId(),
+                timeout,
+                null));
+    runCoordinator.publishAccepted(runId);
+    try (RunContext.Scope ignored = RunContext.open(runCoordinator.context(runId))) {
+      if (outputSchema != null) {
+        RunContext.current().outputSchema(outputSchema);
+      }
+      Future<String> future = executor.submit(() -> agentService.process(session, userMessage));
+      try {
+        String reply = await(future);
+        return new SyncResult(
+            "COMPLETED",
+            null,
+            reply,
+            runId,
+            session.id(),
+            RunContext.current().structuredOutput(),
+            java.util.List.of());
+      } catch (com.qualityos.core.schema.StructuredOutputValidationException invalid) {
+        return new SyncResult(
+            "FAILED",
+            com.qualityos.core.schema.StructuredOutputValidationException.ERROR_CODE,
+            null,
+            runId,
+            session.id(),
+            null,
+            invalid.validationErrors());
       } catch (AgentTimeoutException timeoutError) {
         runCoordinator.timeout(runId);
         throw timeoutError;

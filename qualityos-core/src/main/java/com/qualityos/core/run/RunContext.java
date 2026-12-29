@@ -58,6 +58,37 @@ public final class RunContext {
   private volatile long segmentStartedAtEpochMs;
 
   /**
+   * 068：本次运行的期望结构化输出规格；null 表示自由文本（既有行为）。
+   *
+   * <p>挂在运行上下文而不是会话上：跟 {@link #selectedSkills()} 同理，它是「这一次运行」的语义，不进 {@code
+   * sessions.messages_json}，运行结束即失效，也不需要任何清空动作。
+   */
+  private volatile com.qualityos.core.schema.OutputSchemaSpec outputSchema;
+
+  /**
+   * 068：终态通过 Schema 校验后的解析结果；null 表示本运行没有结构化输出（含失败 / 未指定 Schema）。
+   *
+   * <p>只在校验成功的那一瞬写入，因此「非 null」严格等价于「这次运行交付了合规 JSON」。
+   */
+  private volatile com.fasterxml.jackson.databind.JsonNode structuredOutput;
+
+  /**
+   * 068：待发给模型的纠偏反馈；null 表示本轮不是纠偏轮。
+   *
+   * <p>与 {@link #structuredOutput} 同样挂在运行上下文：非法草稿只在本运行的生命周期内存在，既不进 {@code
+   * sessions.messages_json}，也不会被下一个运行看到。校验通过或被放弃时立即清空。
+   */
+  private volatile com.qualityos.core.schema.StructuredOutputRepair pendingRepair;
+
+  /**
+   * 068：结构化输出最终失败时的字段路径清单（已脱敏、有界）；null 表示没有这类失败。
+   *
+   * <p>与 {@link #structuredOutput} 互斥：一次运行要么交付合规 JSON，要么带着这份原因失败。挂在运行上下文是为了让 REST / CLI 在终态视图里直接给出
+   * {@code errorDetail}，而不必解析异常文本。
+   */
+  private volatile java.util.List<String> structuredOutputErrors;
+
+  /**
    * 021：本次运行的工具授权。为 null 时按 Profile 派生（前向兼容）；审批 / 委派 / Hook 等后续规格通过 {@link #narrowToolGrant}
    * 原子收窄，执行期每次调用读取最新值。
    */
@@ -258,6 +289,87 @@ public final class RunContext {
         current ->
             narrower.apply(
                 current != null ? current : ToolGrant.fromProfile(ProfileContext.current())));
+  }
+
+  /**
+   * 068：本次运行的期望结构化输出规格；null 表示自由文本。
+   *
+   * <p>取值优先级由入口层决定（显式请求 &gt; {@code AGENT.md} 的 {@code output_schema} &gt; 无），本类只承载结果。
+   */
+  public com.qualityos.core.schema.OutputSchemaSpec outputSchema() {
+    return outputSchema;
+  }
+
+  /** 068：设置本次运行的结构化输出规格；传 null 等价于「自由文本」。 */
+  public void outputSchema(com.qualityos.core.schema.OutputSchemaSpec spec) {
+    this.outputSchema = spec;
+  }
+
+  /**
+   * 068：已通过 Schema 校验的解析结果（不可变视图）。
+   *
+   * <p>返回 {@link com.fasterxml.jackson.databind.JsonNode#deepCopy()}：调用方可能把它交给序列化器或再加工，
+   * 直接暴露内部节点会让「只读」变成需要相信的约定，而不是类型层面的保证。
+   *
+   * @return 合规 JSON 的独立副本；本运行没有结构化输出时为 null
+   */
+  public com.fasterxml.jackson.databind.JsonNode structuredOutput() {
+    com.fasterxml.jackson.databind.JsonNode current = structuredOutput;
+    return current == null ? null : current.deepCopy();
+  }
+
+  /**
+   * 068：记录已通过校验的解析结果。
+   *
+   * <p>只由 {@code ReActLoop} 在「最后一次校验成功」的那一瞬调用；存的是独立副本，后续模型输出不会改动它。
+   *
+   * @param node 校验通过的节点（可空，等价于清空）
+   */
+  public void structuredOutput(com.fasterxml.jackson.databind.JsonNode node) {
+    this.structuredOutput = node == null ? null : node.deepCopy();
+  }
+
+  /**
+   * 068：本轮纠偏反馈；{@code null} 表示本轮是普通轮（或纠偏已结束）。
+   *
+   * @return 待注入的纠偏段落数据
+   */
+  public com.qualityos.core.schema.StructuredOutputRepair pendingRepair() {
+    return pendingRepair;
+  }
+
+  /**
+   * 068：设置 / 清空本轮纠偏反馈。
+   *
+   * <p>由 {@code ReActLoop} 在校验失败之后、下一次模型调用之前写入；校验通过、放弃或运行结束时清空。传 {@code null}
+   * 等价于「本轮不纠偏」，因此普通运行的提示词逐字节不变。
+   *
+   * @param repair 纠偏反馈
+   */
+  public void pendingRepair(com.qualityos.core.schema.StructuredOutputRepair repair) {
+    this.pendingRepair = repair;
+  }
+
+  /**
+   * 068：结构化输出最终失败的字段路径清单（不可变副本；未失败时为空表）。
+   *
+   * @return 已脱敏、条数有界的错误清单
+   */
+  public java.util.List<String> structuredOutputErrors() {
+    java.util.List<String> errors = structuredOutputErrors;
+    return errors == null ? java.util.List.of() : java.util.List.copyOf(errors);
+  }
+
+  /**
+   * 068：记录结构化输出最终失败的字段路径清单。
+   *
+   * <p>由 {@code ReActLoop} 在抛 {@code StructuredOutputValidationException} 之前写入；传 null / 空表等价于清除。
+   *
+   * @param errors 失败原因清单
+   */
+  public void structuredOutputErrors(java.util.List<String> errors) {
+    this.structuredOutputErrors =
+        (errors == null || errors.isEmpty()) ? null : java.util.List.copyOf(errors);
   }
 
   /** 当前运行；没有上下文时返回 null。 */

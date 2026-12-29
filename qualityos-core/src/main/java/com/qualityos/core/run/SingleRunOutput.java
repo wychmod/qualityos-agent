@@ -24,10 +24,14 @@ import java.time.Instant;
  * @param durationMs 端到端耗时（毫秒）
  * @param partialOutputIncomplete 非完成态且曾产生 TEXT_DELTA 时为 true
  * @param finishedAt 终态时间
- * @param terminalReason 035：运行终态原因。只用于 CLI 诊断与展示
+ * @param terminalReason 035：运行终态原因。用于 CLI 诊断与展示；068 起若为 {@code STRUCTURED_OUTPUT_INVALID}，还会作为
+ *     可辨识键写入 stdout JSON（其余原因不进 JSON，既有形状不变）
  * @param summary 035：已受理运行的五项计数；前置拒绝或审计不可用时为 null
  * @param cost 055：费用估算报告；未开启开关、前置拒绝或审计不可用时为 null
  * @param outcome 056：v2 结果的停止原因与任务完成情况；旧格式由 writer 忽略，缺省构造为 null
+ * @param projectId PRD-Q02：运行所属业务项目
+ * @param env PRD-Q02：运行所属目标环境
+ * @param structuredOutput 068：已通过 JSON Schema 校验的解析结果；未声明 Schema 或未交付时为 null
  */
 public record SingleRunOutput(
     String status,
@@ -47,7 +51,78 @@ public record SingleRunOutput(
     RunCostReport cost,
     SingleRunOutcomeDetail outcome,
     String projectId,
-    String env) {
+    String env,
+    com.fasterxml.jackson.databind.JsonNode structuredOutput) {
+
+  /**
+   * 068 前既有 18 参兼容构造（PRD-Q02）：未声明结构化输出。
+   *
+   * <p>必须保留：Q02 与 056 的单测、Web 视图与 CLI 装配都按这 18 个参数构造，字段追加不得逼它们改调用点。
+   */
+  public SingleRunOutput(
+      String status,
+      int exitCode,
+      String agent,
+      String runId,
+      String sessionId,
+      String traceId,
+      String reply,
+      SingleRunError error,
+      SingleRunUsage usage,
+      long durationMs,
+      boolean partialOutputIncomplete,
+      Instant finishedAt,
+      String terminalReason,
+      RunSummary summary,
+      RunCostReport cost,
+      SingleRunOutcomeDetail outcome,
+      String projectId,
+      String env) {
+    this(
+        status,
+        exitCode,
+        agent,
+        runId,
+        sessionId,
+        traceId,
+        reply,
+        error,
+        usage,
+        durationMs,
+        partialOutputIncomplete,
+        finishedAt,
+        terminalReason,
+        summary,
+        cost,
+        outcome,
+        projectId,
+        env,
+        null);
+  }
+
+  /** 068：返回附带结构化输出的副本（其余字段原样保留）。 */
+  public SingleRunOutput withStructuredOutput(com.fasterxml.jackson.databind.JsonNode output) {
+    return new SingleRunOutput(
+        status,
+        exitCode,
+        agent,
+        runId,
+        sessionId,
+        traceId,
+        reply,
+        error,
+        usage,
+        durationMs,
+        partialOutputIncomplete,
+        finishedAt,
+        terminalReason,
+        summary,
+        cost,
+        outcome,
+        projectId,
+        env,
+        output);
+  }
 
   /** 067 前既有 16 参兼容构造：未显式附带项目/环境。 */
   public SingleRunOutput(
@@ -108,7 +183,8 @@ public record SingleRunOutput(
         cost,
         outcome,
         scopedProjectId,
-        scopedEnv);
+        scopedEnv,
+        structuredOutput);
   }
 
   /** 033 既有构造兼容（无终态原因、无运行摘要）。 */

@@ -63,24 +63,26 @@ final class BuiltinModelCapabilities {
     }
     if (ProvidersProperties.TYPE_DASHSCOPE.equals(providerType)) {
       if (model.startsWith(QWEN_LONG_PREFIX)) {
-        return capability(QWEN_LONG_WINDOW, QWEN_LONG_MAX_OUTPUT, true, true);
+        return capability(QWEN_LONG_WINDOW, QWEN_LONG_MAX_OUTPUT, true, true, true);
       }
       if (model.startsWith(QWEN_PLUS_PREFIX)
           || model.startsWith(QWEN_MAX_PREFIX)
           || model.startsWith(QWEN_TURBO_PREFIX)) {
-        return capability(QWEN_WINDOW, QWEN_MAX_OUTPUT, true, true);
+        return capability(QWEN_WINDOW, QWEN_MAX_OUTPUT, true, true, true);
       }
       return null;
     }
     if (ProvidersProperties.TYPE_OPENAI.equals(providerType)) {
+      // 068：DeepSeek 兼容线只支持 json_object、不支持 json_schema，按「不能」处理——
+      // 由 PromptBuilder 追加确定性 Schema 指令 + ReActLoop 本地校验兜底，绝不发上游不认的 response_format。
       if (model.startsWith(DEEPSEEK_CHAT_PREFIX) || model.startsWith(DEEPSEEK_REASONER_PREFIX)) {
-        return capability(DEEPSEEK_WINDOW, DEEPSEEK_MAX_OUTPUT, true, true);
+        return capability(DEEPSEEK_WINDOW, DEEPSEEK_MAX_OUTPUT, true, true, false);
       }
       if (model.startsWith(GPT_4O_PREFIX)) {
-        return capability(GPT4O_WINDOW, GPT4O_MAX_OUTPUT, true, true);
+        return capability(GPT4O_WINDOW, GPT4O_MAX_OUTPUT, true, true, true);
       }
       if (model.startsWith(GPT_41_PREFIX)) {
-        return capability(GPT41_WINDOW, GPT41_MAX_OUTPUT, true, true);
+        return capability(GPT41_WINDOW, GPT41_MAX_OUTPUT, true, true, true);
       }
       return null;
     }
@@ -88,8 +90,14 @@ final class BuiltinModelCapabilities {
   }
 
   private static ModelCapability capability(
-      int window, int maxOutput, boolean streaming, boolean cacheUsage) {
+      int window, int maxOutput, boolean streaming, boolean cacheUsage, boolean structuredOutput) {
     return new ModelCapability(
-        window, maxOutput, streaming, true, cacheUsage, CapabilitySource.BUILTIN_DEFAULT);
+        window,
+        maxOutput,
+        streaming,
+        true,
+        cacheUsage,
+        CapabilitySource.BUILTIN_DEFAULT,
+        structuredOutput);
   }
 }

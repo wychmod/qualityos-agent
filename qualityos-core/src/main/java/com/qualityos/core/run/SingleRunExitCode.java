@@ -16,6 +16,13 @@ public enum SingleRunExitCode {
    * --exit-on-partial} 下使用。
    */
   PARTIAL(3),
+  /**
+   * 068：指定了 JSON Schema 但模型始终没交出合规 JSON（{@code FAILED / STRUCTURED_OUTPUT_INVALID}）。
+   *
+   * <p>{@code 5} 此前空闲：{@code 4} 与 {@code 5} 都不与既有语义冲突，取 {@code 5} 是为了与 {@code HTTP 422}
+   * 之外的脚本约定保持距离，且明显区别于「参数错误 2」与「一般失败 1」。
+   */
+  STRUCTURED_OUTPUT_INVALID(5),
   TIMED_OUT(124),
   CANCELLED(130);
 

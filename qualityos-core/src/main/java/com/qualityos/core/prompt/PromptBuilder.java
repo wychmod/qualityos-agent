@@ -8,6 +8,7 @@ import com.qualityos.core.provider.ChatMessage;
 import com.qualityos.core.provider.ProviderRequest;
 import com.qualityos.core.provider.ToolCallRequest;
 import com.qualityos.core.run.RunContext;
+import com.qualityos.core.schema.OutputSchemaSpec;
 import com.qualityos.core.session.MessageRole;
 import com.qualityos.core.session.Session;
 import com.qualityos.core.session.SessionMessage;
@@ -50,6 +51,9 @@ import java.util.stream.Collectors;
  * 并沿用旧摘要或有界裁剪。摘要只用于上下文，绝不写长期记忆（FR-006）。
  */
 public final class PromptBuilder {
+
+  private static final org.slf4j.Logger LOG =
+      org.slf4j.LoggerFactory.getLogger(PromptBuilder.class);
 
   private static final String LINE_BREAK = "\n";
   private static final String SECTION_SEPARATOR = "\n\n";
@@ -111,6 +115,21 @@ public final class PromptBuilder {
 
   /** 047：是否默认收集取舍诊断（{@code qualityos.context.diagnostics.enabled}，默认关闭）。 */
   private final boolean diagnosticsEnabled;
+
+  /**
+   * 068：模型能力注册表（可空）。只用于判断「当前模型能否原生结构化输出」：能时由 provider 适配层发 {@code response_format}，不能时由本类追加确定性
+   * Schema 指令。为空时按「不支持」处理（安全默认：宁可多一段指令，也不让模型 在完全不知道 Schema 的情况下自由发挥）。
+   */
+  private final com.qualityos.core.provider.ModelCapabilityRegistry modelCapabilityRegistry;
+
+  /** 068：结构化输出指令块的分隔标题（全仓库只此一处拼写）。 */
+  private static final String OUTPUT_SCHEMA_HEADING = "## 结构化输出要求（必须严格遵守）";
+
+  /**
+   * 068：指令块里 Schema 原文的字符上限——与 {@code StructuredOutputValidator} 的 64 KiB 上限同源，防止提示词段被超长 Schema 撑爆。
+   */
+  private static final int OUTPUT_SCHEMA_PROMPT_CHARS =
+      com.qualityos.core.schema.StructuredOutputValidator.MAX_SCHEMA_BYTES;
 
   /**
    * 向后兼容构造器：固定条数截断路径，不做预算与摘要。
@@ -313,6 +332,53 @@ public final class PromptBuilder {
       ReadStalenessChecker readStalenessChecker,
       ContextDiagnosticsStore diagnosticsStore,
       boolean diagnosticsEnabled) {
+    this(
+        contextLoader,
+        toolCatalog,
+        memoryProvider,
+        zone,
+        policy,
+        tokenEstimator,
+        refStore,
+        summaryStore,
+        summarizer,
+        toolAuthorizationService,
+        toolDiscoveryState,
+        readStalenessChecker,
+        diagnosticsStore,
+        diagnosticsEnabled,
+        null);
+  }
+
+  /**
+   * 068 完整装配：额外注入模型能力注册表，用于判断是否需要追加确定性 Schema 指令。
+   *
+   * <p>注册表为 null 时按「模型不支持原生结构化输出」处理：多一段指令不会改变既有自由文本行为（没有 {@code outputSchema} 时 本段根本不生成），却能在轻量切片（无
+   * provider 装配）里保证「声明了 Schema 就一定被模型看到」。
+   *
+   * @param modelCapabilityRegistry 模型能力注册表（可空）
+   */
+  @SuppressFBWarnings(
+      value = "EI_EXPOSE_REP2",
+      justification =
+          "确认误报：modelCapabilityRegistry 与既有协作者同性质（注入的只读服务），本类不返回它，"
+              + "也不暴露其内部状态。撤销条件：新增暴露该字段的 getter 或 public 字段。")
+  public PromptBuilder(
+      ContextLoader contextLoader,
+      ToolCatalog toolCatalog,
+      MemoryProvider memoryProvider,
+      ZoneId zone,
+      ContextBudgetPolicy policy,
+      TokenEstimator tokenEstimator,
+      ToolResultRefStore refStore,
+      SessionSummaryStore summaryStore,
+      SessionSummarizer summarizer,
+      com.qualityos.core.tool.ToolAuthorizationService toolAuthorizationService,
+      com.qualityos.core.tool.SessionToolDiscoveryState toolDiscoveryState,
+      ReadStalenessChecker readStalenessChecker,
+      ContextDiagnosticsStore diagnosticsStore,
+      boolean diagnosticsEnabled,
+      com.qualityos.core.provider.ModelCapabilityRegistry modelCapabilityRegistry) {
     this.contextLoader = contextLoader;
     this.toolCatalog = toolCatalog;
     this.memoryProvider = memoryProvider;
@@ -330,6 +396,7 @@ public final class PromptBuilder {
     this.readStalenessChecker = readStalenessChecker;
     this.diagnosticsStore = diagnosticsStore;
     this.diagnosticsEnabled = diagnosticsEnabled;
+    this.modelCapabilityRegistry = modelCapabilityRegistry;
   }
 
   /** 本实例的 token 估算器；未装配时为 null（调用方据此跳过用量回传）。 */
@@ -344,6 +411,7 @@ public final class PromptBuilder {
    */
   public ProviderRequest build(Session session, Profile profile) {
     StringBuilder content = new StringBuilder();
+    OutputSchemaSpec outputSchema = effectiveOutputSchema(profile);
 
     String systemPrompt = contextLoader.systemPrompt(profile);
     content.append(systemPrompt);
@@ -352,6 +420,7 @@ public final class PromptBuilder {
         .append(TIME_PREFIX)
         .append(LocalDateTime.now(zone).format(TIME_FORMAT));
     appendSkillFocus(content, contextLoader, profile.name());
+    appendOutputSchemaInstruction(content, profile, outputSchema);
 
     List<SessionMessage> history =
         historyFor(session.messages(), profile.settings().maxHistoryTurns());
@@ -373,7 +442,105 @@ public final class PromptBuilder {
     }
 
     List<QualityTool> availableTools = visibleTools(session, profile);
-    return new ProviderRequest(content.toString(), availableTools);
+    return new ProviderRequest(content.toString(), availableTools).withOutputSchema(outputSchema);
+  }
+
+  /**
+   * 068：本次运行实际期望的结构化输出规格。
+   *
+   * <p>优先级：运行上下文（入口层显式请求，含 CLI {@code --schema} 与 REST {@code outputSchema}）&gt; {@code AGENT.md} 的
+   * {@code output_schema}。两者互不覆盖，也不写回 Profile（Profile 是加载期的只读声明）。
+   *
+   * @return 生效规格；{@code null} 表示自由文本（既有行为）
+   */
+  public static OutputSchemaSpec effectiveOutputSchema(Profile profile) {
+    RunContext context = RunContext.current();
+    if (context != null && context.outputSchema() != null) {
+      return context.outputSchema();
+    }
+    return profile == null ? null : profile.defaultOutputSchema();
+  }
+
+  /**
+   * 068：模型不支持原生 {@code response_format} 时，把 Schema 作为确定性指令追加进系统段。
+   *
+   * <p><b>为什么只在「不支持」时追加</b>：支持原生结构化输出的模型由 provider 适配层发 {@code response_format}，再叠一段
+   * 指令既浪费预算又可能让模型在「指令」与「约束」之间摇摆；不支持时这段指令则是唯一让模型知道字段要求的信息源。
+   *
+   * <p>追加位置固定在系统段末尾（技能点之后）：它属于「本轮怎么输出」的系统指令，必须排在历史与任务边界之前；未声明 Schema 时逐字节不变（{@code null}
+   * 直接返回），FR-007 的向后兼容由这一点保证。
+   */
+  private void appendOutputSchemaInstruction(
+      StringBuilder content, Profile profile, OutputSchemaSpec outputSchema) {
+    if (outputSchema == null) {
+      return;
+    }
+    if (!supportsNativeStructuredOutput(profile)) {
+      content.append(SECTION_SEPARATOR).append(renderOutputSchemaInstruction(outputSchema));
+    }
+    // 068：纠偏段无论模型是否原生支持都必须追加——原生 response_format 只约束"形态"，模型上一轮已经写错的内容
+    // 仍需要被点名才会改。
+    RunContext context = RunContext.current();
+    com.qualityos.core.schema.StructuredOutputRepair repair =
+        context == null ? null : context.pendingRepair();
+    if (repair != null) {
+      content.append(SECTION_SEPARATOR).append(repair.renderBlock());
+    }
+  }
+
+  /** 068：当前模型能否原生结构化输出；未装配注册表或解析失败时按「不能」处理（安全默认）。 */
+  private boolean supportsNativeStructuredOutput(Profile profile) {
+    if (modelCapabilityRegistry == null || profile == null || profile.provider() == null) {
+      return false;
+    }
+    try {
+      com.qualityos.core.provider.ModelCapability capability =
+          modelCapabilityRegistry.resolve(profile.provider().name(), profile.provider().model());
+      return capability != null && capability.supportsStructuredOutput();
+    } catch (RuntimeException unavailable) {
+      // 能力解析失败不该阻断提示词组装：退回「追加指令」，由 ReActLoop 的本地校验兜底。
+      LOG.debug("模型能力解析失败，按不支持原生结构化输出处理：profile={}", safeText(profile.name()));
+      return false;
+    }
+  }
+
+  /**
+   * 068：确定性 Schema 指令块。
+   *
+   * <p>字段要求用 Schema 原文表达（不另写一份字段清单——两份必然漂移）；指令本身只约束「输出形态」，因此不随会话历史变化， 模型每轮看到的是同一段文字。
+   */
+  static String renderOutputSchemaInstruction(OutputSchemaSpec outputSchema) {
+    StringBuilder directive = new StringBuilder(OUTPUT_SCHEMA_HEADING);
+    directive
+        .append(LINE_BREAK)
+        .append("你的最终答复必须是一个 JSON 对象，且严格满足下面的 JSON Schema（")
+        .append(outputSchema.safeLabel())
+        .append("）。");
+    directive
+        .append(LINE_BREAK)
+        .append(
+            "规则：① 只输出 JSON 本身，不要 Markdown 代码围栏、不要前后解释文字；② 不得新增 Schema 未声明的字段，"
+                + "不得省略 required 字段；③ 字段类型与枚举值必须与 Schema 完全一致；④ 需要调用工具时照常调用工具，"
+                + "完成后再给出最终 JSON。");
+    if (outputSchema.strict()) {
+      directive.append(LINE_BREAK).append("严格模式：任何代码围栏包裹的输出都会被判为不合格。");
+    }
+    directive.append(SECTION_SEPARATOR).append(boundedSchemaText(outputSchema.jsonSchema()));
+    return directive.toString();
+  }
+
+  /** 指令块里的 Schema 原文：超过体积上限时截断并显式标注（构造期已拦，这里只兜底防御）。 */
+  private static String boundedSchemaText(String jsonSchema) {
+    String text = jsonSchema == null ? "" : jsonSchema;
+    if (text.length() > OUTPUT_SCHEMA_PROMPT_CHARS) {
+      return text.substring(0, OUTPUT_SCHEMA_PROMPT_CHARS) + "\n…（Schema 原文超出提示词上限，已截断）";
+    }
+    return text;
+  }
+
+  /** 068：日志用安全文本（与类内既有口径一致：字面量 replaceAll，findsecbugs 只认这种写法）。 */
+  private static String safeText(String value) {
+    return value == null ? null : value.replaceAll("[\r\n]", "_");
   }
 
   /**
@@ -471,7 +638,9 @@ public final class PromptBuilder {
     // 020：同时给出结构化消息（角色与工具配对完整）；content 保留作为拍平估算与兼容回退。
     List<ChatMessage> structured =
         assembleMessages(mandatory, summary, history.units(), currentTurn.units());
-    ProviderRequest request = new ProviderRequest(finalContent, structured, availableTools);
+    ProviderRequest request =
+        new ProviderRequest(finalContent, structured, availableTools)
+            .withOutputSchema(effectiveOutputSchema(profile));
     ContextDiagnostics diagnostics =
         context.collectDiagnostics()
             ? buildDiagnostics(context, summary, history, currentTurn, totalInput)
@@ -805,6 +974,9 @@ public final class PromptBuilder {
     if (skillFocus != null && !skillFocus.isBlank()) {
       system.append(SECTION_SEPARATOR).append(skillFocus.strip());
     }
+    // 068：Schema 指令属于必需段（不是可裁剪历史）：装不下就按预算异常快速失败，绝不静默丢弃输出约束。
+    appendOutputSchemaInstruction(
+        system, context.profile(), effectiveOutputSchema(context.profile()));
     String systemPrompt = system.toString();
     String memory =
         (memoryProvider == null) ? null : memorySection(context.profile(), context.messages());

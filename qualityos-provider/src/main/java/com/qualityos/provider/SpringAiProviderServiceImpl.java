@@ -76,6 +76,8 @@ public class SpringAiProviderServiceImpl implements ProviderService {
   private static final String JSON_CACHED_TOKENS = "cached_tokens";
   private static final String JSON_CACHE_CREATION_INPUT_TOKENS = "cache_creation_input_tokens";
   private static final int HTTP_ERROR_BODY_LIMIT = 4096;
+  private static final String STRUCTURED_OUTPUT_FALLBACK_NAME = "structured_output";
+  private static final int RESPONSE_FORMAT_NAME_MAX_LENGTH = 64;
 
   private final Map<String, ChatModel> models;
   private final ProvidersProperties properties;
@@ -139,7 +141,7 @@ public class SpringAiProviderServiceImpl implements ProviderService {
     requireCapability(ref, request);
     long startedAtNanos = System.nanoTime();
     List<ToolCallback> tools = toolSchemaAdapter.toSpringAiTools(request.availableTools());
-    ChatOptions options = buildOptions(ref, tools);
+    ChatOptions options = buildOptions(ref, tools, false, request.outputSchema());
 
     ChatResponse response;
     try {
@@ -537,6 +539,22 @@ public class SpringAiProviderServiceImpl implements ProviderService {
     }
     ArrayNode messages = root.putArray("messages");
     appendWireMessages(messages, request);
+    // 068：流式路径绕过了 OpenAiChatOptions，必须在 wire JSON 里自行带 response_format。
+    if (nativeStructuredOutput(ref, request.outputSchema())) {
+      ObjectNode format = root.putObject("response_format");
+      format.put("type", "json_schema");
+      ObjectNode jsonSchema = format.putObject("json_schema");
+      jsonSchema.put("name", structuredOutputName(request.outputSchema()));
+      // OutputSchemaSpec.strict 只控制是否拒绝 Markdown 围栏，不是上游 strict JSON Schema 模式；
+      // 后者要求所有对象 additionalProperties:false 且字段全部必填，内置 Schema 并不满足，透传 true 会被上游 400。
+      jsonSchema.put("strict", false);
+      try {
+        jsonSchema.set("schema", JSON.readTree(request.outputSchema().jsonSchema()));
+      } catch (java.io.IOException ignored) {
+        // 构造期已校验过 Schema 可解析；这里兜底为「不带 response_format」，让 PromptBuilder + 本地校验接手。
+        root.remove("response_format");
+      }
+    }
     if (!tools.isEmpty()) {
       ArrayNode toolNodes = root.putArray("tools");
       for (ToolCallback tool : tools) {
@@ -774,12 +792,19 @@ public class SpringAiProviderServiceImpl implements ProviderService {
     return new RunCancelledException("运行已取消");
   }
 
-  private ChatOptions buildOptions(Profile.ProviderRef ref, List<ToolCallback> tools) {
-    return buildOptions(ref, tools, false);
-  }
-
+  /**
+   * 组装 Spring AI 选项；068 起在模型原生支持时附带 {@code response_format: json_schema}。
+   *
+   * <p><b>为什么只有原生支持才发</b>：不支持 {@code json_schema} 的上游会直接 400；此时由 {@code PromptBuilder} 追加确定性指令、由
+   * {@code ReActLoop} 本地校验兜底，请求体里一个字段都不改。
+   *
+   * @param outputSchema 本次运行期望的结构化输出规格；{@code null} 表示自由文本
+   */
   private ChatOptions buildOptions(
-      Profile.ProviderRef ref, List<ToolCallback> tools, boolean stream) {
+      Profile.ProviderRef ref,
+      List<ToolCallback> tools,
+      boolean stream,
+      com.qualityos.core.schema.OutputSchemaSpec outputSchema) {
     if (ProvidersProperties.TYPE_DASHSCOPE.equals(providerType(ref.name()))) {
       DashScopeChatOptions.DashScopeChatOptionsBuilder builder =
           DashScopeChatOptions.builder()
@@ -790,6 +815,19 @@ public class SpringAiProviderServiceImpl implements ProviderService {
       }
       if (!tools.isEmpty()) {
         builder.withToolCallbacks(tools);
+      }
+      if (nativeStructuredOutput(ref, outputSchema)) {
+        builder.withResponseFormat(
+            com.alibaba.cloud.ai.dashscope.api.DashScopeResponseFormat.builder()
+                .type(com.alibaba.cloud.ai.dashscope.api.DashScopeResponseFormat.Type.JSON_SCHEMA)
+                .jsonScheme(
+                    com.alibaba.cloud.ai.dashscope.api.DashScopeResponseFormat.JsonSchemaConfig
+                        .builder()
+                        .name(structuredOutputName(outputSchema))
+                        .schema(outputSchema.jsonSchema())
+                        .strict(false)
+                        .build())
+                .build());
       }
       return builder.build();
     }
@@ -804,7 +842,61 @@ public class SpringAiProviderServiceImpl implements ProviderService {
     if (!tools.isEmpty()) {
       builder.toolCallbacks(tools);
     }
+    if (nativeStructuredOutput(ref, outputSchema)) {
+      builder.responseFormat(openAiResponseFormat(outputSchema));
+    }
     return builder.build();
+  }
+
+  /** 068：只有「本次确实要求结构化输出」且「该模型声明支持原生 json_schema」时才透传。 */
+  private boolean nativeStructuredOutput(
+      Profile.ProviderRef ref, com.qualityos.core.schema.OutputSchemaSpec outputSchema) {
+    if (outputSchema == null) {
+      return false;
+    }
+    ModelCapability capability = capabilityRegistry.resolve(ref.name(), ref.model());
+    return capability != null && capability.supportsStructuredOutput();
+  }
+
+  /** OpenAI 方言的 {@code response_format}（同步与流式共用同一份组装）。 */
+  private static org.springframework.ai.openai.api.ResponseFormat openAiResponseFormat(
+      com.qualityos.core.schema.OutputSchemaSpec outputSchema) {
+    return org.springframework.ai.openai.api.ResponseFormat.builder()
+        .type(org.springframework.ai.openai.api.ResponseFormat.Type.JSON_SCHEMA)
+        .jsonSchema(
+            org.springframework.ai.openai.api.ResponseFormat.JsonSchema.builder()
+                .name(structuredOutputName(outputSchema))
+                .schema(outputSchema.jsonSchema())
+                .strict(false)
+                .build())
+        .build();
+  }
+
+  /**
+   * {@code response_format.name}：上游只接受 {@code [a-zA-Z0-9_-]{1,64}}（内置 Schema 名里的 {@code .}
+   * 不属于合法字符集）， 因此把其它字符替换为 {@code _} 后再截断，避免内置 {@code qa.*.v1} 名称被上游直接 400。
+   */
+  private static String structuredOutputName(
+      com.qualityos.core.schema.OutputSchemaSpec outputSchema) {
+    String name = outputSchema == null ? null : outputSchema.name();
+    if (name == null || name.isBlank()) {
+      return STRUCTURED_OUTPUT_FALLBACK_NAME;
+    }
+    StringBuilder sanitized =
+        new StringBuilder(Math.min(name.length(), RESPONSE_FORMAT_NAME_MAX_LENGTH));
+    for (int index = 0;
+        index < name.length() && sanitized.length() < RESPONSE_FORMAT_NAME_MAX_LENGTH;
+        index++) {
+      char ch = name.charAt(index);
+      boolean allowed =
+          (ch >= 'a' && ch <= 'z')
+              || (ch >= 'A' && ch <= 'Z')
+              || (ch >= '0' && ch <= '9')
+              || ch == '_'
+              || ch == '-';
+      sanitized.append(allowed ? ch : '_');
+    }
+    return sanitized.length() == 0 ? STRUCTURED_OUTPUT_FALLBACK_NAME : sanitized.toString();
   }
 
   private String providerType(String providerName) {

@@ -43,5 +43,13 @@
       <groupId>com.fasterxml.jackson.core</groupId>
       <artifactId>jackson-databind</artifactId>
     </dependency>
+    <!-- 068 结构化输出硬校验（com.qualityos.core.schema）。版本由父 POM 的
+         dependencyManagement 锁定（json-schema-validator.version=3.0.0），勿在此写 <version>；
+         该库 3.0.0 内部用 Jackson 3，本模块只在 StructuredOutputValidator 里以
+         String + InputFormat.JSON 桥接，公开签名仍是 Jackson 2（见该类注释）。 -->
+    <dependency>
+      <groupId>com.networknt</groupId>
+      <artifactId>json-schema-validator</artifactId>
+    </dependency>
   </dependencies>
 </project>
