@@ -26,7 +26,7 @@
     "content": "openapi: 3.0.3\n..."
   }
   ```
-- Response: `{ "docId": "...", "sourceKey": "...", "status": "INDEXED|SKIPPED_UNCHANGED|REPLACED", "chunkCount": 20, "sha256": "..." }`
+- Response: `{ "docId": "...", "sourceKey": "...", "status": "INDEXED|SKIPPED_UNCHANGED|REPLACED|UPDATED", "chunkCount": 20, "sha256": "..." }`
 
 ### `GET /api/v1/knowledge/documents?docType=&version=&sourceKey=`
 - Returns documents belonging ONLY to active `projectId`.

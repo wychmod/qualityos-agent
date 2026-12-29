@@ -22,13 +22,13 @@
      - `DEFECT_HISTORY`：按缺陷单结构化切分（标题、根因、影响模块、复现条件、修复 Commit、预防规则）；
      - `CODE_SUMMARY`：按类/方法签名与变更摘要切分，附带文件路径与 Commit SHA。
 2. **双路混合召回 + RRF 融合（Flyway V29，扩展既有 V23 表）**：
-   - 通过 `ALTER TABLE` 扩展既有 V23 `knowledge_bases`、`knowledge_documents`（增加 `project_id`、`doc_type`、`source_key`、`version`、`tags_json` 及部分唯一索引）与 `knowledge_chunks`（增加 `project_id`、`doc_type`、`section_path`、`version`、`metadata_json`）；自动创建 `kb_qa_<projectId>` 时同步激活固定代次 `kgen_qa_<projectId>`（写入 `active_generation_id`）。
+   - 通过 `ALTER TABLE` 扩展既有 V23 `knowledge_bases`（`project_id`、`env`）、`knowledge_documents`（增加 `project_id`、`doc_type`、`source_key`、`version`、`metadata_json`、`tags_json` 及部分唯一索引）与 `knowledge_chunks`（增加 `project_id`、`doc_type`、`source_key`、`version`、`metadata_json`、`tags_json`；`section_path` 复用既有 `heading_path` 列）；自动创建 `kb_qa_<projectId>` 时同步激活固定代次 `kgen_qa_<projectId>`（写入 `active_generation_id`）。`tags_json` 为规范化 JSON 数组，`tag` 过滤在 SQL WHERE 中对它做方言精确匹配，不与解析器元数据混用模糊 LIKE。
    - **存储双轨兼容（零强绑外部插件）**：
      - PostgreSQL 部署档：使用内置 `tsvector` 全文检索 + `BYTEA` 向量与 063 `VectorIndexExtension` SPI（兼容标准 PostgreSQL 16 CI，不强依赖 `pgvector` 扩展）；
      - SQLite 本地/CI 轻量档：使用 `FTS5` 关键词检索 + Java 内存/BLOB 余弦相似度兜底（无外部向量库也能 100% 跑通全流程与自动化测试）。
    - **RRF（Reciprocal Rank Fusion）**：融合两路召回排序，并在 SQL WHERE 层前置执行 `project_id`、`docType`、`version`、`tag` 元数据过滤；返回结果强制带 `sourceKey + sectionPath + score + snippet`，供 Agent 在生成用例或归因时**必须引用来源**。
 3. **增量更新与幂等重索引**：
-   - 同一 `(project_id, source_key)` 重新导入时按每键 `ReentrantLock` 串行并对比 `content_hash`：内容未变直接幂等跳过（零 Embedding 费用）；内容变化在事务外算完新向量后，在短事务内按 `knowledge_embeddings -> knowledge_chunks -> knowledge_documents` 顺序原子替换并清理孤儿向量（绝不出现“新旧两版同时被召回导致规则打架”）。
+   - 同一 `(project_id, source_key)` 重新导入时按每键 `ReentrantLock` 串行并对比 `content_hash`：内容与 `docType/version/tags` 均未变直接幂等跳过（零 Embedding 费用）；内容未变但元数据变化时只短事务更新文档与分块的 `doc_type/version/tags_json/metadata_json`（零 Embedding 费用，返回 `UPDATED`）；内容变化在事务外算完新向量后，在短事务内按 `knowledge_embeddings -> knowledge_chunks -> knowledge_documents` 顺序原子替换并清理孤儿向量（绝不出现“新旧两版同时被召回导致规则打架”）。
 4. **内置只读工具与管理 API**：
    - 新增内置只读并行安全工具 `search_qa_knowledge`（声明 `@ToolAttributes(readOnly = true, parallelizable = true, sideEffectClass = SideEffectClass.READ_ONLY)`，强制从 `ProjectContextHolder.current()` 读取 `projectId`，**不信任模型入参里的 `projectId`**，从根源杜绝 Prompt 注入跨项目套取知识）。
    - 独立管理控制器 `QaKnowledgeApiController`（`@RequestMapping("/api/v1/knowledge")`，不破坏 063 `/api/v1/knowledge-bases`）：`POST /api/v1/knowledge/documents`、`GET /api/v1/knowledge/documents`、`DELETE /api/v1/knowledge/documents/{docId}`、`POST /api/v1/knowledge/search`。

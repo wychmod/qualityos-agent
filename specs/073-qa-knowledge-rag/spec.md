@@ -67,7 +67,7 @@ As a security-minded QA lead running multiple projects in `mode: qa`, I want `se
 ### Functional Requirements
 
 - **FR-001**: System MUST enhance the existing `qualityos-knowledge` module (and `qualityos-core/knowledge/` contracts, keeping `core` zero-dependency on `knowledge`) — DO NOT create a duplicate module or recreate V23 tables.
-- **FR-002**: System MUST extend V23 tables via dual-track Flyway `V29__qa_knowledge_domain_rag.sql` adding `project_id`, `env`, `doc_type`, `source_key`, `version`, and `metadata_json` columns/indexes and relaxing `uk_knowledge_documents_kb_sha256` to a partial unique index `WHERE source_key IS NULL` while preserving 100% backward compatibility with V23 data. QA domain knowledge isolates by `project_id` (shared across environments `dev`/`fat`/`uat` of the same project).
+- **FR-002**: System MUST extend V23 tables via dual-track Flyway `V29__qa_knowledge_domain_rag.sql` adding `project_id`, `env`, `doc_type`, `source_key`, `version`, `metadata_json`, and `tags_json` columns/indexes and relaxing `uk_knowledge_documents_kb_sha256` to a partial unique index `WHERE source_key IS NULL` while preserving 100% backward compatibility with V23 data. `knowledge_chunks` keeps using existing `heading_path` as its `sectionPath` and stores tags in `tags_json` for dialect-exact SQL filtering. QA domain knowledge isolates by `project_id` (shared across environments `dev`/`fat`/`uat` of the same project).
 - **FR-003**: System MUST implement structure-aware parsers/chunkers for `PRD_MARKDOWN`, `OPENAPI_SPEC` (with cycle-safe `$ref` expansion, YAML `SafeConstructor` + strict `LoaderOptions`, and 5 MiB payload cap), `SQL_DDL`, `DEFECT_HISTORY` (with strict YAML/JSON limits), and `CODE_SUMMARY`.
 - **FR-004**: System MUST enforce upsert-by-`(project_id, source_key)` idempotency (same `sha256` -> 0 embedding calls; changed content -> per-key `ReentrantLock` + atomic short-tx replacement deleting `knowledge_embeddings` -> `knowledge_chunks` -> `knowledge_documents` -> `flush()` before inserting new rows with 0 stale/orphaned rows) and perform all external `EmbeddingProvider.embed(String)` HTTP calls OUTSIDE DB transactions. Auto-provisioned `kb_qa_<projectId>` MUST also create and activate `kgen_qa_<projectId>` (`status='ACTIVE'`, `generation_no=1`, `knowledge_bases.active_generation_id = 'kgen_qa_<projectId>'`).
 - **FR-005**: System MUST support RRF hybrid search with **SQL WHERE pre-filtering** (`c.project_id = ?`, optional `c.doc_type = ?`, `c.version = ?`) inside `ChunkStore`/`JdbcKnowledgeChunkStore` before `LIMIT topK` (never post-filtering in Java after truncation), returning `sourceKey`, `sectionPath`, `score`, `snippet`, and explicit `degradedMode = LEXICAL_ONLY` when embedding fails during search.
@@ -76,8 +76,8 @@ As a security-minded QA lead running multiple projects in `mode: qa`, I want `se
 ### Key Entities
 
 - **QaDocType**: Enum `PRD_MARKDOWN`, `OPENAPI_SPEC`, `SQL_DDL`, `DEFECT_HISTORY`, `CODE_SUMMARY`, `GENERIC`.
-- **QaKnowledgeDocumentRequest / Result**: Project-scoped ingest payload (`sourceKey`, `docType`, `version`, `tags`, `content`) and idempotency status (`INDEXED | SKIPPED_UNCHANGED | REPLACED`).
-- **QaKnowledgeHit**: Retrieval hit (`sourceKey`, `docType`, `version`, `sectionPath`, `score`, `snippet`, `citation`).
+- **QaKnowledgeDocumentRequest / Result**: Project-scoped ingest payload (`sourceKey`, `docType`, `version`, `tags`, `content`) and idempotency status (`INDEXED | SKIPPED_UNCHANGED | REPLACED | UPDATED`; `UPDATED` 表示内容哈希未变但 `docType/version/tags` 变化、仅更新元数据且不重新嵌入)。
+- **QaKnowledgeHit**: Retrieval hit (`sourceKey`, `docType`, `version`, `sectionPath`, `score`, `snippet`)；`sectionPath` 复用 `knowledge_chunks.heading_path` 列，引用串由 `sourceKey + sectionPath` 组合，不再单独落 `citation` 字段。
 
 ## Success Criteria *(mandatory)*
 
