@@ -252,6 +252,50 @@ class ReActStructuredOutputTest {
         .containsExactly("NONE", "CONTINUE_TRUNCATED", "STRUCTURED_OUTPUT_REPAIR");
   }
 
+  @Test
+  @DisplayName("交互循环（068）：纠偏轮返回工具调用后，下一轮不再被误标为 STRUCTURED_OUTPUT_REPAIR")
+  void interactiveRepairTurnReturningToolKeepsNextTurnAttributionClean() {
+    when(toolExecutor.executeInteractive(eq(SESSION_ID), any()))
+        .thenReturn(ToolResult.success("日志已读取"));
+    ScriptedProvider provider =
+        new ScriptedProvider(reply(INVALID_TRIAGE), wantsTool(), reply(VALID_TRIAGE));
+
+    try (RunContext.Scope ignored = runContext(new RecordingSink())) {
+      ReActLoop.ReActOutcome outcome = loop(provider).runInterruptible(session(), "q", profile(5));
+      assertThat(outcome).isInstanceOf(ReActLoop.ReActOutcome.Finished.class);
+      ReActLoop.ReActOutcome.Finished finished = (ReActLoop.ReActOutcome.Finished) outcome;
+      assertThat(finished.reply()).isEqualTo(VALID_TRIAGE);
+      assertThat(RunContext.current().structuredOutput()).isNotNull();
+    }
+
+    assertThat(provider.actions()).containsExactly("NONE", "STRUCTURED_OUTPUT_REPAIR", "NONE");
+  }
+
+  @Test
+  @DisplayName("只读工具连续重复失败提前收尾时，声明了 Schema 的运行必须失败而不是 COMPLETED")
+  void repeatedReadOnlyFailureWithSchemaFailsInsteadOfCompleting() {
+    when(toolExecutor.execute(eq(SESSION_ID), any()))
+        .thenReturn(ToolResult.failure("路径不存在", false));
+    when(toolExecutor.isReadOnlyTool("read_file")).thenReturn(true);
+    ScriptedProvider provider =
+        new ScriptedProvider(
+            wants(new ToolCallRequest("c-1", "read_file", "{\"path\":\"a.log\"}")),
+            wants(new ToolCallRequest("c-2", "read_file", "{\"path\":\"a.log\"}")));
+
+    try (RunContext.Scope ignored = runContext(new RecordingSink())) {
+      assertThatThrownBy(
+              () -> loop(provider).runWithReason(session(), "分析这次失败", repeatedFailureProfile()))
+          .isInstanceOfSatisfying(
+              StructuredOutputValidationException.class,
+              invalid ->
+                  assertThat(invalid.validationErrors()).anyMatch(entry -> entry.contains("重复失败")));
+      assertThat(RunContext.current().structuredOutput()).isNull();
+      assertThat(RunContext.current().structuredOutputErrors()).isNotEmpty();
+    }
+
+    assertThat(provider.calls()).isEqualTo(2);
+  }
+
   // ---------------------------------------------------------------- fixtures
 
   private ReActLoop loop(ProviderService provider) {
@@ -329,6 +373,29 @@ class ReActStructuredOutputTest {
         List.of(),
         List.of(),
         new Profile.Settings(maxIterations, null));
+  }
+
+  private static Profile repeatedFailureProfile() {
+    return new Profile(
+            PROFILE,
+            "测试 Agent",
+            new Profile.Identity(PROFILE, "你是 QA 助手。"),
+            new Profile.ProviderRef("stub", "stub-model", null),
+            List.of("read_file"),
+            List.of(),
+            List.of(),
+            List.of(),
+            List.of(),
+            new Profile.Settings(5, null),
+            Profile.ToolDiscoveryConfig.DISABLED,
+            Profile.DelegationConfig.DISABLED,
+            null,
+            new Profile.RepeatedFailureConfig(true, 2))
+        .withDefaultOutputSchema(QaSchemaCatalog.shared().resolve("qa.failure_triage.v1"));
+  }
+
+  private static ProviderResponse wants(ToolCallRequest... calls) {
+    return new ProviderResponse(null, List.of(calls), null, FinishReason.TOOL_CALLS);
   }
 
   private static List<String> contents(Session session) {

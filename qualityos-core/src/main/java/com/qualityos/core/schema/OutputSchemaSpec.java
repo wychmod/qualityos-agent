@@ -36,12 +36,18 @@ public record OutputSchemaSpec(
   public static final String DEFAULT_VERSION = "1";
 
   /** Schema 名允许的字符集与长度。 */
-  private static final Pattern NAME_PATTERN = Pattern.compile("^[a-zA-Z0-9._-]{1,128}$");
+  private static final int MAX_NAME_LENGTH = 128;
+
+  private static final Pattern NAME_PATTERN =
+      Pattern.compile("^[a-zA-Z0-9._-]{1," + MAX_NAME_LENGTH + "}$");
 
   public OutputSchemaSpec {
     if (name == null || !NAME_PATTERN.matcher(name).matches()) {
       throw new InvalidSchemaException(
-          "outputSchema.name 必须是 1..128 位的 [a-zA-Z0-9._-]，收到: " + (name == null ? "null" : name));
+          "outputSchema.name 必须是 1.."
+              + MAX_NAME_LENGTH
+              + " 位的 [a-zA-Z0-9._-]，收到: "
+              + boundName(name));
     }
     schemaVersion =
         (schemaVersion == null || schemaVersion.isBlank())
@@ -83,6 +89,18 @@ public record OutputSchemaSpec(
   public String safeLabel() {
     String label = name + "@" + schemaVersion;
     return label.replaceAll("[\r\n]", "_");
+  }
+
+  /** 错误消息里回显名称时先净化再截断：拒绝名称不能把整段超长/换行输入反射进响应体。 */
+  private static String boundName(String value) {
+    if (value == null) {
+      return "null";
+    }
+    String text = value.replaceAll("[\r\n]", "_");
+    if (text.length() > MAX_NAME_LENGTH) {
+      return text.substring(0, MAX_NAME_LENGTH) + "…";
+    }
+    return text;
   }
 
   @Override

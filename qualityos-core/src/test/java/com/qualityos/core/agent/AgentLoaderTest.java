@@ -213,6 +213,157 @@ class AgentLoaderTest {
   }
 
   @Test
+  @DisplayName("解析_output_schema 内置名与严格模式/纠偏次数")
+  void deriveProfile_parsesBuiltInOutputSchema() {
+    String markdown =
+        """
+        ---
+        name: qa-triage
+        provider:
+          name: deepseek
+          model: deepseek-chat
+        output_schema:
+          name: qa.failure_triage.v1
+          strict: true
+          max_repair_attempts: 3
+        ---
+
+        正文
+        """;
+
+    Profile profile = loader().deriveProfile("qa-triage", markdown);
+
+    assertThat(profile.defaultOutputSchema()).isNotNull();
+    assertThat(profile.defaultOutputSchema().name()).isEqualTo("qa.failure_triage.v1");
+    assertThat(profile.defaultOutputSchema().schemaVersion()).isEqualTo("v1");
+    assertThat(profile.defaultOutputSchema().strict()).isTrue();
+    assertThat(profile.defaultOutputSchema().maxRepairAttempts()).isEqualTo(3);
+  }
+
+  @Test
+  @DisplayName("解析_output_schema 内联 json_schema（YAML 字符串与映射两种写法）")
+  void deriveProfile_parsesInlineOutputSchema() {
+    String markdown =
+        """
+        ---
+        name: qa-custom
+        provider:
+          name: deepseek
+          model: deepseek-chat
+        output_schema:
+          name: custom_verdict
+          json_schema: |
+            {"$schema":"https://json-schema.org/draft/2020-12/schema","type":"object",
+             "required":["verdict"],"properties":{"verdict":{"type":"string"}}}
+        ---
+
+        正文
+        """;
+    Profile fromText = loader().deriveProfile("qa-custom", markdown);
+    assertThat(fromText.defaultOutputSchema()).isNotNull();
+    assertThat(fromText.defaultOutputSchema().name()).isEqualTo("custom_verdict");
+    assertThat(fromText.defaultOutputSchema().jsonSchema()).contains("\"verdict\"");
+
+    String mapMarkdown =
+        """
+        ---
+        name: qa-map
+        provider:
+          name: deepseek
+          model: deepseek-chat
+        output_schema:
+          name: custom_map
+          json_schema:
+            type: object
+            required: [verdict]
+            properties:
+              verdict:
+                type: string
+        ---
+
+        正文
+        """;
+    Profile fromMap = loader().deriveProfile("qa-map", mapMarkdown);
+    assertThat(fromMap.defaultOutputSchema()).isNotNull();
+    assertThat(fromMap.defaultOutputSchema().name()).isEqualTo("custom_map");
+    assertThat(fromMap.defaultOutputSchema().jsonSchema()).contains("\"verdict\"");
+  }
+
+  @Test
+  @DisplayName("解析_output_schema 非法结构显式拒绝，不静默退回自由文本")
+  void deriveProfile_invalidOutputSchemaRejected() {
+    String nonMap =
+        """
+        ---
+        name: qa-bad
+        provider:
+          name: deepseek
+          model: deepseek-chat
+        output_schema: qa.test_plan.v1
+        ---
+
+        正文
+        """;
+    assertThatThrownBy(() -> loader().deriveProfile("qa-bad", nonMap))
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessageContaining("output_schema 必须是映射");
+
+    String badRepairType =
+        """
+        ---
+        name: qa-bad
+        provider:
+          name: deepseek
+          model: deepseek-chat
+        output_schema:
+          name: qa.test_plan.v1
+          max_repair_attempts: "two"
+        ---
+
+        正文
+        """;
+    assertThatThrownBy(() -> loader().deriveProfile("qa-bad", badRepairType))
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessageContaining("max_repair_attempts 必须是整数");
+
+    String outOfRange =
+        """
+        ---
+        name: qa-bad
+        provider:
+          name: deepseek
+          model: deepseek-chat
+        output_schema:
+          name: qa.test_plan.v1
+          max_repair_attempts: 4
+        ---
+
+        正文
+        """;
+    assertThatThrownBy(() -> loader().deriveProfile("qa-bad", outOfRange))
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessageContaining("max_repair_attempts");
+
+    String unknownName =
+        """
+        ---
+        name: qa-bad
+        provider:
+          name: deepseek
+          model: deepseek-chat
+        output_schema:
+          name: qa.unknown.v9
+        ---
+
+        正文
+        """;
+    assertThatThrownBy(() -> loader().deriveProfile("qa-bad", unknownName))
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessageContaining("output_schema 非法")
+        .hasMessageContaining("qa.unknown.v9");
+  }
+
+  @Test
   @DisplayName("解析_未登记provider报错点名provider与Agent")
   void deriveProfile_unknownProvider_reportsProviderAndAgent() {
     String markdown = agentMarkdown("ops-agent", "kimi", "kimi-k2");

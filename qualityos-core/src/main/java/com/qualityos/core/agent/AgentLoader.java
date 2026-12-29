@@ -260,38 +260,20 @@ public class AgentLoader {
    * 行为与文件内容不符。解析与强校验复用 {@link QaSchemaCatalog}，因此内联 Schema 的体积 / 方言 / 外部 {@code $ref}
    * 检查在加载期就完成（坏定义不会拖到第一次运行）。
    */
-  /** 纠偏次数是否越界；{@code null} 表示未声明（取默认值），不算越界。 */
-  private static boolean isRepairAttemptsOutOfRange(Integer maxRepair) {
-    if (maxRepair == null) {
-      return false;
-    }
-    if (maxRepair.intValue() < OutputSchemaSpec.MIN_REPAIR_ATTEMPTS) {
-      return true;
-    }
-    return maxRepair.intValue() > OutputSchemaSpec.MAX_REPAIR_ATTEMPTS;
-  }
-
   private static OutputSchemaSpec parseOutputSchema(Object value, String agentName) {
+    if (value == null) {
+      return null;
+    }
     Map<String, Object> section = asMap(value);
     if (section == null) {
-      return null;
+      throw new IllegalArgumentException("Agent " + agentName + " 的 output_schema 必须是映射");
     }
     String schemaName = asText(section.get(KEY_OUTPUT_SCHEMA_NAME));
     String inline = textBlock(section.get(KEY_OUTPUT_SCHEMA_INLINE));
     boolean strict =
         parseBooleanFlag(
             section.get(KEY_OUTPUT_SCHEMA_STRICT), KEY_OUTPUT_SCHEMA_STRICT, agentName);
-    Integer maxRepair = intValue(section.get(KEY_OUTPUT_SCHEMA_MAX_REPAIR));
-    if (isRepairAttemptsOutOfRange(maxRepair)) {
-      throw new IllegalArgumentException(
-          "Agent "
-              + agentName
-              + " 的 output_schema.max_repair_attempts 必须在 "
-              + OutputSchemaSpec.MIN_REPAIR_ATTEMPTS
-              + ".."
-              + OutputSchemaSpec.MAX_REPAIR_ATTEMPTS
-              + " 之间");
-    }
+    Integer maxRepair = parseRepairAttempts(section.get(KEY_OUTPUT_SCHEMA_MAX_REPAIR), agentName);
     try {
       return QaSchemaCatalog.shared()
           .resolve(
@@ -303,6 +285,30 @@ public class AgentLoader {
       throw new IllegalArgumentException(
           "Agent " + agentName + " 的 output_schema 非法：" + invalid.getMessage(), invalid);
     }
+  }
+
+  /** 纠偏次数必须是整数且落在 {@code [0, 3]}；字符串/小数/布尔等类型错误显式拒绝而不是静默取默认值。 */
+  private static Integer parseRepairAttempts(Object value, String agentName) {
+    if (value == null) {
+      return null;
+    }
+    if (!(value instanceof Integer || value instanceof Long)) {
+      throw new IllegalArgumentException(
+          "Agent " + agentName + " 的 output_schema.max_repair_attempts 必须是整数");
+    }
+    long attempts = ((Number) value).longValue();
+    if (attempts < OutputSchemaSpec.MIN_REPAIR_ATTEMPTS
+        || attempts > OutputSchemaSpec.MAX_REPAIR_ATTEMPTS) {
+      throw new IllegalArgumentException(
+          "Agent "
+              + agentName
+              + " 的 output_schema.max_repair_attempts 必须在 "
+              + OutputSchemaSpec.MIN_REPAIR_ATTEMPTS
+              + ".."
+              + OutputSchemaSpec.MAX_REPAIR_ATTEMPTS
+              + " 之间");
+    }
+    return (int) attempts;
   }
 
   /** 多行块标量在 YAML 里可能被读成 Map/List（例如直接写 JSON 对象）；此时按 JSON 原文交给 Schema 校验器判定。 */

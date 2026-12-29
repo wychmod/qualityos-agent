@@ -32,10 +32,10 @@ qos-agent mcp verify --server <serverName> [--project <p>] [--env <e>] --output 
 - `POST /api/v1/eval/runs`: Trigger eval run against an Agent or Workflow (`datasetId`, `targetType: AGENT|WORKFLOW`, `targetName`, optional `baselineEvalRunId`, optional `judgeProfile`); `403` if `datasetId` or `baselineEvalRunId` belongs to another project
 - `GET /api/v1/eval/runs/{evalRunId}`: Returns aggregate metrics, `gateStatus`, `gateReasons`, and per-case `results[]` with `childRunId`; `403` if outside caller's project scope
 
-## 3. QualityOS 10-Domain QA MCP Contract Summary (`docs/requirements/qualityos/MCP-CONTRACT.md`)
-1. **Domains**: `ui`, `api`, `data`, `precision`, `perf`, `chaos`, `sec`, `obs`, `git`, `report`
+## 3. QualityOS 14-Domain QA MCP Contract Summary (`docs/requirements/qualityos/MCP-CONTRACT.md`)
+1. **Domains**: `case` (QualityOS Hub test cases: `case.search_cases`, `case.get_case`, `case.create_draft_cases`, `case.link_execution_result`), `design` (`qualityos-design`: `design.parse_prd`, `design.verify_artifacts`), `git` (GitHub official MCP / CODING OpenAPI thin adapter: `git.get_mr_diff`, `git.get_file`, `git.get_linked_issue`, `git.create_mr`), `ui`, `api`, `data`, `precision` (`precision.analyze_diff_impact`, `precision.find_uncovered_changes`), `perf` (`perf.run_k6`, `perf.query_bottleneck`), `chaos`, `sec`, `obs`, `metrics` (`metrics.query_quality_kpi`, `metrics.get_flaky_topn`, `metrics.get_ai_roi`), `env` (`env.check_health`), `report`
 2. **Tool Name**: `<domain>.<verb>_<noun>` (lowercase snake_case)
 3. **Annotations**: Explicit `readOnlyHint`, `destructiveHint`, `idempotentHint` (unannotated treated as mutating + flagged)
 4. **Error Codes**: Structured error JSON with `errorCode` in `INVALID_PARAM | AUTH_DENIED | ENV_UNAVAILABLE | TARGET_TIMEOUT | BUSINESS_ASSERTION_FAILED` (no raw stack traces)
-5. **Large Payloads & Media**: Paginated cursors or artifact refs for large logs; `ImageContent` restricted to `image/png | image/jpeg | image/webp`
+5. **Large Payloads & Media**: Paginated cursors, diff truncation limits, or artifact refs for large logs/diffs; `ImageContent` restricted to `image/png | image/jpeg | image/webp`
 6. **Credentials**: `env:` or `config:` references only (0 plaintext keys)

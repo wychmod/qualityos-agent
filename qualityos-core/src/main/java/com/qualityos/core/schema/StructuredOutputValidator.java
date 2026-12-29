@@ -12,8 +12,10 @@ import com.networknt.schema.SchemaRegistry;
 import com.networknt.schema.SpecificationVersion;
 import com.networknt.schema.resource.SchemaLoader;
 import java.util.ArrayList;
+import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -64,6 +66,13 @@ public final class StructuredOutputValidator {
 
   /** Schema 文档里的引用关键字：值不是 {@code #} 开头即视为外部引用。 */
   private static final List<String> REF_KEYWORDS = List.of("$ref", "$dynamicRef", "$recursiveRef");
+
+  /** 这些关键字的直接子节点是「名称 → 子 Schema」映射，属性名本身不是 Schema 关键字。 */
+  private static final Set<String> SCHEMA_MAP_KEYWORDS =
+      Set.of("properties", "patternProperties", "$defs", "definitions", "dependentSchemas");
+
+  /** 这些关键字的值是数据而非 Schema，不能把数据里恰好出现的 {@code $ref} 当引用校验。 */
+  private static final Set<String> DATA_KEYWORDS = Set.of("const", "enum", "default", "examples");
 
   private static final ObjectMapper JSON =
       new ObjectMapper().enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
@@ -238,11 +247,30 @@ public final class StructuredOutputValidator {
         for (String keyword : REF_KEYWORDS) {
           requireLocalRef(where, keyword, current.get(keyword));
         }
-        current.elements().forEachRemaining(stack::add);
+        Iterator<Map.Entry<String, JsonNode>> fields = current.fields();
+        while (fields.hasNext()) {
+          Map.Entry<String, JsonNode> field = fields.next();
+          collectSchemaChildren(field.getKey(), field.getValue(), stack);
+        }
       } else if (current.isArray()) {
         current.elements().forEachRemaining(stack::add);
       }
     }
+  }
+
+  /**
+   * 只把真正的子 Schema 压栈：跳过 {@code const}/{@code enum} 等数据节点；对 {@code properties}/{@code $defs}
+   * 等映射只遍历其值，避免把「属性名恰好叫 {@code $ref}」误判成外部引用。
+   */
+  private static void collectSchemaChildren(String key, JsonNode value, List<JsonNode> stack) {
+    if (value == null || DATA_KEYWORDS.contains(key)) {
+      return;
+    }
+    if (SCHEMA_MAP_KEYWORDS.contains(key) && value.isObject()) {
+      value.elements().forEachRemaining(stack::add);
+      return;
+    }
+    stack.add(value);
   }
 
   /** 单个引用关键字的值：非文本或不是 {@code #} 开头即视为外部引用。 */
@@ -474,20 +502,25 @@ public final class StructuredOutputValidator {
         return new FenceText(false, trimmed);
       }
       int bodyStart = lineEnd + 1;
-      int closing = trimmed.indexOf(FENCE, bodyStart);
-      if (closing < 0) {
-        return new FenceText(false, trimmed);
+      // 闭合围栏必须是独立成行的 ```（可带缩进），体内的 ```（例如 JSON 字符串值）不算闭合。
+      int cursor = bodyStart;
+      while (cursor <= trimmed.length()) {
+        int next = trimmed.indexOf('\n', cursor);
+        int end = next < 0 ? trimmed.length() : next;
+        if (FENCE.equals(trimmed.substring(cursor, end).strip())) {
+          String after = next < 0 ? "" : trimmed.substring(next + 1).strip();
+          if (!after.isEmpty()) {
+            // 只允许「唯一一层」：闭合围栏之后不得再来一段内容或第二组围栏。
+            return new FenceText(false, trimmed);
+          }
+          return new FenceText(true, trimmed.substring(bodyStart, cursor).strip());
+        }
+        if (next < 0) {
+          break;
+        }
+        cursor = next + 1;
       }
-      // 只允许「唯一一层」：闭合围栏之后不得再来一段内容，体内也不得出现第二组围栏。
-      String after = trimmed.substring(closing + FENCE.length()).strip();
-      if (!after.isEmpty()) {
-        return new FenceText(false, trimmed);
-      }
-      String body = trimmed.substring(bodyStart, closing);
-      if (body.contains(FENCE)) {
-        return new FenceText(false, trimmed);
-      }
-      return new FenceText(true, body.strip());
+      return new FenceText(false, trimmed);
     }
 
     /** 围栏语言标记：{@code json}（大小写不敏感）或带 {@code javascript}/{@code jsonschema} 变体。 */

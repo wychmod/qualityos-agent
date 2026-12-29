@@ -1,5 +1,7 @@
 # QualityOS（`qualityos-agent`）改造功能拆分与 PRD 总索引
 
+> **全局架构蓝图**：见 [ARCHITECTURE-BLUEPRINT.md](./ARCHITECTURE-BLUEPRINT.md)（已纳入 `qualityos-design` / 原 `test-generator` 能力资产包定位与全栈路线图）。
+>
 > **本总索引是干什么的**：将原 `SableOS`（含上游 041–063 全量增强）改造为 **QualityOS 全栈测开体系的智能体引擎（`qualityos-agent`，以测试与质量保障为主业、兼容普通通用 Agent 并保留 Vue 调试控制台）** 的全部工作，拆分为 **9 份独立、串行有序、带强 Harness 验收门槛的 PRD（`Q01` – `Q09`）**。每一份 PRD 必须通过其定义的 **H1–H5 Harness 全部验证项**，才能勾选完成并进入下一阶段。
 
 ---
@@ -36,8 +38,8 @@ flowchart LR
 | **Q05** | [Q05-async-long-run-and-webhook.md](./Q05-async-long-run-and-webhook.md) | Phase 1 | 解除 60s/10 轮限制，支持异步长任务、签名 Webhook 回调与证据永久归档 | Q02（可选 Q03） | **V27** | [070](../../../specs/070-async-long-run-webhook/) | `[ ]` 规格就绪 |
 | **Q06** | [Q06-container-sandbox-and-delegation.md](./Q06-container-sandbox-and-delegation.md) | Phase 1 | 为 Shell 工具补齐 Docker/K8s 容器执行沙箱，放开受控跨 Agent 委派 | Q02 | **V28** | [071](../../../specs/071-container-sandbox-delegation/) | `[ ]` 规格就绪 |
 | **Q08** | [Q08-qa-knowledge-rag.md](./Q08-qa-knowledge-rag.md) | Phase 2 | 在既有 `qualityos-knowledge`（V23）基础上增强测开专属解析（OpenAPI/DDL/Diff/历史缺陷）与项目隔离 | Q02 | **V29** | [073](../../../specs/073-qa-knowledge-rag/) | `[ ]` 规格就绪 |
-| **Q07** | [Q07-deterministic-qa-workflow.md](./Q07-deterministic-qa-workflow.md) | Phase 2 | 新增 `qualityos-workflow` 确定性 DAG/状态机编排与 5 条测开流水线 | Q03, Q04, Q05, Q06, Q08 | **V30** | [072](../../../specs/072-deterministic-qa-workflow/) | `[ ]` 规格就绪 |
-| **Q09** | [Q09-agent-eval-and-mcp-kit.md](./Q09-agent-eval-and-mcp-kit.md) | Phase 3–4 | 在既有 `evals/`（059）基础上扩展 `qualityos-eval` 退化门禁与 10 大测试域 MCP 契约自检器 | Q03, Q04, Q07 | **V31** | [074](../../../specs/074-qa-eval-mcp-kit/) | `[ ]` 规格就绪 |
+| **Q07** | [Q07-deterministic-qa-workflow.md](./Q07-deterministic-qa-workflow.md) | Phase 2 | 新增 `qualityos-workflow` 确定性 DAG/状态机编排与 6 条测开流水线（含纯 MCP 零克隆 `PR-CaseGen`） | Q03, Q04, Q05, Q06, Q08 | **V30** | [072](../../../specs/072-deterministic-qa-workflow/) | `[ ]` 规格就绪 |
+| **Q09** | [Q09-agent-eval-and-mcp-kit.md](./Q09-agent-eval-and-mcp-kit.md) | Phase 3–4 | 在既有 `evals/`（059）基础上扩展 `qualityos-eval` 退化门禁与 14 大测试域（含 `case`/`design`/`git`/`metrics`/`env`）MCP 契约自检器 | Q03, Q04, Q07 | **V31** | [074](../../../specs/074-qa-eval-mcp-kit/) | `[ ]` 规格就绪 |
 
 ---
 
@@ -59,5 +61,9 @@ flowchart LR
 
 1. **先打通底座（Q01 → Q02）**：必须严格串行，先完成干净改名与双模/项目隔离。
 2. **内核四件套可并行/分批（Q03 / Q04 / Q05 / Q06）**：均仅依赖 Q02，推荐优先级：**Q03（结构化输出）→ Q05（长异步与回调）→ Q04（多模态）→ Q06（容器沙箱与委派）**。
-3. **测开业务大脑闭环（Q08 → Q07 → Q09）**：在已有 `qualityos-knowledge`（V23）与 `evals/`（059）之上做测开专属增强（Q08），落地多 Agent 确定性编排流水线（Q07），最后用评测门禁与 MCP 契约规范（Q09）把你陆续建设的 10 大测开子项目全部串成闭环。
-4. **独立官网与文档门户（收官外围项目 `qualityos-docs`）**：原仓库 `website/`、`design/` 已在 **Q01** 中彻底删除；待 QualityOS 引擎与测开子项目体系成型后，单独建仓（如 VitePress/Docusaurus）打造统一的 QualityOS 官网与全栈文档站，不与后端引擎仓耦合。
+3. **测开业务大脑闭环（Q08 → Q07 → Q09）**：在已有 `qualityos-knowledge`（V23）与 `evals/`（059）之上做测开专属增强（Q08），落地多 Agent 确定性编排流水线（Q07），最后用评测门禁与 MCP 契约规范（Q09）把你陆续建设的 14 大测开能力域（含用例中台 `case.*`、测试设计 `design.*`、代码平台 `git.*`、精准 `precision.*`、压测 `perf.*`、度量 BI `metrics.*`、环境治理 `env.*`）全部串成闭环。
+4. **全栈三层解耦与“看码/跑码双轨”定位**：
+   - **三层分工**：**QualityOS Hub（用例/质量中台）**负责资产、目录树、人机评审与看板，并暴露 `case.*` MCP；**`qualityos-agent`（本仓库）**一核两用（个人桌边 CLI/Vue 调试 + 内网常驻 Workflow 服务）；**MCP 工具层**负责对接外部系统（GitHub 官方 MCP / CODING OpenAPI 薄封装 `git.*`、Playwright、接口、造数、观测等）。
+   - **看代码 vs 跑代码双轨**：只读分析类（生成功能测试用例 `PR-CaseGen`、影响面评估、CI 失败归因）优先通过代码平台 MCP（`git.*`）零 Clone 直读 Diff/关联需求；需要编译执行与自愈的自动化脚本（`PR-TestGen`、`Auto-Heal`）走“MCP 定位 → 临时容器/Worktree 按需浅克隆跑测 → 跑绿提 MR”混合闭环。
+5. **既有测开设计资产包协同（`qualityos-design`，原 `test-generator`）**：保留其独立仓库、26 宿主 `testcase-generator` Skill 与 WorkBuddy 技能市场包不动，作为 QualityOS L5-T1 能力供给方纳入体系——在 **Q03**（对齐 `qa.test_cases.v1` 字段）、**Q07**（消费 Phase 0～5 分角色 Prompt 与 `check_artifacts.py` 门禁，供 `qualityos-hub` 用例生产系统编排调用）与 **Q09**（复用确定性验收规则与质量权重做 `TEST_CASE_GEN` 评测）三个节点低侵入对接，不打乱 `Q01`–`Q09` 核心引擎推进节奏。
+6. **独立官网与文档门户（收官外围项目 `qualityos-docs`）**：原仓库 `website/`、`design/` 已在 **Q01** 中彻底删除；待 QualityOS 引擎与测开子项目体系成型后，单独建仓（如 VitePress/Docusaurus）打造统一的 QualityOS 官网与全栈文档站，不与后端引擎仓耦合。

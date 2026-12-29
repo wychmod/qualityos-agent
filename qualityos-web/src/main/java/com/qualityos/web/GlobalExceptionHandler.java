@@ -112,6 +112,7 @@ public class GlobalExceptionHandler {
   @ExceptionHandler(com.qualityos.core.schema.InvalidSchemaException.class)
   public ResponseEntity<ApiResponse<Void>> handleInvalidSchema(
       com.qualityos.core.schema.InvalidSchemaException ex) {
+    // 068 加固（a90273b9）：先净化再截断，截断后不再二次处理，避免把 CRLF 留在边界处。
     String message = sanitize(truncate(ex.getMessage(), SCHEMA_ERROR_MAX_CHARS));
     LOG.warn("Invalid output schema: {}", message);
     return badRequest(message);

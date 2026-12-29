@@ -169,6 +169,30 @@ class RunStructuredOutputApiTest {
   }
 
   @Test
+  @DisplayName("TC-Q03-04：非法 Schema 名的错误消息已净化换行并截断，且零受理、零模型调用")
+  void invalidSchemaNameMessageIsSanitizedAndBounded() throws Exception {
+    String hugeName = "bad\\nname\\r" + "x".repeat(500);
+    String body =
+        "{\"profile\":\""
+            + PROFILE
+            + "\",\"message\":\"评估发布\",\"outputSchema\":{\"name\":\""
+            + hugeName
+            + "\",\"jsonSchema\":\"{\\\"type\\\":\\\"object\\\"}\"}}";
+    String response =
+        mvc.perform(post("/api/v1/runs").contentType(MediaType.APPLICATION_JSON).content(body))
+            .andExpect(status().isBadRequest())
+            .andExpect(jsonPath("$.code").value(400))
+            .andReturn()
+            .getResponse()
+            .getContentAsString(StandardCharsets.UTF_8);
+    String message = mapper.readTree(response).get("message").asText();
+    assertThat(message).doesNotContain("\n").doesNotContain("\r");
+    assertThat(message.length()).isLessThan(300);
+    assertThat(message).contains("bad_name_");
+    assertNoRunAndNoModelCall();
+  }
+
+  @Test
   @DisplayName("TC-Q03-04：外部 $ref 的 Schema → 400 且零受理、零模型调用")
   void externalRefSchemaIsRejectedBeforeAnyRun() throws Exception {
     String externalRef =

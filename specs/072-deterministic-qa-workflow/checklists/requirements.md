@@ -7,7 +7,7 @@
 ## Content Quality
 
 - [x] Clear architectural separation between deterministic StateGraph orchestration and local ReAct exploration
-- [x] All 4 node types, 5 built-in QA templates, rollback, resume, and budget limits clearly bounded
+- [x] All 4 node types, 6 built-in QA templates (incl. zero-clone `PR-CaseGen`), rollback, resume, and budget limits clearly bounded
 - [x] All mandatory sections completed
 
 ## Requirement Completeness

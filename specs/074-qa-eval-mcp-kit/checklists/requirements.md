@@ -7,7 +7,7 @@
 ## Content Quality
 
 - [x] Clearly extends existing 059 `com.qualityos.core.eval.*` & `EvalCommand` without breaking `evals/suite-001/`
-- [x] Unifies Test-for-AI regression gating with 10-domain QA MCP onboarding governance
+- [x] Unifies Test-for-AI regression gating with 14-domain QA MCP onboarding governance (incl. `case`, `design`, `git`, `precision`, `perf`, `metrics` & `env`)
 - [x] All mandatory sections completed
 
 ## Requirement Completeness

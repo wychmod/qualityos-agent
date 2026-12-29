@@ -441,6 +441,8 @@ public final class ReActLoop {
         IterationStep step =
             advanceIteration(
                 session, profile, iteration, pendingRepair, repairsUsed, maxIterations);
+        // 068：本轮的纠偏反馈已经消费；若本轮返回工具调用，下一轮不能再被误标为纠偏轮。
+        pendingRepair = null;
         if (step.finished() != null) {
           return step.finished();
         }

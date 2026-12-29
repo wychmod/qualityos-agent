@@ -20,24 +20,24 @@ mvn -B spotless:apply && mvn -B clean verify
 
 | 模块 | tests | failures | errors | skipped |
 | --- | ---: | ---: | ---: | ---: |
-| qualityos-core | 1015 | 0 | 0 | 0 |
+| qualityos-core | 1026 | 0 | 0 | 0 |
 | qualityos-tool | 421 | 0 | 0 | 0 |
-| qualityos-web | 293 | 0 | 0 | 0 |
+| qualityos-web | 294 | 0 | 0 | 0 |
 | qualityos-storage | 203 | 0 | 0 | 0 |
 | qualityos-boot | 139 | 0 | 0 | 3 |
-| qualityos-cli | 108 | 0 | 0 | 0 |
+| qualityos-cli | 109 | 0 | 0 | 0 |
 | qualityos-persona | 98 | 0 | 0 | 0 |
 | qualityos-memory | 73 | 0 | 0 | 0 |
-| qualityos-provider | 70 | 0 | 0 | 0 |
+| qualityos-provider | 72 | 0 | 0 | 0 |
 | qualityos-channel-cli | 57 | 0 | 0 | 0 |
 | qualityos-knowledge | 28 | 0 | 0 | 0 |
-| **合计（360 个 XML）** | **2505** | **0** | **0** | **3** |
+| **合计（360 个 XML）** | **2520** | **0** | **0** | **3** |
 
 拆分口径：
 
-- **Surefire**：`2,490` 项（0 失败 / 0 错误 / skipped 2 —— PG 实库 `assumeTrue`）
+- **Surefire**：`2,505` 项（0 失败 / 0 错误 / skipped 2 —— PG 实库 `assumeTrue`）
 - **Failsafe**：`15` 项（0 失败 / 0 错误 / skipped 1 —— PG 实库 `assumeTrue`）
-- **合计 `2,505` 项**，较 Q02 基线 `2,464` **净增 41 项**
+- **合计 `2,520` 项**，较 Q02 基线 `2,464` **净增 56 项**
 
 静态与安全门禁：Spotless、Checkstyle、阿里 P3C（PMD 6.55）、SpotBugs + Find Security Bugs、ArchUnit 全部通过。
 
@@ -52,9 +52,9 @@ mvn -B spotless:apply && mvn -B clean verify
 | **TC-Q03-01** | 1 次只读工具后直接给出合规 JSON → `COMPLETED`，结构化输出可读取，零纠偏轮，工具不重跑 | `ReActStructuredOutputTest#validOutputAfterOneToolCompletesWithoutRepair` | ✅ PASS |
 | **TC-Q03-02** | 首轮非法 → 一次纠偏（归因 `STRUCTURED_OUTPUT_REPAIR`、工具不重跑、`sessions.messages_json` 不含非法草稿）后收尾 | `ReActStructuredOutputTest#invalidFirstDraftIsRepairedWithoutReplayingTools` | ✅ PASS |
 | **TC-Q03-03** | 连续非法耗尽纠偏 → 抛 `STRUCTURED_OUTPUT_INVALID`，`RunStatus.FAILED`，绝不返回 `COMPLETED`；纠偏预算被 `maxIterations` 截断时同样失败 | `ReActStructuredOutputTest#exhaustedRepairFailsWithStructuredOutputInvalid` + `#repairBudgetLimitedByMaxIterationsStillFails` | ✅ PASS |
-| **TC-Q03-04** | 非法 Schema 前置拒绝（未知内置名 / 语法损坏 / 外部 `$ref` / 超 64 KiB / 越界纠偏次数）：单元层 + REST 层 + CLI 层，且**零模型调用** | `QaSchemaCatalogTest`（`qualityos-core`）、`RunStructuredOutputApiTest`（`qualityos-web`，6 项）、`RunCommandSchemaTest`（`qualityos-cli`） | ✅ PASS |
+| **TC-Q03-04** | 非法 Schema 前置拒绝（未知内置名 / 语法损坏 / 外部 `$ref` / 超 64 KiB / 越界纠偏次数）：单元层 + REST 层 + CLI 层，且**零模型调用** | `QaSchemaCatalogTest`（`qualityos-core`）、`RunStructuredOutputApiTest`（`qualityos-web`，7 项）、`RunCommandSchemaTest`（`qualityos-cli`，8 项） | ✅ PASS |
 | **TC-Q03-05** | 四套内置 QA Schema（`test_plan` / `test_cases` / `failure_triage` / `quality_gate`）正负样本契约自检 | `QaSchemaCatalogTest`（`qualityos-core`） | ✅ PASS |
-| **TC-Q03-06** | CLI `--schema qa.quality_gate.v1 --output json` 合规 → 退出码 `0` 且 `structuredOutput.verdict` 可解析；纠偏耗尽 → 退出码 `5` + `STRUCTURED_OUTPUT_INVALID`；阶段 A 非法 Schema → 退出码 `2` | `RunCommandSchemaTest`（`qualityos-cli`，7 项） | ✅ PASS |
+| **TC-Q03-06** | CLI `--schema qa.quality_gate.v1 --output json` 合规 → 退出码 `0` 且 `structuredOutput.verdict` 可解析；纠偏耗尽 → 退出码 `5` + `STRUCTURED_OUTPUT_INVALID`；阶段 A 非法 Schema → 退出码 `2` | `RunCommandSchemaTest`（`qualityos-cli`，8 项） | ✅ PASS |
 
 > 补充组合回归（不占 TC 编号）：`ReActStructuredOutputTest#runsWithoutSchemaKeepLegacyBehavior`（无 Schema 时 033 旧行为逐字不变）、`#truncatedThenContinuedTextIsValidatedAsOneDocument`、`#repairAfterTruncationKeepsItsOwnAttribution`（018/020/032 组合：`OUTPUT_TRUNCATED` → `CONTINUE_TRUNCATED` 后续写结果作为单一文档校验，且纠偏与续写各自保留归因）。
 
