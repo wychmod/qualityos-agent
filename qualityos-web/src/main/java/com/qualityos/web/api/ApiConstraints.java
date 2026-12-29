@@ -31,6 +31,21 @@ final class ApiConstraints {
 
   private ApiConstraints() {}
 
+  /**
+   * PRD-Q04：消息正文可以为空，但必须至少带一张图。
+   *
+   * <p>纯图消息是合法输入（"看这张截图"），但"既无文字又无图"仍然是坏请求。空白 + 无图统一 400，且不启动任何模型调用。
+   */
+  static String requireMessageOrMedia(String value, int mediaCount, String field) {
+    if (mediaCount > 0) {
+      if (value != null && value.length() > MAX_MESSAGE_CHARS) {
+        throw new IllegalArgumentException(field + " 超过 32KB 上限");
+      }
+      return value == null ? "" : value;
+    }
+    return requireMessage(value, field);
+  }
+
   /** 校验必填文本，返回原值；空白与超长统一抛 400 可定位原因。 */
   static String requireMessage(String value, String field) {
     if (value == null || value.isBlank()) {

@@ -274,6 +274,24 @@ public final class Session {
     touch();
   }
 
+  /**
+   * PRD-Q04：追加一条带图片的用户消息。
+   *
+   * <p>{@code content} 仍是用户原文（可能为空串：纯图消息），图片只以 {@link com.qualityos.core.media.ImagePart} 元数据进入
+   * {@code parts}——会话 JSON 里不会出现 Base64（FR-004）。{@code images} 为空时退化为纯文本路径，历史逐字节不变。
+   *
+   * @param content 用户原文
+   * @param images 图片块（空表 / null 表示纯文本）
+   */
+  public void appendUserMessage(String content, List<com.qualityos.core.media.ContentPart> images) {
+    if (images == null || images.isEmpty()) {
+      appendUserMessage(content);
+      return;
+    }
+    messages.add(SessionMessage.user(content == null ? "" : content, images));
+    touch();
+  }
+
   /** 追加一条模型输出（含其提出的工具调用请求）。 */
   public void appendAssistantMessage(ProviderResponse response) {
     messages.add(SessionMessage.assistant(response));

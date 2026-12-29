@@ -87,7 +87,11 @@ public class SpringAiProviderServiceImpl implements ProviderService {
   private final ProviderErrorClassifier errorClassifier;
   private final ToolCallCompletenessValidator completenessValidator =
       new ToolCallCompletenessValidator();
-  private final SpringAiMessageMapper messageMapper = new SpringAiMessageMapper();
+
+  /** PRD-Q04：含图用户消息按需从 {@link MediaStore} 读字节；null 时降级为占位文本。 */
+  private final com.qualityos.core.media.MediaStore mediaStore;
+
+  private final SpringAiMessageMapper messageMapper;
 
   public SpringAiProviderServiceImpl(
       Map<String, ChatModel> models,
@@ -118,6 +122,27 @@ public class SpringAiProviderServiceImpl implements ProviderService {
       LlmCallAuditor auditor,
       ModelCapabilityRegistry capabilityRegistry,
       ProviderErrorClassifier errorClassifier) {
+    this(models, properties, toolSchemaAdapter, auditor, capabilityRegistry, errorClassifier, null);
+  }
+
+  /**
+   * PRD-Q04 完整装配：额外注入受管媒体读取口，供同步 / 流式两条链路按需取图。
+   *
+   * @param mediaStore 受管媒体存储；null 时含图消息降级为占位文本（轻量单测与无媒体装配）
+   */
+  @edu.umd.cs.findbugs.annotations.SuppressFBWarnings(
+      value = "EI_EXPOSE_REP2",
+      justification =
+          "确认误报：MediaStore 是注入的受管媒体读取口（本类只调用 find/readBytes，不修改、不返回它，也无暴露它的 getter）；"
+              + "依赖注入本就必须持有协作者引用。撤销条件：新增暴露该字段的 getter 或 public 字段。")
+  public SpringAiProviderServiceImpl(
+      Map<String, ChatModel> models,
+      ProvidersProperties properties,
+      ToolSchemaAdapter toolSchemaAdapter,
+      LlmCallAuditor auditor,
+      ModelCapabilityRegistry capabilityRegistry,
+      ProviderErrorClassifier errorClassifier,
+      com.qualityos.core.media.MediaStore mediaStore) {
     this.models = Map.copyOf(models);
     this.properties = properties;
     this.toolSchemaAdapter = toolSchemaAdapter;
@@ -128,6 +153,8 @@ public class SpringAiProviderServiceImpl implements ProviderService {
             ? errorClassifier
             : new SpringAiProviderErrorClassifier(
                 properties, new SensitiveDataSanitizer(List.of()), Clock.systemUTC());
+    this.mediaStore = mediaStore;
+    this.messageMapper = new SpringAiMessageMapper(mediaStore);
   }
 
   @Override
@@ -239,9 +266,25 @@ public class SpringAiProviderServiceImpl implements ProviderService {
         : classified;
   }
 
-  /** 首次发往上游前的能力门禁：带工具或带原生工具消息而模型不支持时，上游调用数为 0。 */
+  /**
+   * 首次发往上游前的能力门禁：带工具或带原生工具消息而模型不支持时、或请求含图而模型不支持视觉时，上游调用数为 0。
+   *
+   * <p>PRD-Q04：视觉门禁判定独立于原生工具判定——两者都不能过就都报，但视觉先判，因为「给纯文本模型发图」是最常见的误用。
+   */
   private void requireCapability(Profile.ProviderRef ref, ProviderRequest request) {
     ModelCapability capability = capabilityRegistry.resolve(ref.name(), ref.model());
+    if (request.hasImages() && !capability.supportsVision()) {
+      throw new ModelCapabilityViolationException(
+          ref.name(),
+          ref.model(),
+          "VISION_NOT_SUPPORTED",
+          "模型 "
+              + ref.model()
+              + "（provider "
+              + ref.name()
+              + "）不支持图片输入；请在 qualityos.providers[].models 显式声明 supports-vision，"
+              + "或改用支持视觉的模型 / 移除本次图片。");
+    }
     if (capability.supportsNativeToolCalling()) {
       return;
     }
@@ -638,8 +681,14 @@ public class SpringAiProviderServiceImpl implements ProviderService {
     return intOrNull(details, JSON_CACHED_TOKENS);
   }
 
-  /** 把结构化消息追加为上游 wire JSON；无结构化消息时保持单条 user 文本。 */
-  private static void appendWireMessages(ArrayNode messages, ProviderRequest request) {
+  /**
+   * 把结构化消息追加为上游 wire JSON；无结构化消息时保持单条 user 文本。
+   *
+   * <p>PRD-Q04：流式路径绕过了 {@code SpringAiMessageMapper}，含图用户消息必须在 wire JSON 里自行序列化为 OpenAI 多模态 content
+   * 数组（{@code [{"type":"text"},{ "type":"image_url",
+   * "image_url":{"url":"data:<mime>;base64,..."}}]}）， 否则流式请求会静默丢图。
+   */
+  private void appendWireMessages(ArrayNode messages, ProviderRequest request) {
     if (!request.hasStructuredMessages()) {
       messages.addObject().put("role", "user").put("content", request.content());
       return;
@@ -649,7 +698,7 @@ public class SpringAiProviderServiceImpl implements ProviderService {
     }
   }
 
-  private static void appendWireMessage(ArrayNode messages, ChatMessage message) {
+  private void appendWireMessage(ArrayNode messages, ChatMessage message) {
     if (message.role() == ChatMessage.Role.ASSISTANT) {
       appendWireAssistant(messages, message);
       return;
@@ -662,8 +711,75 @@ public class SpringAiProviderServiceImpl implements ProviderService {
           .put("content", nullSafe(message.content()));
       return;
     }
-    node.put("role", message.role() == ChatMessage.Role.SYSTEM ? "system" : "user")
-        .put("content", nullSafe(message.content()));
+    boolean isUser = message.role() == ChatMessage.Role.USER;
+    node.put("role", isUser ? "user" : "system");
+    if (isUser && !message.parts().isEmpty()) {
+      appendWireUserContent(node, message);
+      return;
+    }
+    node.put("content", nullSafe(message.content()));
+  }
+
+  /**
+   * PRD-Q04：把用户消息写成多模态 content 数组。
+   *
+   * <p>图片以 {@code data:<mime>;base64,<...>} 内联——这是上游协议要求的形态，<b>仅存在于本次 wire 请求体</b>，绝不落库；
+   * 数据库与会话历史里只有 {@code mediaId}。读图失败时改为文本占位说明（不静默丢图）。
+   */
+  private void appendWireUserContent(ObjectNode node, ChatMessage message) {
+    ArrayNode content = node.putArray("content");
+    List<String> texts = new ArrayList<>();
+    if (message.content() != null && !message.content().isEmpty()) {
+      texts.add(message.content());
+    }
+    List<com.qualityos.core.media.ImagePart> images = new ArrayList<>();
+    for (com.qualityos.core.media.ContentPart part : message.parts()) {
+      if (part instanceof com.qualityos.core.media.ImagePart image) {
+        images.add(image);
+      } else if (part.text() != null && !part.text().isEmpty()) {
+        texts.add(part.text());
+      }
+    }
+    if (!texts.isEmpty()) {
+      content.addObject().put("type", "text").put("text", String.join("\n", texts));
+    }
+    for (com.qualityos.core.media.ImagePart image : images) {
+      String dataUri = wireDataUri(image);
+      if (dataUri == null) {
+        content
+            .addObject()
+            .put("type", "text")
+            .put("text", "[image unavailable: mediaId=" + nullSafe(image.mediaId()) + "]");
+        continue;
+      }
+      ObjectNode imageUrl = content.addObject().put("type", "image_url").putObject("image_url");
+      imageUrl.put("url", dataUri);
+      imageUrl.put("detail", image.detailLevel());
+    }
+  }
+
+  /** 读取受管图片并编码为 data URI；失败（含未装配存储）返回 null，由调用方降级为文本占位。 */
+  private String wireDataUri(com.qualityos.core.media.ImagePart image) {
+    if (mediaStore == null) {
+      return null;
+    }
+    try {
+      com.qualityos.core.media.MediaAttachment attachment =
+          mediaStore
+              .find(image.mediaId())
+              .orElseThrow(
+                  () ->
+                      com.qualityos.core.media.MediaValidationException.notFound(image.mediaId()));
+      byte[] bytes = mediaStore.readBytes(attachment);
+      String base64 = java.util.Base64.getEncoder().encodeToString(bytes);
+      return "data:" + attachment.mimeType() + ";base64," + base64;
+    } catch (RuntimeException failure) {
+      LOG.warn(
+          "流式请求读取图片失败，已降级为占位文本：mediaId={} reason={}",
+          safe(image.mediaId()),
+          safe(failure.getMessage()));
+      return null;
+    }
   }
 
   private static void appendWireAssistant(ArrayNode messages, ChatMessage message) {

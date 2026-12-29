@@ -207,7 +207,36 @@ public final class ReActLoop {
    * @throws BudgetExceededException 必需输入加预留输出超过模型窗口（Provider 调用数为 0）
    */
   public ReActOutcome.Finished runWithReason(Session session, String userMessage, Profile profile) {
-    session.appendUserMessage(userMessage);
+    return runWithReason0(session, userMessage, profile, List.of());
+  }
+
+  /**
+   * PRD-Q04：与 {@link #runWithReason} 同一循环，但本轮用户消息可携带图片块。
+   *
+   * <p>图片只以 {@link com.qualityos.core.media.ImagePart} 元数据进入 {@code parts}；{@code images}
+   * 为空时与既有方法逐字节一致。
+   *
+   * @param images 本轮用户消息的图片块（空表 = 纯文本）
+   */
+  public ReActOutcome.Finished runWithReason(
+      Session session,
+      String userMessage,
+      Profile profile,
+      List<com.qualityos.core.media.ContentPart> images) {
+    // 无图时必须走与既有 3 参方法完全相同的路径：既有单测按 3 参方法打桩。
+    if (images == null || images.isEmpty()) {
+      return runWithReason(session, userMessage, profile);
+    }
+    return runWithReason0(session, userMessage, profile, images);
+  }
+
+  /** 带图 / 无图共用的循环主体（无图时 {@code images} 为空表）。 */
+  private ReActOutcome.Finished runWithReason0(
+      Session session,
+      String userMessage,
+      Profile profile,
+      List<com.qualityos.core.media.ContentPart> images) {
+    session.appendUserMessage(userMessage, images);
     int maxIterations = profile.settings().maxIterations();
     RepeatedFailureState repeatedFailures = newState(profile);
     StructuredOutputRepair pendingRepair = null;
@@ -216,6 +245,7 @@ public final class ReActLoop {
       checkpoint();
       int turn = i + 1;
       ModelStep step = modelStep(turn, session, profile, pendingRepair != null);
+      // 068：本轮的纠偏反馈已消费，非纠偏轮不得再被标成纠偏轮（a90273b9 的同一口径）。
       pendingRepair = null;
       clearPendingRepair();
       PromptBuildResult built = step.build();
@@ -256,6 +286,7 @@ public final class ReActLoop {
       }
       if (round.repeatedFailureStop() != null) {
         // 035 US3：同一个只读工具、等价参数、同一种失败连续达到阈值——不再发起下一轮模型，直接给出可识别的停止原因。
+        // 068：声明了 Schema 的运行不能以「重复失败」冒充完成。
         failIfSchemaUnsatisfied(profile, REPEATED_FAILURE_SCHEMA_ERROR);
         return repeatedFailureStop(profile, turn, round.repeatedFailureStop());
       }
@@ -298,6 +329,19 @@ public final class ReActLoop {
    */
   public ReActOutcome runInterruptible(Session session, String userMessage, Profile profile) {
     session.appendUserMessage(userMessage);
+    return runIterations(session, profile, 1, List.of(), 0, List.of(), false, newState(profile));
+  }
+
+  /** PRD-Q04：交互运行入口的可带图重载（{@code images} 为空时与既有行为一致）。 */
+  public ReActOutcome runInterruptible(
+      Session session,
+      String userMessage,
+      Profile profile,
+      List<com.qualityos.core.media.ContentPart> images) {
+    if (images == null || images.isEmpty()) {
+      return runInterruptible(session, userMessage, profile);
+    }
+    session.appendUserMessage(userMessage, images);
     return runIterations(session, profile, 1, List.of(), 0, List.of(), false, newState(profile));
   }
 

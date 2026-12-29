@@ -11,6 +11,7 @@ package com.qualityos.web.api.dto;
  * @param projectId 业务项目（与请求头冲突 400）
  * @param env 目标环境（与请求头冲突 400）
  * @param outputSchema 期望的结构化输出声明（可空）
+ * @param mediaIds PRD-Q04：本轮附带的受管图片标识（可空，上限 {@code qualityos.media.max-images-per-request}）
  */
 public record StartRunRequest(
     String content,
@@ -18,7 +19,30 @@ public record StartRunRequest(
     Integer waitTimeoutSeconds,
     String projectId,
     String env,
-    OutputSchemaRequest outputSchema) {
+    OutputSchemaRequest outputSchema,
+    java.util.List<String> mediaIds) {
+
+  public StartRunRequest {
+    mediaIds = mediaIds == null ? java.util.List.of() : java.util.List.copyOf(mediaIds);
+  }
+
+  /** 068 的 6 参兼容构造：未附带图片。 */
+  public StartRunRequest(
+      String content,
+      Boolean interactive,
+      Integer waitTimeoutSeconds,
+      String projectId,
+      String env,
+      OutputSchemaRequest outputSchema) {
+    this(
+        content,
+        interactive,
+        waitTimeoutSeconds,
+        projectId,
+        env,
+        outputSchema,
+        java.util.List.of());
+  }
 
   /** 068 前既有 5 参构造（PRD-Q02）：未声明结构化输出。 */
   public StartRunRequest(
@@ -27,16 +51,16 @@ public record StartRunRequest(
       Integer waitTimeoutSeconds,
       String projectId,
       String env) {
-    this(content, interactive, waitTimeoutSeconds, projectId, env, null);
+    this(content, interactive, waitTimeoutSeconds, projectId, env, null, java.util.List.of());
   }
 
   /** 022 既有 3 参构造兼容。 */
   public StartRunRequest(String content, Boolean interactive, Integer waitTimeoutSeconds) {
-    this(content, interactive, waitTimeoutSeconds, null, null, null);
+    this(content, interactive, waitTimeoutSeconds, null, null, null, java.util.List.of());
   }
 
   /** 既有调用兼容：非交互。 */
   public StartRunRequest(String content) {
-    this(content, Boolean.FALSE, null, null, null, null);
+    this(content, Boolean.FALSE, null, null, null, null, java.util.List.of());
   }
 }

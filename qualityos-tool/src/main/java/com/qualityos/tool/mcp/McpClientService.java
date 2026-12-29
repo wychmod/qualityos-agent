@@ -71,6 +71,11 @@ public class McpClientService implements McpServerRegistry {
   private final Clock clock;
   private final Consumer<String> urlSandboxCheck;
 
+  /** PRD-Q04：受管媒体入库口（可为 null → MCP 图片只留占位文本）。 */
+  private final com.qualityos.core.media.MediaStore mediaStore;
+
+  private final com.qualityos.core.media.MediaSecurityValidator mediaSecurityValidator;
+
   /** 服务名 → 连接句柄（含归属工具名与状态）。 */
   private final ConcurrentMap<String, ManagedServer> servers = new ConcurrentHashMap<>();
 
@@ -135,7 +140,9 @@ public class McpClientService implements McpServerRegistry {
         null,
         httpTransportFactory,
         clock,
-        urlSandboxCheck);
+        urlSandboxCheck,
+        null,
+        null);
   }
 
   /**
@@ -161,6 +168,46 @@ public class McpClientService implements McpServerRegistry {
       HttpClientStreamableHttpTransportFactory httpTransportFactory,
       Clock clock,
       Consumer<String> urlSandboxCheck) {
+    this(
+        configLoader,
+        clientFactory,
+        registry,
+        configStore,
+        credentialResolver,
+        failureSummarizer,
+        sanitizer,
+        httpTransportFactory,
+        clock,
+        urlSandboxCheck,
+        null,
+        null);
+  }
+
+  /**
+   * PRD-Q04 完整装配：在 028 之上补受管媒体 ingress，使 MCP {@code ImageContent} 能登记为附件。
+   *
+   * @param mediaStore 受管媒体存储（null → 图片只留占位文本）
+   * @param mediaSecurityValidator 安全校验器（与 {@code mediaStore} 成对装配）
+   */
+  @SuppressFBWarnings(
+      value = "EI_EXPOSE_REP2",
+      justification =
+          "确认误报：全部参数均为注入的协作者引用（ToolRegistry / McpServerConfigStore / MediaStore 等），"
+              + "本类不返回它们也不暴露其内部集合；共享同一实例是装配层的设计目标。"
+              + "撤销条件：新增暴露这些字段的 getter 或 public 字段。")
+  public McpClientService(
+      McpConfigLoader configLoader,
+      Function<McpServerConfig, McpSyncClient> clientFactory,
+      ToolRegistry registry,
+      McpServerConfigStore configStore,
+      CredentialResolver credentialResolver,
+      McpFailureSummarizer failureSummarizer,
+      com.qualityos.core.security.SensitiveDataSanitizer sanitizer,
+      HttpClientStreamableHttpTransportFactory httpTransportFactory,
+      Clock clock,
+      Consumer<String> urlSandboxCheck,
+      com.qualityos.core.media.MediaStore mediaStore,
+      com.qualityos.core.media.MediaSecurityValidator mediaSecurityValidator) {
     this.configLoader = configLoader;
     this.clientFactory = clientFactory;
     this.registry = registry;
@@ -175,6 +222,8 @@ public class McpClientService implements McpServerRegistry {
             : httpTransportFactory;
     this.clock = clock == null ? Clock.systemUTC() : clock;
     this.urlSandboxCheck = urlSandboxCheck == null ? url -> {} : urlSandboxCheck;
+    this.mediaStore = mediaStore;
+    this.mediaSecurityValidator = mediaSecurityValidator;
   }
 
   // ---------------------------------------------------------------- 启动连接（既有 API）
@@ -420,7 +469,8 @@ public class McpClientService implements McpServerRegistry {
         List<com.qualityos.core.tool.QualityTool> adapters = new ArrayList<>(tools.size());
         for (McpSchema.Tool tool : tools) {
           // 三参构造：工具输出与异常同样脱敏（远端错误体可能回显 Authorization 头）。
-          adapters.add(new McpToolAdapter(client, tool, sanitizer));
+          adapters.add(
+              new McpToolAdapter(client, tool, sanitizer, mediaStore, mediaSecurityValidator));
         }
         List<String> registered =
             targetRegistry.registerMcpTools(
@@ -483,7 +533,9 @@ public class McpClientService implements McpServerRegistry {
         }
         List<com.qualityos.core.tool.QualityTool> adapters = new ArrayList<>(tools.size());
         for (McpSchema.Tool tool : tools) {
-          adapters.add(new McpToolAdapter(client, tool, effectiveSanitizer));
+          adapters.add(
+              new McpToolAdapter(
+                  client, tool, effectiveSanitizer, mediaStore, mediaSecurityValidator));
         }
         toolCount =
             targetRegistry

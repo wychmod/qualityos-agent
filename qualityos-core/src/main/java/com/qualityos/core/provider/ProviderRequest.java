@@ -58,4 +58,19 @@ public record ProviderRequest(
   public ProviderRequest withOutputSchema(OutputSchemaSpec schema) {
     return new ProviderRequest(content, messages, availableTools, schema);
   }
+
+  /**
+   * PRD-Q04：本次请求是否携带任何图片块。
+   *
+   * <p>能力门禁用它判定「是否需要视觉模型」；只看结构化消息里的 {@link ChatMessage#parts()}，纯文本请求恒为 {@code false}，
+   * 因此既有请求的上游调用路径不受影响。
+   */
+  public boolean hasImages() {
+    for (ChatMessage message : messages) {
+      if (message.hasImages()) {
+        return true;
+      }
+    }
+    return false;
+  }
 }

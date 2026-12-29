@@ -63,6 +63,9 @@ public class SessionApiController {
   private final boolean enforced;
   private final SessionToolDiscoveryState toolDiscoveryState;
 
+  /** PRD-Q04：请求附图解析器（可空 = 本部署未启用媒体能力）。 */
+  private final MediaReferenceResolver mediaReferenceResolver;
+
   public SessionApiController(
       SessionManager sessionManager,
       ProfileRegistry profileRegistry,
@@ -75,7 +78,6 @@ public class SessionApiController {
         false);
   }
 
-  @Autowired
   @SuppressFBWarnings(
       value = "EI_EXPOSE_REP2",
       justification =
@@ -129,12 +131,51 @@ public class SessionApiController {
       AccessAuthorizer authorizer,
       boolean enforced,
       SessionToolDiscoveryState toolDiscoveryState) {
+    this(
+        sessionManager,
+        profileRegistry,
+        agentCallExecutor,
+        authorizer,
+        enforced,
+        toolDiscoveryState,
+        null);
+  }
+
+  /** PRD-Q04 完整装配：额外注入请求附图解析器（可空 = 未启用媒体能力）。 */
+  @Autowired
+  public SessionApiController(
+      SessionManager sessionManager,
+      ProfileRegistry profileRegistry,
+      AgentCallExecutor agentCallExecutor,
+      AccessAuthorizer authorizer,
+      SecurityProperties securityProperties,
+      SessionToolDiscoveryState toolDiscoveryState,
+      MediaReferenceResolver mediaReferenceResolver) {
+    this(
+        sessionManager,
+        profileRegistry,
+        agentCallExecutor,
+        authorizer,
+        securityProperties.enforced(),
+        toolDiscoveryState,
+        mediaReferenceResolver);
+  }
+
+  SessionApiController(
+      SessionManager sessionManager,
+      ProfileRegistry profileRegistry,
+      AgentCallExecutor agentCallExecutor,
+      AccessAuthorizer authorizer,
+      boolean enforced,
+      SessionToolDiscoveryState toolDiscoveryState,
+      MediaReferenceResolver mediaReferenceResolver) {
     this.sessionManager = sessionManager;
     this.profileRegistry = profileRegistry;
     this.agentCallExecutor = agentCallExecutor;
     this.authorizer = authorizer;
     this.enforced = enforced;
     this.toolDiscoveryState = toolDiscoveryState;
+    this.mediaReferenceResolver = mediaReferenceResolver;
   }
 
   /** 建会话：默认接着活动的粘性会话；{@code newConversation=true} 时另开一条空历史。支持与请求头对账 projectId/env（冲突 400）。 */
@@ -172,18 +213,39 @@ public class SessionApiController {
     }
   }
 
-  /** 发消息：校验 32KB 上限与会话存在性，处理权交给与 CLI 相同的入口。 */
+  /**
+   * 发消息：校验 32KB 上限与会话存在性，处理权交给与 CLI 相同的入口。
+   *
+   * <p>PRD-Q04：可附带 {@code mediaIds}。附图先解析为图片块（格式 / 张数 / 作用域 / 跨会话授权全部在 {@link
+   * MediaReferenceResolver} 内完成），再交给执行器；正文允许为空（纯图消息），但"无字又无图"仍 400。
+   */
   @PostMapping("/{id}/messages")
   public ApiResponse<ReplyView> send(
       @PathVariable String id, @RequestBody SendMessageRequest request) {
+    java.util.List<String> mediaIds = request == null ? java.util.List.of() : request.mediaIds();
+    // 先校验正文长度（零 IO），再查会话：超长输入在任何存储访问之前就 400（既有契约）。
     String content =
-        ApiConstraints.requireMessage(request == null ? null : request.content(), "消息");
+        ApiConstraints.requireMessageOrMedia(
+            request == null ? null : request.content(), mediaIds.size(), "消息");
     Session session = requireSession(id, SessionAction.RUN);
     // 068：Schema 在会话访问校验之后、真正处理之前校验——非法声明 400 且零模型调用。
     com.qualityos.core.schema.OutputSchemaSpec outputSchema =
         OutputSchemaRequest.resolve(request == null ? null : request.outputSchema());
+    java.util.List<com.qualityos.core.media.ContentPart> images =
+        mediaReferenceResolver().resolve(mediaIds, session.id(), PrincipalContext.current());
     return ApiResponse.ok(
-        replyView(agentCallExecutor.process(session, content, "web_sync", outputSchema)));
+        replyView(agentCallExecutor.process(session, content, "web_sync", outputSchema, images)));
+  }
+
+  /**
+   * PRD-Q04：媒体引用解析器。
+   *
+   * <p>未装配媒体（轻量单测切片）时返回"未启用"的解析器：带图请求会明确 400，而不是静默丢图。
+   */
+  private MediaReferenceResolver mediaReferenceResolver() {
+    return mediaReferenceResolver == null
+        ? MediaReferenceResolver.disabled()
+        : mediaReferenceResolver;
   }
 
   /** 列出会话（27 节）：按最后活跃时间倒序，默认最近 100 条摘要；{@code ?status=active} 可选过滤（过滤在存储侧完成）。 */
@@ -322,9 +384,34 @@ public class SessionApiController {
         session.messages().size());
   }
 
+  /**
+   * PRD-Q04：消息视图附带附件引用。
+   *
+   * <p>用户附图取 {@code parts} 里的图片块，工具截图取 {@code attachments}；两者都只输出轻量元数据，前端据此调 {@code GET
+   * /api/v1/media/{mediaId}} 取缩略图。
+   */
   private static MessageView toView(SessionMessage message) {
+    java.util.List<com.qualityos.web.api.dto.MediaRefView> attachments =
+        new java.util.ArrayList<>();
+    for (com.qualityos.core.media.ImagePart image : message.images()) {
+      attachments.add(
+          new com.qualityos.web.api.dto.MediaRefView(
+              image.mediaId(), image.mimeType(), image.sizeBytes(), image.altText()));
+    }
+    for (com.qualityos.core.media.MediaAttachment attachment : message.attachments()) {
+      attachments.add(
+          new com.qualityos.web.api.dto.MediaRefView(
+              attachment.mediaId(),
+              attachment.mimeType(),
+              attachment.sizeBytes(),
+              attachment.altText()));
+    }
     return new MessageView(
-        message.role().name(), message.content(), message.toolName(), message.success());
+        message.role().name(),
+        message.content(),
+        message.toolName(),
+        message.success(),
+        attachments);
   }
 
   /** 068：把同步调用结果折成响应视图；未声明 Schema 时不追加 {@code structuredOutput} 键。 */

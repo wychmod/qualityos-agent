@@ -24,6 +24,9 @@ final class BuiltinModelCapabilities {
   private static final String DEEPSEEK_REASONER_PREFIX = "deepseek-reasoner";
   private static final String GPT_4O_PREFIX = "gpt-4o";
   private static final String GPT_41_PREFIX = "gpt-4.1";
+  private static final String QWEN_VL_PREFIX = "qwen-vl";
+  private static final String CLAUDE_VISION_PREFIX = "claude-3";
+  private static final String GEMINI_PREFIX = "gemini";
 
   private static final int MOCK_WINDOW = 32768;
   private static final int MOCK_MAX_OUTPUT = 4096;
@@ -37,6 +40,10 @@ final class BuiltinModelCapabilities {
   private static final int QWEN_MAX_OUTPUT = 8192;
   private static final int QWEN_LONG_WINDOW = 1000000;
   private static final int QWEN_LONG_MAX_OUTPUT = 8192;
+  private static final int QWEN_VL_WINDOW = 131072;
+  private static final int QWEN_VL_MAX_OUTPUT = 8192;
+  private static final int OPENAI_VISION_WINDOW = 200000;
+  private static final int OPENAI_VISION_MAX_OUTPUT = 8192;
 
   private BuiltinModelCapabilities() {}
 
@@ -48,7 +55,9 @@ final class BuiltinModelCapabilities {
         ProvidersProperties.TYPE_OPENAI.equals(providerType),
         true,
         false,
-        CapabilitySource.CONSERVATIVE_FALLBACK);
+        CapabilitySource.CONSERVATIVE_FALLBACK,
+        false,
+        false);
   }
 
   /** 内置基线；未命中返回 null。 */
@@ -58,17 +67,22 @@ final class BuiltinModelCapabilities {
     }
     String model = modelName.trim();
     if (ProvidersProperties.TYPE_MOCK.equals(providerType)) {
+      // mock 只回确定性文本：不接受图片，能力门禁因此对 mock 同样生效（TC-Q04-01 用 mock-m 证明 0 次上游调用）。
       return new ModelCapability(
           MOCK_WINDOW, MOCK_MAX_OUTPUT, false, true, false, CapabilitySource.BUILTIN_DEFAULT);
     }
     if (ProvidersProperties.TYPE_DASHSCOPE.equals(providerType)) {
       if (model.startsWith(QWEN_LONG_PREFIX)) {
-        return capability(QWEN_LONG_WINDOW, QWEN_LONG_MAX_OUTPUT, true, true, true);
+        return capability(QWEN_LONG_WINDOW, QWEN_LONG_MAX_OUTPUT, true, true, true, false);
       }
       if (model.startsWith(QWEN_PLUS_PREFIX)
           || model.startsWith(QWEN_MAX_PREFIX)
           || model.startsWith(QWEN_TURBO_PREFIX)) {
-        return capability(QWEN_WINDOW, QWEN_MAX_OUTPUT, true, true, true);
+        return capability(QWEN_WINDOW, QWEN_MAX_OUTPUT, true, true, true, false);
+      }
+      if (model.startsWith(QWEN_VL_PREFIX)) {
+        // Qwen-VL 系列是 DashScope 的视觉模型线。
+        return capability(QWEN_VL_WINDOW, QWEN_VL_MAX_OUTPUT, true, true, true, true);
       }
       return null;
     }
@@ -76,13 +90,17 @@ final class BuiltinModelCapabilities {
       // 068：DeepSeek 兼容线只支持 json_object、不支持 json_schema，按「不能」处理——
       // 由 PromptBuilder 追加确定性 Schema 指令 + ReActLoop 本地校验兜底，绝不发上游不认的 response_format。
       if (model.startsWith(DEEPSEEK_CHAT_PREFIX) || model.startsWith(DEEPSEEK_REASONER_PREFIX)) {
-        return capability(DEEPSEEK_WINDOW, DEEPSEEK_MAX_OUTPUT, true, true, false);
+        return capability(DEEPSEEK_WINDOW, DEEPSEEK_MAX_OUTPUT, true, true, false, false);
       }
-      if (model.startsWith(GPT_4O_PREFIX)) {
-        return capability(GPT4O_WINDOW, GPT4O_MAX_OUTPUT, true, true, true);
+      if (model.startsWith(GPT_4O_PREFIX) || model.startsWith(GPT_41_PREFIX)) {
+        // gpt-4o / gpt-4.1 系列支持图片输入。
+        return model.startsWith(GPT_4O_PREFIX)
+            ? capability(GPT4O_WINDOW, GPT4O_MAX_OUTPUT, true, true, true, true)
+            : capability(GPT41_WINDOW, GPT41_MAX_OUTPUT, true, true, true, true);
       }
-      if (model.startsWith(GPT_41_PREFIX)) {
-        return capability(GPT41_WINDOW, GPT41_MAX_OUTPUT, true, true, true);
+      if (model.startsWith(CLAUDE_VISION_PREFIX) || model.startsWith(GEMINI_PREFIX)) {
+        // Claude 3.5+ / Gemini 经 OpenAI 兼容网关接入时同样具备视觉能力。
+        return capability(OPENAI_VISION_WINDOW, OPENAI_VISION_MAX_OUTPUT, true, true, true, true);
       }
       return null;
     }
@@ -90,7 +108,12 @@ final class BuiltinModelCapabilities {
   }
 
   private static ModelCapability capability(
-      int window, int maxOutput, boolean streaming, boolean cacheUsage, boolean structuredOutput) {
+      int window,
+      int maxOutput,
+      boolean streaming,
+      boolean cacheUsage,
+      boolean structuredOutput,
+      boolean vision) {
     return new ModelCapability(
         window,
         maxOutput,
@@ -98,6 +121,7 @@ final class BuiltinModelCapabilities {
         true,
         cacheUsage,
         CapabilitySource.BUILTIN_DEFAULT,
-        structuredOutput);
+        structuredOutput,
+        vision);
   }
 }

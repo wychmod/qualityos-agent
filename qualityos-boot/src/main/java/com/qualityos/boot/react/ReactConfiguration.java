@@ -123,7 +123,13 @@ public class ReactConfiguration {
       org.springframework.beans.factory.ObjectProvider<
               com.qualityos.core.provider.ModelCapabilityRegistry>
           modelCapabilityRegistry,
-      com.qualityos.boot.prompt.ContextBudgetProperties contextBudgetProperties) {
+      com.qualityos.boot.prompt.ContextBudgetProperties contextBudgetProperties,
+      // PRD-Q04：图片 token 基线与原图保留轮数。用 ObjectProvider 可选注入——只跑提示词的轻量切片没有媒体装配，
+      // 此时回落到 ImageTokenBudget.DEFAULT 与 2 轮（与契约默认一致）。
+      org.springframework.beans.factory.ObjectProvider<com.qualityos.core.prompt.ImageTokenBudget>
+          imageTokenBudget,
+      org.springframework.beans.factory.ObjectProvider<com.qualityos.boot.media.MediaProperties>
+          mediaProperties) {
     // 未配置时回落 JVM 默认时区（兼容现有部署）；配置了就按 IANA 名解析。
     // 不用 TimeZone.getTimeZone——它对非法 ID 静默回落 GMT，配错时区却毫无提示（同 AgentScheduler 的踩坑记录）。
     ZoneId zone =
@@ -145,7 +151,19 @@ public class ReactConfiguration {
         readStalenessChecker.getIfAvailable(),
         contextDiagnosticsStore.getIfAvailable(),
         contextBudgetProperties.diagnosticsEnabled(),
-        modelCapabilityRegistry.getIfAvailable());
+        modelCapabilityRegistry.getIfAvailable(),
+        imageTokenBudget.getIfAvailable(),
+        retainRecentImageTurns(mediaProperties));
+  }
+
+  /** PRD-Q04：原图保留轮数（未装配媒体配置时用契约默认值 2）。 */
+  private static int retainRecentImageTurns(
+      org.springframework.beans.factory.ObjectProvider<com.qualityos.boot.media.MediaProperties>
+          media) {
+    com.qualityos.boot.media.MediaProperties properties = media.getIfAvailable();
+    return properties == null
+        ? com.qualityos.core.prompt.PromptBuilder.DEFAULT_RETAIN_RECENT_IMAGE_TURNS
+        : properties.retainRecentImageTurns();
   }
 
   /**
