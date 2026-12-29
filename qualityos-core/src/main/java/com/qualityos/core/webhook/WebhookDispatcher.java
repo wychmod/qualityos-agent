@@ -236,10 +236,10 @@ public final class WebhookDispatcher implements AutoCloseable {
         builder.header(header.getKey(), header.getValue());
       }
     } catch (IllegalStateException unconfigured) {
-      // 未配置签名密钥：这是部署错误，重试一万次也不会好。直接判死信并把原因写清楚。
-      settleFailure(
+      // 未配置签名密钥是部署错误，重试一万次也不会好：直接判死信，且不消耗重试预算
+      // （走 settleFailure 会写 RETRYING + 退避，把运维引向接收方而不是自己的配置）。
+      settlePermanentFailure(
           delivery,
-          null,
           unconfigured.getMessage() == null
               ? "SIGNING_SECRET_NOT_CONFIGURED"
               : unconfigured.getMessage());
@@ -334,6 +334,27 @@ public final class WebhookDispatcher implements AutoCloseable {
   }
 
   /** 沙箱拒绝：不消耗重试预算（重试也不会让白名单变宽），直接落终态等人工处理。 */
+  /**
+   * 部署错误类的失败：重试永不可能成功，直接落 {@code DEAD_LETTER}，**不递增 attemptCount** （不消耗重试预算，也不留 {@code RETRYING} +
+   * {@code nextRetryAt} 让运维误以为是投递端的问题）。
+   */
+  private void settlePermanentFailure(WebhookDelivery delivery, String reason) {
+    Instant now = clock.instant();
+    String error = safe(reason);
+    store.settle(
+        delivery.deliveryId(),
+        delivery.attemptCount(),
+        WebhookDeliveryStatus.DISPATCHING,
+        WebhookDeliveryStatus.DEAD_LETTER,
+        delivery.attemptCount(),
+        null,
+        null,
+        error,
+        now);
+    LOG.warn(
+        "Webhook 因部署配置错误进入死信（不重试）：deliveryId={} reason={}", safe(delivery.deliveryId()), error);
+  }
+
   private void settleSandboxDenied(WebhookDelivery delivery, String reason) {
     Instant now = clock.instant();
     String error = safe(WebhookSandboxDeniedException.REASON_CODE + ": " + reason);

@@ -144,6 +144,46 @@ class RunCoordinatorTest {
   }
 
   @Test
+  void heartbeatIsRefreshedOnlyAfterAnIntervalElapses() {
+    MemoryStore store = new MemoryStore();
+    MutableClock clock = new MutableClock(Instant.parse("2026-12-03T00:00:00Z"));
+    RunCoordinator coordinator =
+        new RunCoordinator(
+            store,
+            new RunEventBus(8),
+            clock,
+            Duration.ofSeconds(60),
+            new SensitiveDataSanitizer(List.of()),
+            false);
+    coordinator.installHeartbeat(Duration.ofSeconds(15));
+    String runId =
+        coordinator.accept(
+            new RunCoordinator.Request(
+                "s", "agent", "web_stream", RunMode.NORMAL, "user-a", "trace", null, null));
+    coordinator.publishAccepted(runId);
+    assertThat(coordinator.markRunning(runId)).isTrue();
+
+    // 第一次刷新即建立水位：此刻 active 里有一条在跑的运行，心跳应写成当前时刻。
+    coordinator.refreshHeartbeats();
+    Instant first = coordinator.find(runId).orElseThrow().heartbeatAt();
+    assertThat(first).as("首次刷新必须写入心跳").isEqualTo(clock.instant());
+
+    // 未满一个间隔：水位未过，必须一次都不写（否则每次巡检都会打一遍库）。
+    clock.advance(Duration.ofSeconds(5));
+    coordinator.refreshHeartbeats();
+    assertThat(coordinator.find(runId).orElseThrow().heartbeatAt()).as("未满间隔不得刷新").isEqualTo(first);
+
+    // 满一个间隔：必须把心跳推到新时刻。
+    clock.advance(Duration.ofSeconds(11));
+    coordinator.refreshHeartbeats();
+    Instant second = coordinator.find(runId).orElseThrow().heartbeatAt();
+    assertThat(second).as("满间隔必须刷新").isEqualTo(clock.instant());
+    assertThat(second).isAfter(first);
+
+    coordinator.close();
+  }
+
+  @Test
   void queueTimeCountsTowardDeadline() {
     MemoryStore store = new MemoryStore();
     MutableClock clock = new MutableClock(Instant.parse("2026-12-03T00:00:00Z"));
@@ -288,8 +328,19 @@ class RunCoordinatorTest {
   private static final class MemoryStore implements RunStore {
     private RunRecord record;
     private final AtomicInteger terminalWrites = new AtomicInteger();
+    private final AtomicInteger heartbeatWrites = new AtomicInteger();
     private CountDownLatch terminalEntered;
     private CountDownLatch terminalRelease;
+
+    @Override
+    public boolean touchHeartbeat(String runId, Instant heartbeatAt) {
+      if (record == null || !record.runId().equals(runId)) {
+        return false;
+      }
+      record = record.withHeartbeatAt(heartbeatAt);
+      heartbeatWrites.incrementAndGet();
+      return true;
+    }
 
     void blockTerminalWrite() {
       terminalEntered = new CountDownLatch(1);

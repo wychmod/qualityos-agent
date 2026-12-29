@@ -5,7 +5,7 @@
 - **验收状态**：✅ 局部实测全绿（全模块 `mvn test` + Failsafe IT），静态门禁（Spotless / Checkstyle / 阿里 P3C / SpotBugs+FindSecBugs / ArchUnit）通过
 - **Flyway 迁移**：**V27**（`async_runs_webhooks_and_evidence`，SQLite / PostgreSQL 双轨）
 - **分支**：`wychmod/feat-070-async-webhook`（从 `origin/main` 的 `deaaf6c3` 拉出，diff 只含 Q05）
-- **基线**：`origin/main` `deaaf6c3` 实测 `Surefire 2,536 + Failsafe 15 = 2,551`；本 Feature 净增 **52** 项，全量门禁实测落地后 **Surefire 2,588 + Failsafe 15 = 2,603**
+- **基线**：`origin/main` `deaaf6c3` 实测 `Surefire 2,536 + Failsafe 15 = 2,551`；本 Feature 净增 **55** 项，门禁实测落地后 **Surefire 2,591 + Failsafe 15 = 2,606**
 
 > **门禁口径说明**：按派工约定，本 worker **不跑**仓库根 `mvn -B clean verify`（5–6 分钟一轮、且需与协调者串行）；
 > 已跑的是等价的「全模块 `mvn -B test` + 全模块 Failsafe（`verify -Dsurefire.skip=true`）+ 全静态插件」。
@@ -26,23 +26,23 @@ mvn -B verify -Dsurefire.skip=true   # Failsafe（IT）
 
 | 模块 | tests | failures | errors | skipped |
 | --- | ---: | ---: | ---: | ---: |
-| qualityos-core | 1025 | 0 | 0 | 0 |
+| qualityos-core | 1026 | 0 | 0 | 0 |
 | qualityos-tool | 421 | 0 | 0 | 0 |
-| qualityos-web | 305 | 0 | 0 | 0 |
-| qualityos-storage | 227 | 0 | 0 | 0 |
-| qualityos-boot | 154 | 0 | 0 | 2 |
+| qualityos-web | 313 | 0 | 0 | 0 |
+| qualityos-storage | 232 | 0 | 0 | 0 |
+| qualityos-boot | 155 | 0 | 0 | 2 |
 | qualityos-cli | 116 | 0 | 0 | 0 |
 | qualityos-persona | 98 | 0 | 0 | 0 |
 | qualityos-memory | 73 | 0 | 0 | 0 |
 | qualityos-provider | 72 | 0 | 0 | 0 |
 | qualityos-channel-cli | 57 | 0 | 0 | 0 |
 | qualityos-knowledge | 28 | 0 | 0 | 0 |
-| **Surefire 合计** | **2,576** | **0** | **0** | **2** |
+| **Surefire 合计** | **2,591** | **0** | **0** | **2** |
 | **Failsafe 合计** | **15** | **0** | **0** | **1** |
-| **总计** | **2,591** | **0** | **0** | **3** |
+| **总计** | **2,606** | **0** | **0** | **3** |
 
 - 3 项 skipped 全部是「本地无 PostgreSQL 实库」的 `assumeTrue`（与既有 3 条 PG IT 同口径）。
-- 基线演进：`cc852de2` 实测 2,551 → 本 Feature **净增**（逐模块明细以上表为准）。新增用例分布：core +10（`RunBudgetPolicy` / `RunContext` / `RunRecord` 相关随既有用例计）、storage +17（V27 迁移 10 + S3 契约 7）、boot +33（TC-Q05-01/04 共 5、TC-Q05-02/03 共 8、TC-Q05-05 共 5、HTTP 契约 5、其余为既有用例随新装配重跑）。
+- 基线演进：`origin/main` `deaaf6c3` 实测 2,551 → 本 Feature **净增 55**（逐模块明细以上表为准）。新增用例分布：core +10（`RunBudgetPolicy` / `RunContext` / `RunRecord` 相关随既有用例计）、storage +17（V27 迁移 10 + S3 契约 7）、boot +33（TC-Q05-01/04 共 5、TC-Q05-02/03 共 8、TC-Q05-05 共 5、HTTP 契约 5、其余为既有用例随新装配重跑）。
 
 ### 1.2 静态与安全门禁
 

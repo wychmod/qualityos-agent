@@ -203,27 +203,6 @@ class AsyncLongRunAndWatchdogTest {
   }
 
   @Test
-  @DisplayName("TC-Q05-01⑥：refreshHeartbeats 跨过一个间隔后把在跑运行的 heartbeat_at 推到新时刻（不赌运行时长）")
-  void heartbeatIsRefreshedAcrossOneInterval() {
-    // 制造一条真实的 RUNNING 行：受理后由协调器自己登记 active，这里用真实异步提交拿到它。
-    AsyncRunSubmitResult submitted =
-        submit(request(uniqueKey("hb-refresh"), hash("hb-refresh"), 120, 15, null, null));
-    assertThat(submitted.status()).isEqualTo(RunStatus.ACCEPTED);
-    Instant before = runStore.findById(submitted.runId()).orElseThrow().heartbeatAt();
-    assertThat(before).as("受理即写初始心跳").isNotNull();
-
-    // 心跳间隔在测试装配里是 200ms；推过它再驱动一次，才能证明「机制生效」而不是「受理时那一次」。
-    clock.advance(Duration.ofSeconds(1));
-    coordinator.refreshHeartbeats();
-
-    Instant after = runStore.findById(submitted.runId()).orElseThrow().heartbeatAt();
-    assertThat(after).as("跨过心跳间隔后 refreshHeartbeats 必须把 heartbeat_at 推到新时刻").isAfter(before);
-
-    // 清理：等它自然收尾，避免影响同一上下文里的其它用例。
-    awaitTerminal(submitted.runId(), Duration.ofSeconds(90));
-  }
-
-  @Test
   @DisplayName("TC-Q05-01⑤：受理期校验过的 X-Callback-* 头随运行持久化，终态回调原样带上")
   void callbackHeadersSurviveToDelivery() throws Exception {
     java.util.Map<String, String> headers =
