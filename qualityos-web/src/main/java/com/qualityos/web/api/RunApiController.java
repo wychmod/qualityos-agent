@@ -329,7 +329,9 @@ public class RunApiController {
         resumePreflight,
         agentCallExecutor,
         resolveMediaReferenceResolver(
-            mediaStore.getIfAvailable(), mediaSecurityValidator.getIfAvailable()));
+            mediaStore.getIfAvailable(),
+            mediaSecurityValidator.getIfAvailable(),
+            securityProperties.enforced()));
   }
 
   /**
@@ -340,10 +342,11 @@ public class RunApiController {
    */
   private static MediaReferenceResolver resolveMediaReferenceResolver(
       com.qualityos.core.media.MediaStore store,
-      com.qualityos.core.media.MediaSecurityValidator validator) {
+      com.qualityos.core.media.MediaSecurityValidator validator,
+      boolean enforced) {
     return store == null || validator == null
         ? MediaReferenceResolver.disabled()
-        : new MediaReferenceResolver(store, validator);
+        : new MediaReferenceResolver(store, validator, enforced);
   }
 
   /** 内部主构造：显式解析器（可空 = 本部署未启用媒体能力）。 */

@@ -146,6 +146,10 @@ public class MediaApiController {
     if (file == null || file.isEmpty()) {
       throw MediaValidationException.empty();
     }
+    // 先按声明的字节数拒绝超限载荷，避免把 5–25MB 的 multipart 内容整块读进堆内存。
+    if (file.getSize() > validator.maxBytes()) {
+      throw MediaValidationException.tooLarge(file.getSize(), validator.maxBytes());
+    }
     try (ProjectContextHolder.Scope ignored =
         ProjectScopeRequestSupport.reconcile(httpRequest, null, null, principal, enforced)) {
       Optional<Session> session = Optional.empty();
@@ -158,7 +162,9 @@ public class MediaApiController {
       } catch (IOException failure) {
         throw MediaValidationException.unreadable();
       }
-      String mime = validator.validate(file.getContentType(), bytes);
+      String mime = validator.validateUpload(file.getContentType(), bytes);
+      String normalizedDetail = ImageDetail.normalize(detailLevel);
+      String normalizedAlt = clampAltText(altText);
       MediaAttachment attachment =
           mediaStore.save(
               new MediaStore.SaveCommand(
@@ -168,7 +174,9 @@ public class MediaApiController {
                   ProjectContextHolder.current().env(),
                   session.map(Session::id).orElse(null),
                   com.qualityos.core.run.RunContext.currentRunId(),
-                  principal.isAuthenticated() ? principal.id() : null));
+                  principal.isAuthenticated() ? principal.id() : null,
+                  normalizedDetail,
+                  normalizedAlt));
       LOG.info(
           "媒体已上传：mediaId={} mime={} bytes={}",
           safeText(attachment.mediaId()),
@@ -185,8 +193,8 @@ public class MediaApiController {
                       attachment.sha256(),
                       attachment.projectId(),
                       attachment.env(),
-                      ImageDetail.normalize(detailLevel),
-                      clampAltText(altText))));
+                      attachment.detailLevel(),
+                      attachment.altText())));
     }
   }
 
@@ -215,12 +223,8 @@ public class MediaApiController {
       if (!session.id().equals(attachment.sessionId())) {
         throw new ForbiddenException("Access denied");
       }
-    } else if (enforced
-        && attachment.ownerPrincipalId() != null
-        && principal.isAuthenticated()
-        && !principal.isAdmin()
-        && !attachment.ownerPrincipalId().equals(principal.id())) {
-      // 未绑定会话的上传：enforced 下只允许属主与管理员读取。
+    } else if (enforced && !unboundReadAllowed(principal, attachment.ownerPrincipalId())) {
+      // 未绑定会话的上传：enforced 下只允许属主与管理员读取（无主附件 fail-closed）。
       throw new ForbiddenException("Access denied");
     }
     // 打开失败在此处抛（不在 StreamingResponseBody 里抛），才能保证错误码走统一信封而不是"响应已提交"。
@@ -245,6 +249,18 @@ public class MediaApiController {
             HttpHeaders.CONTENT_DISPOSITION,
             "inline; filename=\"" + encodedFileName(attachment.mediaId()) + "\"")
         .body(body);
+  }
+
+  /** 未绑定会话附件的读取授权：管理员放行；其余必须已认证且为属主本人（无主附件 fail-closed）。 */
+  private static boolean unboundReadAllowed(Principal principal, String ownerPrincipalId) {
+    if (principal != null && principal.isAdmin()) {
+      return true;
+    }
+    return principal != null
+        && principal.isAuthenticated()
+        && ownerPrincipalId != null
+        && !ownerPrincipalId.isBlank()
+        && ownerPrincipalId.equals(principal.id());
   }
 
   private Session requireSession(String sessionId, Principal principal, SessionAction action) {
@@ -289,12 +305,14 @@ public class MediaApiController {
   public static MediaReferenceResolver mediaReferenceResolver(
       org.springframework.beans.factory.ObjectProvider<MediaStore> mediaStore,
       org.springframework.beans.factory.ObjectProvider<MediaSecurityValidator>
-          mediaSecurityValidator) {
+          mediaSecurityValidator,
+      SecurityProperties securityProperties) {
     MediaStore store = mediaStore.getIfAvailable();
     MediaSecurityValidator validator = mediaSecurityValidator.getIfAvailable();
+    boolean enforced = securityProperties != null && securityProperties.enforced();
     return store == null || validator == null
         ? MediaReferenceResolver.disabled()
-        : new MediaReferenceResolver(store, validator);
+        : new MediaReferenceResolver(store, validator, enforced);
   }
 
   /** 精细化档位归一（{@code low | auto | high}，其余回落 {@code auto}）。 */

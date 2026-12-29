@@ -23,6 +23,9 @@ public final class RunContext {
   private final AtomicBoolean textEmitted = new AtomicBoolean();
   private final AtomicInteger turn = new AtomicInteger(1);
 
+  /** PRD-Q04：运行属主主体标识（来自 RunRecord.ownerPrincipalId，供工具截图等自动入库资源绑定属主）。 */
+  private volatile String ownerPrincipalId;
+
   /** 022：Web 交互运行显式开启；默认关闭保持 018 既有行为。 */
   private volatile boolean interactiveEnabled;
 
@@ -164,6 +167,16 @@ public final class RunContext {
 
   public void turn(int value) {
     turn.set(Math.max(value, 1));
+  }
+
+  /** PRD-Q04：运行属主主体标识；本地无认证模式可为 null。 */
+  public String ownerPrincipalId() {
+    return ownerPrincipalId;
+  }
+
+  /** PRD-Q04：绑定运行属主主体标识。 */
+  public void ownerPrincipalId(String value) {
+    this.ownerPrincipalId = value;
   }
 
   public boolean interactiveEnabled() {
