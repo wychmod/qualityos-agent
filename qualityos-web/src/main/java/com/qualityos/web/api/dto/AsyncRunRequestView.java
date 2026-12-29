@@ -34,7 +34,16 @@ public record AsyncRunRequestView(
 
   public AsyncRunRequestView {
     // 回调头是不可变快照：DTO 出自反序列化，之后任何对原 Map 的改动都不该影响已受理的请求。
-    callbackHeaders =
-        callbackHeaders == null ? java.util.Map.of() : java.util.Map.copyOf(callbackHeaders);
+    // JSON null 值在构造期显式拒绝（映射 400），而不是让 Map.copyOf 抛 NPE（500）。
+    if (callbackHeaders == null) {
+      callbackHeaders = java.util.Map.of();
+    } else {
+      for (java.util.Map.Entry<String, String> entry : callbackHeaders.entrySet()) {
+        if (entry.getKey() == null || entry.getValue() == null) {
+          throw new IllegalArgumentException("callbackHeaders 的值不能为空");
+        }
+      }
+      callbackHeaders = java.util.Map.copyOf(callbackHeaders);
+    }
   }
 }

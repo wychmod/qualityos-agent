@@ -909,6 +909,7 @@ public class RunApiController {
     if (request == null) {
       throw new IllegalArgumentException("请求体不能为空");
     }
+    String normalizedIdempotencyKey = requireIdempotencyKey(idempotencyKey);
     String profileName = request.profile() == null ? "" : request.profile().strip();
     if (profileName.isEmpty()) {
       throw new IllegalArgumentException("profile 不能为空");
@@ -918,6 +919,9 @@ public class RunApiController {
     }
     String content = ApiConstraints.requireMessage(request.message(), "消息");
     Map<String, String> callbackHeaders = validateCallbackHeaders(request.callbackHeaders());
+    // 068 的 Schema 校验先于受理：非法声明零运行行、零模型调用。
+    com.qualityos.core.schema.OutputSchemaSpec outputSchema =
+        com.qualityos.web.api.dto.OutputSchemaRequest.resolve(request.outputSchema());
     java.util.Map<String, Object> body = new java.util.LinkedHashMap<>();
     body.put("profile", profileName);
     body.put("message", content);
@@ -932,9 +936,6 @@ public class RunApiController {
     // Map.copyOf 不保证迭代顺序，必须先排序再入摘要，否则同内容不同顺序会算出不同 hash。
     body.put("callbackHeaders", new java.util.TreeMap<>(callbackHeaders));
     String requestHash = canonicalHash(body);
-    // 068 的 Schema 校验先于受理：非法声明零运行行、零模型调用。
-    com.qualityos.core.schema.OutputSchemaSpec outputSchema =
-        com.qualityos.web.api.dto.OutputSchemaRequest.resolve(request.outputSchema());
     try (ProjectContextHolder.Scope ignored =
         ProjectScopeRequestSupport.reconcile(
             httpRequest, request.projectId(), request.env(), principal, enforced)) {
@@ -944,7 +945,7 @@ public class RunApiController {
       }
       com.qualityos.core.run.AsyncRunRequest asyncRequest =
           new com.qualityos.core.run.AsyncRunRequest(
-              idempotencyKey,
+              normalizedIdempotencyKey,
               requestHash,
               profileName,
               content,
@@ -1002,7 +1003,10 @@ public class RunApiController {
     Map<String, String> accepted = new java.util.LinkedHashMap<>();
     for (Map.Entry<String, String> entry : raw.entrySet()) {
       String name = entry.getKey() == null ? "" : entry.getKey().trim();
-      String value = entry.getValue() == null ? "" : entry.getValue();
+      String value = entry.getValue();
+      if (value == null) {
+        throw new IllegalArgumentException("callbackHeaders 的值不能为空");
+      }
       if (!CALLBACK_HEADER_PATTERN.matcher(name).matches()) {
         throw new IllegalArgumentException("callbackHeaders 键名必须匹配 ^X-Callback-[A-Za-z0-9-]+$");
       }
@@ -1018,7 +1022,28 @@ public class RunApiController {
       }
       accepted.put(name, value);
     }
-    return Map.copyOf(accepted);
+    return java.util.Collections.unmodifiableMap(new java.util.TreeMap<>(accepted));
+  }
+
+  /** 幂等键：缺失 / 超长 / 非 ASCII 都在作用域与回调校验之前返回 400。 */
+  private static String requireIdempotencyKey(String idempotencyKey) {
+    if (idempotencyKey == null || idempotencyKey.isBlank()) {
+      throw new IllegalArgumentException("缺少 Idempotency-Key 请求头");
+    }
+    if (idempotencyKey.length()
+        > com.qualityos.core.run.AsyncRunRequest.MAX_IDEMPOTENCY_KEY_LENGTH) {
+      throw new IllegalArgumentException(
+          "Idempotency-Key 不能超过 "
+              + com.qualityos.core.run.AsyncRunRequest.MAX_IDEMPOTENCY_KEY_LENGTH
+              + " 个字符");
+    }
+    for (int i = 0; i < idempotencyKey.length(); i++) {
+      char ch = idempotencyKey.charAt(i);
+      if (ch < 0x21 || ch > 0x7E) {
+        throw new IllegalArgumentException("Idempotency-Key 必须是 1–128 位 ASCII 字符");
+      }
+    }
+    return idempotencyKey;
   }
 
   /** 受理期沙箱校验：沙箱拒绝 → 403；未装配校验器时按 fail-closed 处理。 */

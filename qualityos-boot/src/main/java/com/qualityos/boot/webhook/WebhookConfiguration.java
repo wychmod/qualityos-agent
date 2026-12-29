@@ -24,6 +24,7 @@ import com.qualityos.tool.sandbox.SandboxAction;
 import com.qualityos.tool.sandbox.SandboxViolationException;
 import java.time.Clock;
 import java.time.Instant;
+import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.SynchronousQueue;
@@ -190,27 +191,45 @@ public class WebhookConfiguration {
     return args -> {
       RunSummaryReader summaries = summaryProvider.getIfAvailable();
       int caughtUp = 0;
-      for (RunRecord record : runStore.findTerminalRunsPendingCallback(CATCH_UP_BATCH)) {
-        if (deliveryStore.findByRunId(record.runId()).isPresent()) {
-          continue;
+      java.util.Set<String> attempted = new java.util.HashSet<>();
+      // 查询侧已过滤「已有投递记录」的运行：每补建一批，下一轮 page 0 就是新的缺失记录；
+      // 单条失败时用 attempted 防止死循环。
+      while (true) {
+        List<RunRecord> batch = runStore.findTerminalRunsPendingCallback(CATCH_UP_BATCH);
+        if (batch.isEmpty()) {
+          break;
         }
-        try {
-          Instant now = clock.instant();
-          String deliveryId = newDeliveryId();
-          String payload =
-              payloadBuilder.build(deliveryId, record, summaryOf(summaries, record), null);
-          if (deliveryStore.enqueue(
-              pending(record, deliveryId, payload, binding.maxAttempts(), now))) {
-            caughtUp++;
+        int newlyProcessed = 0;
+        for (RunRecord record : batch) {
+          String runId = record.runId();
+          if (runId == null || !attempted.add(runId)) {
+            continue;
           }
-        } catch (RuntimeException failure) {
-          // 单条补偿失败不阻断其它记录：下一轮重启还有机会。
-          LOG.warn(
-              "终态回调启动补偿失败（继续其它运行）：runId={} error={}",
-              safe(record.runId()),
-              failure.getMessage() == null
-                  ? failure.getClass().getSimpleName()
-                  : safe(failure.getMessage()));
+          newlyProcessed++;
+          if (deliveryStore.findByRunId(runId).isPresent()) {
+            continue;
+          }
+          try {
+            Instant now = clock.instant();
+            String deliveryId = newDeliveryId();
+            String payload =
+                payloadBuilder.build(deliveryId, record, summaryOf(summaries, record), null);
+            if (deliveryStore.enqueue(
+                pending(record, deliveryId, payload, binding.maxAttempts(), now))) {
+              caughtUp++;
+            }
+          } catch (RuntimeException failure) {
+            // 单条补偿失败不阻断其它记录：下一轮重启还有机会。
+            LOG.warn(
+                "终态回调启动补偿失败（继续其它运行）：runId={} error={}",
+                safe(runId),
+                failure.getMessage() == null
+                    ? failure.getClass().getSimpleName()
+                    : safe(failure.getMessage()));
+          }
+        }
+        if (newlyProcessed == 0) {
+          break;
         }
       }
       if (caughtUp > 0) {

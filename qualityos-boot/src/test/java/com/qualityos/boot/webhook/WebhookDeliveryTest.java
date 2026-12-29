@@ -240,6 +240,41 @@ class WebhookDeliveryTest {
   }
 
   @Test
+  @DisplayName("未配置签名密钥：直接进入 DEAD_LETTER（不按普通失败重试 5 次）")
+  void unconfiguredSigningSecretGoesStraightToDeadLetter() {
+    String runId = "run-wh-nosecret";
+    store.enqueue(delivery("whd_nosecret", runId, baseUrl + "/webhook", payload(runId), 5));
+
+    WebhookProperties properties =
+        new WebhookProperties(
+            "",
+            5,
+            List.of(Duration.ofMillis(1)),
+            Duration.ofSeconds(5),
+            Duration.ofSeconds(5),
+            Duration.ofMillis(50),
+            Duration.ofSeconds(30),
+            16);
+    WebhookDispatcher dispatcher =
+        new WebhookDispatcher(
+            store,
+            allowAll(),
+            new WebhookSigner(""),
+            properties,
+            new SensitiveDataSanitizer(List.of()),
+            executor,
+            clock);
+    WebhookDelivery claimed = store.claimDue(NOW, 10, Duration.ofSeconds(30)).get(0);
+    dispatcher.dispatch(claimed);
+
+    WebhookDelivery dead = store.find("whd_nosecret").orElseThrow();
+    assertThat(dead.status()).isEqualTo(WebhookDeliveryStatus.DEAD_LETTER);
+    assertThat(dead.attemptCount()).isEqualTo(1);
+    assertThat(dead.lastError()).contains("signing-secret");
+    assertThat(requests.get()).isZero();
+  }
+
+  @Test
   @DisplayName("TC-Q05-02：受理期校验过的 X-Callback-* 头随投递原样发出（不是只校验不发送）")
   void callbackHeadersAreActuallySent() {
     // 本用例排在「持续 500」那一条之后：接收端状态按需复位，否则它会一直回 500。

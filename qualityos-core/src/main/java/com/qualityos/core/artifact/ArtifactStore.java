@@ -18,6 +18,15 @@ public interface ArtifactStore {
   /** 按 ID 查询；不在本工作区返回空。 */
   Optional<TemporaryArtifact> find(String artifactId);
 
+  /**
+   * 回滚一条刚登记的产物行（仅用于「产物行已提交、后续登记失败」的补偿）。
+   *
+   * <p>只删除尚无保护引用的登记行；默认返回 {@code false}，轻量测试替身可保持既有语义。
+   */
+  default boolean remove(String artifactId) {
+    return false;
+  }
+
   /** 预览分页：{@code publishedAt DESC, artifactId DESC}，从游标位置之后继续。 */
   List<TemporaryArtifact> page(
       ArtifactCategory category, int limit, Instant publishedBefore, String artifactIdBefore);

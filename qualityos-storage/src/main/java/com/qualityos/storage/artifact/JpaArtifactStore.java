@@ -139,6 +139,22 @@ public class JpaArtifactStore implements ArtifactStore {
   }
 
   @Override
+  @Transactional(rollbackFor = Exception.class)
+  public boolean remove(String artifactId) {
+    if (artifactId == null || artifactId.isBlank()) {
+      return false;
+    }
+    Optional<TemporaryArtifactEntity> found =
+        artifacts.findByWorkspaceKeyAndArtifactId(workspaceKey, artifactId);
+    if (found.isEmpty()) {
+      return false;
+    }
+    artifacts.delete(found.get());
+    artifacts.flush();
+    return true;
+  }
+
+  @Override
   @Transactional(readOnly = true)
   public List<TemporaryArtifact> page(
       ArtifactCategory category, int limit, Instant publishedBefore, String artifactIdBefore) {

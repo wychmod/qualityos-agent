@@ -27,6 +27,15 @@ public interface RunStore {
   /** 记录序号水位。已经终态的行不受影响。 */
   void noteProgress(String runId, long lastSeq, boolean partialOutputIncomplete);
 
+  /**
+   * 删除一条运行记录（仅用于异步执行器拒绝受理时的回滚：返回 429 前不该留下运行行）。
+   *
+   * <p>默认返回 {@code false}：未实现删除能力的轻量替身保持既有语义。
+   */
+  default boolean delete(String runId) {
+    return false;
+  }
+
   /** 把上次进程留下的 ACCEPTED / RUNNING 收敛成失败。不含 WAITING_INPUT。 */
   int reconcileOrphanedRuns(Instant now, String terminalReason, String errorMessage);
 

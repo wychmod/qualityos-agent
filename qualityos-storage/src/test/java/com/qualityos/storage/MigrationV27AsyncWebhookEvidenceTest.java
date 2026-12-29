@@ -413,6 +413,52 @@ class MigrationV27AsyncWebhookEvidenceTest {
   }
 
   @Test
+  @DisplayName("终态补偿候选：过滤已有投递记录，最老 100 条已投递历史不会挡住新的缺失记录")
+  void terminalRunsPendingCallbackSkipsExistingDeliveriesAndPagesPastHundred() {
+    start();
+    JpaRunStore store = new JpaRunStore(context.getBean(RunRepository.class));
+    JpaWebhookDeliveryStore deliveries =
+        new JpaWebhookDeliveryStore(context.getBean(WebhookDeliveryRepository.class));
+
+    for (int i = 0; i < 101; i++) {
+      String runId = "run-delivered-" + i;
+      insertRun(store, runId, RunStatus.COMPLETED, NOW.minusSeconds(1000L - i), "https://hub/cb");
+      assertThat(
+              deliveries.enqueue(
+                  delivery(
+                      "whd-" + runId,
+                      runId,
+                      WebhookDeliveryStatus.DELIVERED,
+                      NOW.minusSeconds(900))))
+          .isTrue();
+    }
+    insertRun(store, "run-missing-newest", RunStatus.COMPLETED, NOW, "https://hub/cb");
+
+    assertThat(store.findTerminalRunsPendingCallback(100))
+        .extracting(RunRecord::runId)
+        .containsExactly("run-missing-newest");
+  }
+
+  @Test
+  @DisplayName("PostgreSQL V27：两张新表的 env 列宽与 V25/JPA 一致（VARCHAR(64)）")
+  void postgresqlV27EnvColumnsMatchJpaLength() throws Exception {
+    String sql =
+        Files.readString(
+            Path.of(
+                "src/main/resources/db/migration/postgresql/V27__async_runs_webhooks_and_evidence.sql"));
+
+    assertThat(sql).containsPattern("env\\s+VARCHAR\\(64\\)\\s+NOT NULL DEFAULT 'local'");
+    assertThat(sql).doesNotContain("VARCHAR(32)  NOT NULL DEFAULT 'local'");
+    java.util.regex.Matcher matcher =
+        java.util.regex.Pattern.compile("env\\s+VARCHAR\\(64\\)").matcher(sql);
+    int matches = 0;
+    while (matcher.find()) {
+      matches++;
+    }
+    assertThat(matches).isEqualTo(2);
+  }
+
+  @Test
   @DisplayName("ArtifactCategory：TEST_EVIDENCE 是永久类，不属于临时清理集合")
   void testEvidenceIsPermanentOnly() {
     assertThat(ArtifactCategory.TEST_EVIDENCE.isPermanentOnly()).isTrue();

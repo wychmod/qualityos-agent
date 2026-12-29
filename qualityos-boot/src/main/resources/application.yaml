@@ -41,6 +41,7 @@ spring:
       # 063：知识库文档上限 20 MiB；multipart 层留请求开销余量，让合法文档先到
       # DocumentSecurityValidator 做精确的 20 MiB 校验。
       # 028：Skill zip 的 5 MiB 整包上限仍由 SkillStagingValidator 在应用层强制。
+      # Q05：证据上传上限已与 multipart 对齐为 25 MiB（TestEvidenceApiController.MAX_EVIDENCE_BYTES）。
       max-file-size: 25MB
       max-request-size: 28MB
 

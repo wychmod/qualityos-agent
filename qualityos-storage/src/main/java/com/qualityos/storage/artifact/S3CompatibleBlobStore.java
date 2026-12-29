@@ -85,6 +85,9 @@ public final class S3CompatibleBlobStore implements ArtifactBlobStore {
 
   private static final char[] HEX = "0123456789abcdef".toCharArray();
 
+  /** RFC 3986 / SigV4 要求百分号编码使用大写十六进制。 */
+  private static final char[] PERCENT_HEX = "0123456789ABCDEF".toCharArray();
+
   private final String endpoint;
   private final String region;
   private final String bucket;
@@ -218,7 +221,7 @@ public final class S3CompatibleBlobStore implements ArtifactBlobStore {
             "host:" + host() + "\n",
             "host",
             "UNSIGNED-PAYLOAD");
-    String signature = signature(scope, amzDate, canonicalRequest);
+    String signature = signature(scope, dateStamp, amzDate, canonicalRequest);
     return endpoint + requestPath(key) + "?" + canonicalQuery + "&X-Amz-Signature=" + signature;
   }
 
@@ -272,7 +275,7 @@ public final class S3CompatibleBlobStore implements ArtifactBlobStore {
             signedHeaders,
             payloadHash);
     String scope = dateStamp + "/" + region + "/" + SERVICE + "/" + TERMINATOR;
-    String signature = signature(scope, amzDate, canonicalRequest);
+    String signature = signature(scope, dateStamp, amzDate, canonicalRequest);
     String authorization =
         ALGORITHM
             + " Credential="
@@ -289,7 +292,8 @@ public final class S3CompatibleBlobStore implements ArtifactBlobStore {
         authorization);
   }
 
-  private String signature(String scope, String amzDate, String canonicalRequest) {
+  private String signature(
+      String scope, String dateStamp, String amzDate, String canonicalRequest) {
     String stringToSign =
         String.join(
             "\n",
@@ -297,10 +301,8 @@ public final class S3CompatibleBlobStore implements ArtifactBlobStore {
             amzDate,
             scope,
             sha256Hex(canonicalRequest.getBytes(StandardCharsets.UTF_8)));
-    byte[] dateKey =
-        hmac(
-            ("AWS4" + secretKey).getBytes(StandardCharsets.UTF_8),
-            DATE_STAMP.format(clock.instant()));
+    // 必须复用本次 scope 的 dateStamp：若用 clock.instant() 重算，跨零点时签名密钥与 scope 日期不一致。
+    byte[] dateKey = hmac(("AWS4" + secretKey).getBytes(StandardCharsets.UTF_8), dateStamp);
     byte[] regionKey = hmac(dateKey, region);
     byte[] serviceKey = hmac(regionKey, SERVICE);
     byte[] signingKey = hmac(serviceKey, TERMINATOR);
@@ -338,6 +340,15 @@ public final class S3CompatibleBlobStore implements ArtifactBlobStore {
 
   /** 逐段百分号编码：{@code /} 保留，其余非 unreserved 字符全部编码（RFC 3986）。 */
   static String encodePath(String value) {
+    return percentEncode(value, true);
+  }
+
+  /** 查询参数编码：除 unreserved（{@code A-Z a-z 0-9 - _ . ~}）外全部百分号编码，{@code /} 也必须编码为 {@code %2F}。 */
+  static String encodeQueryComponent(String value) {
+    return percentEncode(value, false);
+  }
+
+  private static String percentEncode(String value, boolean keepSlash) {
     StringBuilder encoded = new StringBuilder(value.length() + 16);
     for (byte raw : value.getBytes(StandardCharsets.UTF_8)) {
       int current = raw & 0xFF;
@@ -350,19 +361,19 @@ public final class S3CompatibleBlobStore implements ArtifactBlobStore {
               || ch == '_'
               || ch == '.'
               || ch == '~'
-              || ch == '/';
+              || (keepSlash && ch == '/');
       if (unreserved) {
         encoded.append(ch);
       } else {
         encoded.append('%');
-        encoded.append(HEX[(current >> 4) & 0xF]);
-        encoded.append(HEX[current & 0xF]);
+        encoded.append(PERCENT_HEX[(current >> 4) & 0xF]);
+        encoded.append(PERCENT_HEX[current & 0xF]);
       }
     }
     return encoded.toString();
   }
 
-  /** 查询串：按名再按值字典序，键值都做百分号编码。 */
+  /** 查询串：按名再按值字典序，键值都做百分号编码（slash 也必须编码）。 */
   static String canonicalQuery(Map<String, String> query) {
     if (query == null || query.isEmpty()) {
       return "";
@@ -375,7 +386,10 @@ public final class S3CompatibleBlobStore implements ArtifactBlobStore {
       if (built.length() > 0) {
         built.append('&');
       }
-      built.append(encodePath(entry.getKey())).append('=').append(encodePath(entry.getValue()));
+      built
+          .append(encodeQueryComponent(entry.getKey()))
+          .append('=')
+          .append(encodeQueryComponent(entry.getValue()));
     }
     return built.toString();
   }

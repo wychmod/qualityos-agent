@@ -3,11 +3,14 @@ package com.qualityos.boot.run;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import com.qualityos.core.agent.AgentService;
 import com.qualityos.core.artifact.ArtifactConflictException;
 import com.qualityos.core.artifact.ArtifactIds;
 import com.qualityos.core.run.AsyncRunRequest;
 import com.qualityos.core.run.AsyncRunService;
 import com.qualityos.core.run.AsyncRunSubmitResult;
+import com.qualityos.core.run.AsyncRunThrottledException;
+import com.qualityos.core.run.RunBudgetPolicy;
 import com.qualityos.core.run.RunCoordinator;
 import com.qualityos.core.run.RunMode;
 import com.qualityos.core.run.RunRecord;
@@ -22,6 +25,7 @@ import com.qualityos.core.session.SessionManager.OpenIntent;
 import com.qualityos.core.tool.ToolExecutionMode;
 import com.qualityos.storage.ToolInvocation;
 import com.qualityos.storage.ToolInvocationRepository;
+import com.qualityos.storage.webhook.WebhookDeliveryRepository;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
@@ -32,9 +36,11 @@ import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.Executor;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.AfterEach;
@@ -94,6 +100,9 @@ class AsyncLongRunAndWatchdogTest {
   @Autowired private SessionManager sessionManager;
   @Autowired private ToolInvocationRepository toolInvocations;
   @Autowired private com.qualityos.storage.RunRepository runRepository;
+  @Autowired private AgentService agentService;
+  @Autowired private RunBudgetPolicy budgetPolicy;
+  @Autowired private WebhookDeliveryRepository webhookDeliveries;
 
   private ExecutorService callers;
   private PrincipalContext.Scope principalScope;
@@ -254,6 +263,37 @@ class AsyncLongRunAndWatchdogTest {
         .isEqualTo(headers);
 
     awaitTerminal(result.runId(), Duration.ofSeconds(60));
+  }
+
+  @Test
+  @DisplayName("执行器拒绝：回滚运行行并释放槽位，不落 FAILED、不建回调投递")
+  void executorRejectionRollsBackRunRowWithoutCallback() {
+    long runsBefore = countRuns();
+    long deliveriesBefore = webhookDeliveries.count();
+    Executor rejecting =
+        command -> {
+          throw new RejectedExecutionException("saturated");
+        };
+    AsyncRunService rejectingService =
+        new AsyncRunService(
+            agentService, coordinator, runStore, budgetPolicy, rejecting, coordinator.clock());
+    String key = uniqueKey("executor-rejected");
+    AsyncRunRequest request =
+        request(
+            key, hash("rejected"), 60, 3, "https://hub.example/webhooks/qualityos", "mr-rejected");
+
+    assertThatThrownBy(() -> rejectingService.submit(session(), request, ENTRY, null))
+        .isInstanceOf(AsyncRunThrottledException.class);
+
+    assertThat(runStore.findByIdempotencyKey("default", "local", key))
+        .as("返回 429 前必须回滚运行行，否则同键重试会复用一条已死运行")
+        .isEmpty();
+    assertThat(countRuns()).isEqualTo(runsBefore);
+    assertThat(webhookDeliveries.count()).as("执行器拒绝不得触发终态回调").isEqualTo(deliveriesBefore);
+    assertThat(rejectingService.availableGlobalPermits())
+        .isEqualTo(budgetPolicy.maxConcurrentAsyncGlobal());
+    assertThat(rejectingService.availableProjectPermits("default"))
+        .isEqualTo(budgetPolicy.maxConcurrentAsyncPerProject());
   }
 
   // ---------- TC-Q05-04 ----------
