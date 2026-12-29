@@ -1,8 +1,7 @@
-#!/usr/bin/env bash
-# QualityOS 本地提交门禁（git 原生钩子版；pre-commit 框架版见 .pre-commit-config.yaml，二选一）。
-# 启用一次：git config core.hooksPath .githooks
-# 紧急跳过：SKIP_QUALITYOS_HOOKS=1 git commit ...
-# Git for Windows 用 sh 跑钩子（bash 的 POSIX 模式），`set -o pipefail` 会在跳过判断之前直接失败。
+#!/bin/sh
+# QualityOS local commit gate. Git for Windows must run this with its own sh.
+# WSL bash (#!/usr/bin/env bash) cannot see this worktree gitdir or JAVA_HOME.
+# Skip: SKIP_QUALITYOS_HOOKS=1 git commit
 set -eu
 if set -o pipefail 2>/dev/null; then
   :
@@ -11,7 +10,6 @@ fi
 
 cd "$(git rev-parse --show-toplevel)"
 
-# 只在有 .java 变更时跑，纯文档/配置提交零开销
 if git diff --cached --name-only --diff-filter=ACM | grep -q '\.java$'; then
   echo "[pre-commit] spotless:check ..."
   mvn -q -B spotless:check
