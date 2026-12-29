@@ -2,6 +2,8 @@
 
 ## 1. Workflow YAML Schema
 
+> Built-in templates separate **zero-clone MCP functional testcase generation** (`PR-CaseGen.yaml`: `git.*` Coding/GitHub MCP diff -> `search_qa_knowledge` -> `case.*` dedupe -> `qa.test_cases.v1` -> `case.*` draft save) from **containerized automated test script generation** (`PR-TestGen.yaml` below).
+
 ```yaml
 name: PR-TestGen
 version: 1

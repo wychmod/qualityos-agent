@@ -1,6 +1,6 @@
 # PRD-Q07：确定性测开工作流编排引擎（`qualityos-workflow`）
 
-> **本 PRD 是干什么的**：新增独立 Maven 模块 **`qualityos-workflow`**，用**确定性 DAG / 状态机（StateGraph）**来编排多角色测开 Agent 和确定性验证脚本，解决“把整条测试流水线丢给单个 ReAct 循环导致步骤跳步、循环失控、结果不可控”的业界通病。同时内置 5 条开箱即用的测开核心流水线模板（`PR-TestGen`、`UI-Explore-Gen`、`CI-Failure-Triage`、`Auto-Heal`、`Release-Risk-Gate`），打通从触发、知识检索、规划、生成、确定性执行、失败自愈到门禁回报的完整工程闭环。
+> **本 PRD 是干什么的**：新增独立 Maven 模块 **`qualityos-workflow`**，用**确定性 DAG / 状态机（StateGraph）**来编排多角色测开 Agent 和确定性验证脚本，解决“把整条测试流水线丢给单个 ReAct 循环导致步骤跳步、循环失控、结果不可控”的业界通病。同时内置 **6 条开箱即用的测开核心流水线模板**（`PR-CaseGen` 纯 MCP 零克隆功能用例生成、`PR-TestGen` 容器跑测自动化脚本生成、`UI-Explore-Gen`、`CI-Failure-Triage`、`Auto-Heal`、`Release-Risk-Gate`），打通从触发、知识检索、存量查重、规划、生成、确定性执行、失败自愈到门禁回报的完整工程闭环。
 
 ---
 
@@ -25,12 +25,14 @@
      - 每个节点完成后持久化结构化输入/输出快照、耗时、子 `runId` 与状态（`PENDING | RUNNING | SUCCEEDED | FAILED | SKIPPED | CANCELLED`）；
      - 支持**单次工作流级总超时 + 总 Token 预算**，任一超限立刻中止后续节点并走统一失败收口；
      - 支持从指定失败节点**断点续跑（Resume）**，跳过已成功的前置节点避免重复烧 Token。
-2. **内置 5 条标准测开流水线模板**：
-   - `PR-TestGen`：`Git Diff & 精准影响面(Tool)` → `RAG 检索 PRD/OpenAPI(Tool)` → `Planner(Agent, qa.test_plan.v1)` → `Generator(Agent, Worktree 写测)` → `容器沙箱跑测(Tool)` → 失败则进 `Auto-Heal(有界 <= 2 次)` → 输出 `qa.quality_gate.v1`；
+2. **内置 6 条标准测开流水线模板（“看代码走 MCP、跑代码进容器”双轨分离）**：
+   - `PR-CaseGen`（**纯 MCP 零本地 Clone，生成功能测试用例**）：`Coding/GitHub MCP 拉 MR Diff 与关联需求(Tool, git.*)` → `RAG 检索 PRD/OpenAPI/历史缺陷(Tool)` → `用例系统 MCP 查存量用例防重复(Tool, case.*)` → `Case Designer(Agent, qa.test_cases.v1)` → `用例系统 MCP 写待评审草稿或 Webhook 回传 Hub(Tool)`；
+   - `PR-TestGen`（**自动化测试代码生成 + 容器跑测自愈**）：`Git Diff & 精准影响面(Tool)` → `RAG 检索 PRD/OpenAPI(Tool)` → `Planner(Agent, qa.test_plan.v1)` → `Generator(Agent, 临时 Worktree 写测)` → `容器沙箱跑测(Tool)` → 失败则进 `Auto-Heal(有界 <= 2 次)` → 输出 `qa.quality_gate.v1`（可选通过 `git.*` MCP 提 MR）；
    - `UI-Explore-Gen`：`访问目标页面抓无障碍树与截图(Playwright MCP)` → `UI Planner(Agent)` → `UI Generator(Agent 写 Playwright spec)` → `确定性执行验证(Tool)`；
-   - `CI-Failure-Triage`：`拉取失败日志/Trace/截图(Tool)` → `RAG 查历史缺陷(Tool)` → `Triage Agent(多模态 + qa.failure_triage.v1)` → 输出缺陷草稿与根因；
+   - `CI-Failure-Triage`：`拉取失败日志/Trace/截图(Tool, 含 GitHub Actions/CI MCP)` → `RAG 查历史缺陷(Tool)` → `Triage Agent(多模态 + qa.failure_triage.v1)` → 输出缺陷草稿与根因；
    - `Auto-Heal`：`定位失败用例与变更 Diff(Tool)` → `Healer Agent(Worktree 修补)` → `沙箱复跑验证(Tool, 最多 3 次)` → 失败自动回滚快照（025），成功产出补丁 Diff；
    - `Release-Risk-Gate`：并行汇合单测/接口/UI/安全/性能结果 → `Risk Analyst Agent(qa.quality_gate.v1)` → 输出 `PASS | WARN | BLOCK` 裁决。
+   - **与 `qualityos-design`（原 `test-generator`）分角色资产协同扩展**：工作流 YAML/DSL 原生支持将 `qualityos-design` 的 Phase 0～5 分角色 Prompt（输入质量专家 / 需求分析师 / 代码契约专家 / 领域状态机建模师 / MBT 架构师 / 用例生成专家）与 `check_artifacts.py` 确定性门禁编排为按档位路由的用例生产流水线（如 `PRD-TestDesign`，结合 `CONDITION_GATE_NODE` 阻断缺口、Q03 `qa.test_cases.v1` 输出与 `/resume` 断点人工微调），供上层 `qualityos-hub` 用例生产系统直接消费，而不改动 `qualityos-design` 既有的 Skill 与 WorkBuddy 分发形态。
 3. **API、CLI 与 Vue 调试台只读视图**：
    - `POST /api/v1/workflows/{name}/runs`（同步/异步 + Webhook 回调，经 `AccessAuthorizer` + `ProjectScopeRequestSupport` + `Sandbox.enforce` 校验）、`GET /api/v1/workflow-runs`（按当前作用域分页列出）、`GET /api/v1/workflow-runs/{workflowRunId}`（含逐节点执行明细与子 `runId` 链接，跨项目返回 403）、`POST /api/v1/workflow-runs/{id}/cancel`、`POST /api/v1/workflow-runs/{id}/resume`。
    - `qos-agent workflow run <name> --vars <json> --output json` 支持直接在 CI 跑整条测开流水线。

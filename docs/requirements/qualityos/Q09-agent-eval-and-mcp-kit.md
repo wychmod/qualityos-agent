@@ -1,6 +1,6 @@
 # PRD-Q09：Agent 质量评测引擎（`qualityos-eval`）与测开 MCP 接入规范
 
-> **本 PRD 是干什么的**：完成测开智能体工程的最后一环——**用测试的思维测试 AI Agent 本身（Test-for-AI）**，并定立整个 QualityOS 生态的 **MCP 工具接入标准**。一方面新增 **`qualityos-eval`** 模块，基于真实审计轨迹（`llm_calls` + `tool_invocations`）对黄金测试集自动跑分（覆盖确定性指标 + LLM-as-a-Judge 语义指标），在修改 Prompt、升级模型或改版 Skill 时提供自动化回归门禁；另一方面发布 **《QualityOS 测开 10 大能力域 MCP 接入契约》** 与自动化契约检验器（MCP Contract Harness），并跑通 `@playwright/mcp` 与接口/Git MCP 的标杆接入验证。
+> **本 PRD 是干什么的**：完成测开智能体工程的最后一环——**用测试的思维测试 AI Agent 本身（Test-for-AI）**，并定立整个 QualityOS 生态的 **MCP 工具接入标准**。一方面新增 **`qualityos-eval`** 模块，基于真实审计轨迹（`llm_calls` + `tool_invocations`）对黄金测试集自动跑分（覆盖确定性指标 + LLM-as-a-Judge 语义指标），在修改 Prompt、升级模型或改版 Skill 时提供自动化回归门禁；另一方面发布 **《QualityOS 测开 14 大能力域 MCP 接入契约》**（含核心 `case` 用例中台、`design` 测试设计、`git` 代码平台、`precision` 精准、`perf` 压测、`metrics` 度量 BI、`env` 环境治理等）与自动化契约检验器（MCP Contract Harness），并跑通 `@playwright/mcp` 与 GitHub 官方 / CODING 薄封装代码仓 MCP 的标杆接入验证。
 
 ---
 
@@ -19,25 +19,25 @@
      - 并发受控（复用 `qualityos.eval.concurrency`）批量执行单个 Agent 或 Q07 工作流，全程打标 `RunMode.EVAL`（隔离正式业务数据、在 `AgentService`/`LlmMemoryExtractor`/`DefaultLifecycleHookEngine` 中与 `PREFLIGHT` 同口径零提取/零真实外发，并扩展 `EvalToolGuard` 按 `ToolExecutionAttributes` 拦截所有非只读 MCP 写工具）；
      - 完整收集每条样本的 `runId`、结构化输出、审计轨迹（`llm_calls` Token/耗时/重试次数、`tool_invocations` 工具序列与拒绝次数）。
    - **双层评分器（`EvalScorer` SPI）**：
-     - **确定性评分器（必跑、零成本）**：JSON Schema 合法率、必填字段完整率、工具轨迹断言（必调工具是否调用、禁调工具调用次数是否为 0）、生成测试代码语法/执行通过率（挂钩容器沙箱）、单样本 Token 预算与延迟达标率；
-     - **语义评分器（LLM-as-a-Judge，可选/指定裁判模型）**：按明确 Rubric 维度打分（场景覆盖度、边界值识别度、根因证据充分性、无幻觉度），输出结构化分数与逐项扣分理由（复用 Q03 强约束输出）。
+     - **确定性评分器（必跑、零成本）**：JSON Schema 合法率、必填字段完整率、工具轨迹断言（必调工具是否调用、禁调工具调用次数是否为 0）、生成测试代码语法/执行通过率（挂钩容器沙箱）、单样本 Token 预算与延迟达标率；其中 `TEST_CASE_GEN` 任务的确定性检查（唯一用例计数、必填项完备性、安全 CWE 标注、不可执行项强制 `SKIP/TBD`）可直接复用 `qualityos-design`（原 `test-generator`）的 `check_artifacts.py` 规则；
+     - **语义评分器（LLM-as-a-Judge，可选/指定裁判模型）**：按明确 Rubric 维度打分（场景覆盖度、边界值识别度、根因证据充分性、无幻觉度；用例生成场景可复用 `qualityos-design` 的 `quality_checklist.md` 权重维度），输出结构化分数与逐项扣分理由（复用 Q03 强约束输出）。
    - **基线对比与 CI 质量门禁**：
      - 落库 `eval_runs` 与 `eval_case_results`；支持将本次 `evalRun` 与历史基线 `baselineEvalRunId` 逐维度对比（如通过率下降 > 3% 或越权工具次数 > 0 或单样本平均 Token 暴涨 > 30% 时判 `GATE_FAILED`）；
      - 新增 CLI 命令 `qos-agent eval run --dataset <id> --baseline <runId> --output json`：门禁通过退出码 0，退化返回非零退出码，直接作为 `qualityos-agent` 自身及业务测试 Agent 上线前的 CI 卡点。
-2. **QualityOS 测开 10 大能力域 MCP 接入契约与检验器（`McpContractHarness`）**：
+2. **QualityOS 测开 14 大能力域 MCP 接入契约与检验器（`McpContractHarness`）**：
    - 定义统一接入规范文档与自动化校验规则：
-     - **命名空间规范**：`<domain>.<verb>_<noun>`（如 `ui.take_screenshot`、`api.execute_suite`、`data.seed_order`、`precision.analyze_diff`、`perf.run_k6`、`chaos.inject_fault`、`sec.scan_endpoint`、`obs.query_trace`）；
+     - **命名空间规范**：`<domain>.<verb>_<noun>`，14 大标准域为 **`case`（用例中台：`case.search_cases`、`case.get_case`、`case.create_draft_cases`、`case.link_execution_result`）**、**`design`（测试设计：`design.parse_prd`、`design.verify_artifacts`）**、**`git`（GitHub 官方 MCP / CODING OpenAPI 薄封装：`git.get_mr_diff`、`git.get_file`、`git.get_linked_issue`、`git.create_mr`）**、`ui`（`ui.take_screenshot`）、`api`（`api.execute_suite`）、`data`（`data.seed_order`）、`precision`（`precision.analyze_diff_impact`、`precision.find_uncovered_changes`）、`perf`（`perf.run_k6`、`perf.query_bottleneck`）、`chaos`（`chaos.inject_fault`）、`sec`（`sec.scan_endpoint`）、`obs`（`obs.query_trace`）、**`metrics`（质量与 AI 效能度量：`metrics.query_quality_kpi`、`metrics.get_flaky_topn`、`metrics.get_ai_roi`）**、**`env`（环境治理：`env.check_health`）**、`report`；
      - **读写属性声明**：每个 MCP Tool 必须显式标注 `readOnlyHint` / `destructiveHint` / `idempotentHint`，未标注一律按保守写工具串行处理且纳入审批候选；
      - **结构化错误码规范**：禁止裸抛大段堆栈，须返回可机读错误类别（`INVALID_PARAM | AUTH_DENIED | ENV_UNAVAILABLE | TARGET_TIMEOUT | BUSINESS_ASSERTION_FAILED`）；
-     - **大载荷与多模态约束**：超大日志/报告须返回分页游标或文件引用，图片须返回合规 `ImageContent(image/png|jpeg|webp)` 供 Q04 接入；
+     - **大载荷与多模态约束**：超大日志/Diff/报告须返回分页游标、截断保护或文件引用，图片须返回合规 `ImageContent(image/png|jpeg|webp)` 供 Q04 接入；
      - **安全前置**：远端 MCP 必须走 HTTPS/内网受控通道、凭据仅通过 `env:` / `config:` 引用（遵循 028），禁止裸密钥明文入库。
    - 提供 CLI 契约自检工具：`qos-agent mcp verify --server <name>` —— 自动连接指定 MCP Server，遍历其暴露的全部 Tool，校验 Schema 合法性、命名规范、读写标注、健康探测与脱敏合规，输出 Pass/Fail 报告。
 3. **标杆 MCP 联调接入（首批样板）**：
-   - 提供可运行的标准配置模板与集成夹具，验证与 **`@playwright/mcp`（UI 域）** 以及 **样例测开 MCP（Git Diff / OpenAPI 执行）** 的无缝联通。
+   - 提供可运行的标准配置模板与集成夹具，验证与 **`@playwright/mcp`（UI 域）**、**GitHub 官方 MCP（只读 `repos,pull_requests,actions` 模式）/ CODING 薄封装 `git.*` MCP** 以及 **用例系统 `case.*` 契约桩** 的无缝联通。
 
 ### 2.2 本期明确不做（Out of Scope）
 
-- 不在本仓库内直接实现全部 10 个测开子项目的业务后端（它们分别作为独立项目 `qualityos-api` / `qualityos-ui` / `qualityos-data` 等演进，通过本规范接入）。
+- 不在本仓库内直接实现全部测开子项目的业务后端（它们分别作为独立项目 `qualityos-hub` / `qualityos-api` / `qualityos-ui` / `qualityos-data` 等演进，通过本规范接入）。
 - 不做复杂人工标注众包平台（评测集采用 Git 管理的 YAML/JSONL 文件导入为主，便于版本回溯与评审）。
 
 ---
