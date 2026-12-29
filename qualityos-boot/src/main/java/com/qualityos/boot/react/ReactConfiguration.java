@@ -61,8 +61,12 @@ public class ReactConfiguration {
         : JpaToolInvocationAuditor.withSanitizer(toolInvocationRepository, sanitizer);
   }
 
+  /**
+   * 声明类型必须是 {@link JpaSessionManager}，不能只写成 {@link SessionManager}。{@code toolResultRefStore}
+   * 按具体类注入；工厂方法在实例化之前，Spring 只能看见这个声明类型。写成接口时，更早创建的依赖会找不到 Bean。
+   */
   @Bean
-  public SessionManager sessionManager(
+  public JpaSessionManager sessionManager(
       SessionRepository sessionRepository, @Value("${spring.datasource.url:}") String url) {
     return new JpaSessionManager(
         sessionRepository, new SessionCursorCodec(), url.startsWith("jdbc:sqlite:"));

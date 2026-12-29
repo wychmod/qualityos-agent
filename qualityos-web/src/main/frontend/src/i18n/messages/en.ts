@@ -930,4 +930,16 @@ export const en: Record<string, string> = {
   '重建中…': 'Rebuilding…',
   '重建索引': 'Rebuild index',
   '降级检索：{reason}': 'Degraded search: {reason}',
+  '工作流': 'Workflows',
+  '查看已注册的工作流定义与运行记录。本页只读，不会启动、取消或续跑。':
+    'Registered workflow definitions and runs. This page is read-only and does not start, cancel, or resume.',
+  '工作流加载中': 'Loading workflows',
+  '工作流加载失败': 'Failed to load workflows',
+  '定义': 'Definitions',
+  '还没有工作流定义': 'No workflow definitions yet',
+  '运行': 'Runs',
+  '还没有工作流运行': 'No workflow runs yet',
+  '入口': 'Entry',
+  '节点执行': 'Node executions',
+  '选择一次运行查看节点。': 'Select a run to see its nodes.',
 }

@@ -37,6 +37,7 @@
     <module>qualityos-web</module>
     <module>qualityos-storage</module>
     <module>qualityos-knowledge</module>
+    <module>qualityos-workflow</module>
     <module>qualityos-cli</module>
     <module>qualityos-boot</module>
   </modules>
@@ -259,6 +260,11 @@
       <dependency>
         <groupId>com.qualityos</groupId>
         <artifactId>qualityos-knowledge</artifactId>
+        <version>${project.version}</version>
+      </dependency>
+      <dependency>
+        <groupId>com.qualityos</groupId>
+        <artifactId>qualityos-workflow</artifactId>
         <version>${project.version}</version>
       </dependency>
       <dependency>

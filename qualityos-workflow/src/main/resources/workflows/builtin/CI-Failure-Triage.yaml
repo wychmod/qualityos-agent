@@ -1,0 +1,9 @@
+name: CI-Failure-Triage
+version: 1
+entryNode: triage
+nodes:
+  - id: triage
+    type: AGENT_NODE
+    agentName: qa-triage
+    outputSchema: qa.failure_triage.v1
+    promptTemplate: "归因构建 {{vars.buildId}}"

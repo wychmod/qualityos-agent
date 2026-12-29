@@ -1,0 +1,40 @@
+name: PR-CaseGen
+version: 1
+entryNode: read_diff
+nodes:
+  - id: read_diff
+    type: DETERMINISTIC_TOOL_NODE
+    toolName: git.diff
+    toolArgs:
+      source: pull_request
+    captureFailureAsOutput: false
+  - id: search_knowledge
+    type: DETERMINISTIC_TOOL_NODE
+    toolName: search_qa_knowledge
+    toolArgs:
+      query: "{{read_diff.stdout}}"
+      topK: 5
+  - id: dedupe_cases
+    type: DETERMINISTIC_TOOL_NODE
+    toolName: case.find_duplicates
+    toolArgs:
+      draft: "{{search_knowledge.content}}"
+  - id: author_cases
+    type: AGENT_NODE
+    agentName: qa-case-author
+    outputSchema: qa.test_cases.v1
+    promptTemplate: "根据差异与知识检索起草用例：{{read_diff.stdout}}"
+  - id: save_draft
+    type: DETERMINISTIC_TOOL_NODE
+    toolName: case.save_draft
+    toolArgs:
+      suite: "{{author_cases.suiteName}}"
+edges:
+  - from: read_diff
+    to: search_knowledge
+  - from: search_knowledge
+    to: dedupe_cases
+  - from: dedupe_cases
+    to: author_cases
+  - from: author_cases
+    to: save_draft

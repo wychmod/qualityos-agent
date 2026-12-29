@@ -1,0 +1,44 @@
+name: Auto-Heal
+version: 1
+entryNode: verify
+budget:
+  maxTimeoutSeconds: 900
+  maxTotalTokens: 40000
+nodes:
+  - id: verify
+    type: DETERMINISTIC_TOOL_NODE
+    toolName: shell
+    toolArgs:
+      executable: git
+      arguments: ["grep", "-q", "PASS", "--", "gate.txt"]
+    captureFailureAsOutput: true
+  - id: verify_gate
+    type: CONDITION_GATE_NODE
+    cases:
+      - when: "$.exitCode == 0"
+        target: done
+    defaultTarget: heal
+  - id: heal
+    type: AGENT_NODE
+    agentName: qa-healer
+    outputSchema: qa.quality_gate.v1
+    promptTemplate: "修复仍然失败的门禁"
+  - id: done
+    type: AGENT_NODE
+    agentName: qa-gate
+    outputSchema: qa.quality_gate.v1
+    promptTemplate: "门禁已通过，给出裁决"
+edges:
+  - from: verify
+    to: verify_gate
+retryEdges:
+  - from: verify_gate
+    to: heal
+    condition: "$.exitCode != 0"
+    maxAttempts: 2
+    rollbackWorkspaceOnExhaust: true
+  - from: heal
+    to: verify
+    condition: "$.summary != null"
+    maxAttempts: 2
+    rollbackWorkspaceOnExhaust: false

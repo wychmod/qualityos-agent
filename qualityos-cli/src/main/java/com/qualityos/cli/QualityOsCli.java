@@ -13,6 +13,7 @@ import com.qualityos.cli.command.ServeCommand;
 import com.qualityos.cli.command.SessionListCommand;
 import com.qualityos.cli.command.StatusCommand;
 import com.qualityos.cli.command.ToolListCommand;
+import com.qualityos.cli.command.WorkflowCommand;
 import java.io.PrintWriter;
 import picocli.CommandLine;
 import picocli.CommandLine.Command;
@@ -25,8 +26,8 @@ import picocli.CommandLine.Spec;
  *
  * <p>叶命令（§8.7 展开口径）：三种运行模式 chat/serve/gateway，查看类 status / profile list·create·show·delete /
  * provider list / tool list / session list，起项目 init，单次运行 run 与评测 eval，以及知识库组 {@code kb
- * list·create·import·search·rebuild·delete}。轻命令零 Spring 秒回，重命令（chat/serve/gateway/run/eval/kb）在各自
- * {@code run()} 内自启动 {@link QualityOsRuntime}。
+ * list·create·import·search·rebuild·delete} 与工作流组 {@code workflow run}。轻命令零 Spring 秒回，重命令
+ * （chat/serve/gateway/run/eval/kb/workflow）在各自 {@code run()} 内自启动 {@link QualityOsRuntime}。
  *
  * <p>可执行 fat JAR 由 qualityos-boot 产出，其 {@code mainClass} 即本类（AGENTS.md「boot 产出 fat JAR」不变）。
  */
@@ -48,7 +49,8 @@ import picocli.CommandLine.Spec;
       SessionListCommand.class,
       KbCommand.class,
       RunCommand.class,
-      EvalCommand.class
+      EvalCommand.class,
+      WorkflowCommand.class
     })
 public class QualityOsCli implements Runnable {
 

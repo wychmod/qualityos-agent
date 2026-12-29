@@ -95,6 +95,12 @@ const router = createRouter({
       meta: { title: '审计查询' },
     },
     {
+      path: '/workflows',
+      name: 'workflows',
+      component: () => import('../pages/WorkflowsPage.vue'),
+      meta: { title: '工作流' },
+    },
+    {
       path: '/:pathMatch(.*)*',
       redirect: '/',
     },
