@@ -1,5 +1,8 @@
 package com.qualityos.storage.knowledge;
 
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.core.type.TypeReference;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.qualityos.core.knowledge.ChunkStore;
 import com.qualityos.core.knowledge.ChunkStore.EmbeddingConfiguration;
 import com.qualityos.core.knowledge.EmbeddingVector;
@@ -22,7 +25,9 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
@@ -55,8 +60,12 @@ public class JdbcKnowledgeChunkStore implements ChunkStore {
   private static final String DEFAULT_DOC_TYPE = "GENERIC";
   private static final String DEFAULT_VERSION = "1";
   private static final String EMPTY_METADATA = "{}";
+  private static final String EMPTY_TAGS = "[]";
   private static final String QA_KB_PREFIX = "kb_qa_";
   private static final String QA_GENERATION_PREFIX = "kgen_qa_";
+  private static final ObjectMapper MAPPER = new ObjectMapper();
+  private static final TypeReference<Map<String, Object>> MAP_TYPE = new TypeReference<>() {};
+  private static final TypeReference<List<String>> TAGS_TYPE = new TypeReference<>() {};
 
   private final KnowledgeBaseRepository knowledgeBases;
   private final KnowledgeGenerationRepository generations;
@@ -553,6 +562,7 @@ public class JdbcKnowledgeChunkStore implements ChunkStore {
     if (ftsQuery.isEmpty()) {
       return List.of();
     }
+    QaSearchSql.Clause clause = QaSearchSql.clause(filter, false);
     String sql =
         "SELECT c.*, bm25(knowledge_chunks_fts) AS raw_score "
             + "FROM knowledge_chunks_fts f "
@@ -560,20 +570,20 @@ public class JdbcKnowledgeChunkStore implements ChunkStore {
             + "JOIN knowledge_bases kb ON kb.id = c.kb_id "
             + "WHERE f.kb_id = ? AND c.generation_id = kb.active_generation_id "
             + "AND knowledge_chunks_fts MATCH ? "
-            + QaSearchSql.where(filter)
+            + clause.sql()
             + "ORDER BY raw_score LIMIT ?";
     List<Object> args = new ArrayList<>();
     args.add(kbId);
     args.add(ftsQuery);
-    QaSearchSql.addArgs(args, filter);
+    args.addAll(clause.args());
     args.add(limit);
     try {
       return jdbc.query(
           sql,
           args.toArray(),
           (rs, row) -> new KeywordMatch(toChunk(rs), -rs.getDouble("raw_score")));
-    } catch (DataAccessException ignored) {
-      return List.of();
+    } catch (DataAccessException failure) {
+      throw new KnowledgeException(KnowledgeErrorCode.SEARCH_FAILED, "关键词检索失败", true, failure);
     }
   }
 
@@ -583,27 +593,28 @@ public class JdbcKnowledgeChunkStore implements ChunkStore {
           "确认误报：SQL 文本只追加 QaSearchSql 的固定占位片段，查询值全部经参数绑定。" + "撤销条件：把项目、类型、版本或标签拼进 SQL 文本。")
   private List<KeywordMatch> postgresKeyword(
       String kbId, String query, int limit, QaChunkFilter filter) {
+    QaSearchSql.Clause clause = QaSearchSql.clause(filter, true);
     String sql =
         "SELECT c.*, ts_rank_cd(c.search_vector, plainto_tsquery('simple', ?)) AS raw_score "
             + "FROM knowledge_chunks c "
             + "JOIN knowledge_bases kb ON kb.id = c.kb_id "
             + "WHERE c.kb_id = ? AND c.generation_id = kb.active_generation_id "
             + "AND c.search_vector @@ plainto_tsquery('simple', ?) "
-            + QaSearchSql.where(filter)
+            + clause.sql()
             + "ORDER BY raw_score DESC LIMIT ?";
     List<Object> args = new ArrayList<>();
     args.add(query);
     args.add(kbId);
     args.add(query);
-    QaSearchSql.addArgs(args, filter);
+    args.addAll(clause.args());
     args.add(limit);
     try {
       return jdbc.query(
           sql,
           args.toArray(),
           (rs, row) -> new KeywordMatch(toChunk(rs), rs.getDouble("raw_score")));
-    } catch (DataAccessException ignored) {
-      return List.of();
+    } catch (DataAccessException failure) {
+      throw new KnowledgeException(KnowledgeErrorCode.SEARCH_FAILED, "关键词检索失败", true, failure);
     }
   }
 
@@ -617,6 +628,7 @@ public class JdbcKnowledgeChunkStore implements ChunkStore {
     List<String> parsedTerms = queryTerms(query);
     List<String> terms =
         parsedTerms.isEmpty() ? List.of(query == null ? "" : query.trim()) : parsedTerms;
+    QaSearchSql.Clause clause = QaSearchSql.clause(filter, postgres);
     String sql =
         "SELECT c.* FROM knowledge_chunks c "
             + "JOIN knowledge_bases kb ON kb.id = c.kb_id "
@@ -626,7 +638,7 @@ public class JdbcKnowledgeChunkStore implements ChunkStore {
                 java.util.Collections.nCopies(
                     terms.size(), "(LOWER(c.content) LIKE ? OR LOWER(c.heading_path) LIKE ?)"))
             + ") "
-            + QaSearchSql.where(filter)
+            + clause.sql()
             + "ORDER BY c.chunk_index LIMIT ?";
     try {
       return jdbc.query(
@@ -639,7 +651,9 @@ public class JdbcKnowledgeChunkStore implements ChunkStore {
               statement.setString(index++, pattern);
               statement.setString(index++, pattern);
             }
-            index = QaSearchSql.bind(statement, index, filter);
+            for (Object arg : clause.args()) {
+              statement.setString(index++, (String) arg);
+            }
             statement.setInt(index, limit);
           },
           (rs, row) -> new KeywordMatch(toChunk(rs), 1.0d));
@@ -654,14 +668,15 @@ public class JdbcKnowledgeChunkStore implements ChunkStore {
           "确认误报：SQL 文本只追加 QaSearchSql 的固定占位片段，查询值全部经参数绑定。" + "撤销条件：把项目、类型、版本或标签拼进 SQL 文本。")
   private Map<String, KnowledgeChunk> filteredChunks(
       String kbId, String generationId, QaChunkFilter filter) {
+    QaSearchSql.Clause clause = QaSearchSql.clause(filter, postgres);
     String sql =
         "SELECT c.* FROM knowledge_chunks c "
             + "WHERE c.kb_id = ? AND c.generation_id = ? "
-            + QaSearchSql.where(filter);
+            + clause.sql();
     List<Object> args = new ArrayList<>();
     args.add(kbId);
     args.add(generationId);
-    QaSearchSql.addArgs(args, filter);
+    args.addAll(clause.args());
     List<KnowledgeChunk> rows = jdbc.query(sql, args.toArray(), (rs, row) -> toChunk(rs));
     Map<String, KnowledgeChunk> byId = new HashMap<>(Math.max(1, rows.size()));
     for (KnowledgeChunk chunk : rows) {
@@ -719,11 +734,14 @@ public class JdbcKnowledgeChunkStore implements ChunkStore {
   }
 
   public Optional<QaStoredDocument> findQaDocument(String projectId, String sourceKey) {
+    String kbId = qaKnowledgeBaseId(projectId);
     List<QaStoredDocument> rows =
         jdbc.query(
-            "SELECT id, kb_id, project_id, doc_type, source_key, version, sha256 "
-                + "FROM knowledge_documents WHERE project_id = ? AND source_key = ?",
+            "SELECT id, kb_id, project_id, doc_type, source_key, version, sha256, tags_json "
+                + "FROM knowledge_documents "
+                + "WHERE kb_id = ? AND project_id = ? AND source_key = ? AND source_key IS NOT NULL",
             (rs, row) -> storedDocument(rs),
+            kbId,
             projectId,
             sourceKey);
     if (rows.isEmpty()) {
@@ -732,13 +750,18 @@ public class JdbcKnowledgeChunkStore implements ChunkStore {
     return Optional.of(rows.get(0));
   }
 
-  public Optional<QaStoredDocument> findQaDocumentById(String documentId) {
+  /** 只认当前项目测开知识库里带 source_key 的文档，063 存量文档与其它项目文档一律不可见。 */
+  public Optional<QaStoredDocument> findQaDocumentById(String projectId, String documentId) {
+    String kbId = qaKnowledgeBaseId(projectId);
     List<QaStoredDocument> rows =
         jdbc.query(
-            "SELECT id, kb_id, project_id, doc_type, source_key, version, sha256 "
-                + "FROM knowledge_documents WHERE id = ?",
+            "SELECT id, kb_id, project_id, doc_type, source_key, version, sha256, tags_json "
+                + "FROM knowledge_documents "
+                + "WHERE id = ? AND kb_id = ? AND project_id = ? AND source_key IS NOT NULL",
             (rs, row) -> storedDocument(rs),
-            documentId);
+            documentId,
+            kbId,
+            projectId);
     if (rows.isEmpty()) {
       return Optional.empty();
     }
@@ -746,11 +769,14 @@ public class JdbcKnowledgeChunkStore implements ChunkStore {
   }
 
   public List<QaStoredDocument> listQaDocuments(String projectId) {
+    String kbId = qaKnowledgeBaseId(projectId);
     return jdbc.query(
-        "SELECT id, kb_id, project_id, doc_type, source_key, version, sha256 "
-            + "FROM knowledge_documents WHERE project_id = ? AND source_key IS NOT NULL "
+        "SELECT id, kb_id, project_id, doc_type, source_key, version, sha256, tags_json "
+            + "FROM knowledge_documents "
+            + "WHERE kb_id = ? AND project_id = ? AND source_key IS NOT NULL "
             + "ORDER BY created_at DESC",
         (rs, row) -> storedDocument(rs),
+        kbId,
         projectId);
   }
 
@@ -787,14 +813,7 @@ public class JdbcKnowledgeChunkStore implements ChunkStore {
         jdbc.query(
             "SELECT id, project_id, doc_type, source_key, version, heading_path "
                 + "FROM knowledge_chunks WHERE id = ?",
-            (rs, row) ->
-                new QaChunkMeta(
-                    rs.getString("id"),
-                    rs.getString("project_id"),
-                    rs.getString("doc_type"),
-                    rs.getString("source_key"),
-                    rs.getString("version"),
-                    rs.getString("heading_path")),
+            (rs, row) -> chunkMeta(rs),
             chunkId);
     if (rows.isEmpty()) {
       return Optional.empty();
@@ -802,12 +821,101 @@ public class JdbcKnowledgeChunkStore implements ChunkStore {
     return Optional.of(rows.get(0));
   }
 
-  @Transactional(rollbackFor = Exception.class)
-  public void deleteQaDocument(String documentId) {
-    deleteQaRows(documentId);
+  /** 一次取回整批命中的分块元数据，避免融合后按 chunk 逐条回查。 */
+  @SuppressFBWarnings(
+      value = "SQL_INJECTION_SPRING_JDBC",
+      justification =
+          "确认误报：IN 占位符数量只由去重后的 id 个数决定，SQL 文本不拼接任何 id 值。" + "撤销条件：任一 chunk id 进入 SQL 文本。")
+  public Map<String, QaChunkMeta> findQaChunkMetas(List<String> chunkIds) {
+    if (chunkIds == null || chunkIds.isEmpty()) {
+      return Map.of();
+    }
+    List<String> ids =
+        chunkIds.stream().filter(id -> id != null && !id.isBlank()).distinct().toList();
+    if (ids.isEmpty()) {
+      return Map.of();
+    }
+    String placeholders = String.join(", ", Collections.nCopies(ids.size(), "?"));
+    List<QaChunkMeta> rows =
+        jdbc.query(
+            "SELECT id, project_id, doc_type, source_key, version, heading_path "
+                + "FROM knowledge_chunks WHERE id IN ("
+                + placeholders
+                + ")",
+            ids.toArray(),
+            (rs, row) -> chunkMeta(rs));
+    Map<String, QaChunkMeta> byId = new HashMap<>(Math.max(1, rows.size() * 2));
+    for (QaChunkMeta row : rows) {
+      byId.put(row.chunkId(), row);
+    }
+    return Map.copyOf(byId);
   }
 
-  /** 单个短事务：先删旧行，再写入新文档、分块和向量。 */
+  private static QaChunkMeta chunkMeta(ResultSet rs) throws SQLException {
+    return new QaChunkMeta(
+        rs.getString("id"),
+        rs.getString("project_id"),
+        rs.getString("doc_type"),
+        rs.getString("source_key"),
+        rs.getString("version"),
+        rs.getString("heading_path"));
+  }
+
+  @Transactional(rollbackFor = Exception.class)
+  public void deleteQaDocument(String projectId, String documentId) {
+    QaStoredDocument document =
+        findQaDocumentById(projectId, documentId)
+            .orElseThrow(
+                () ->
+                    new KnowledgeException(
+                        KnowledgeErrorCode.DOCUMENT_NOT_FOUND, "文档不存在：" + documentId));
+    deleteQaRows(document.id());
+  }
+
+  /** 内容未变但 docType / version / tags 变化时只更新元数据，不重建分块与向量。 */
+  @Transactional(rollbackFor = Exception.class)
+  public void updateQaDocumentMetadata(
+      String projectId,
+      String documentId,
+      String docType,
+      String version,
+      String tagsJson,
+      String documentMetadataJson) {
+    QaStoredDocument stored =
+        findQaDocumentById(projectId, documentId)
+            .orElseThrow(
+                () ->
+                    new KnowledgeException(
+                        KnowledgeErrorCode.DOCUMENT_NOT_FOUND, "文档不存在：" + documentId));
+    KnowledgeDocumentEntity entity =
+        documents
+            .findById(stored.id())
+            .orElseThrow(
+                () ->
+                    new KnowledgeException(
+                        KnowledgeErrorCode.DOCUMENT_NOT_FOUND, "文档不存在：" + documentId));
+    String effectiveTags = tagsJson == null ? EMPTY_TAGS : tagsJson;
+    entity.setDocType(docType);
+    entity.setVersion(version);
+    entity.setTagsJson(effectiveTags);
+    entity.setMetadataJson(documentMetadataJson == null ? EMPTY_METADATA : documentMetadataJson);
+    entity.setUpdatedAt(Instant.now());
+    documents.saveAndFlush(entity);
+    List<KnowledgeChunkEntity> rows = chunks.findByDocId(stored.id());
+    if (rows.isEmpty()) {
+      return;
+    }
+    List<String> tags = readTags(effectiveTags);
+    for (KnowledgeChunkEntity row : rows) {
+      row.setDocType(docType);
+      row.setVersion(version);
+      row.setTagsJson(effectiveTags);
+      row.setMetadataJson(rewriteChunkMetadata(row.getMetadataJson(), tags, version));
+    }
+    chunks.saveAllAndFlush(rows);
+  }
+
+  /** 单个短事务：先删旧行，再批量写入新文档、分块和向量。 */
   @Transactional(rollbackFor = Exception.class)
   public void replaceQaDocument(
       String previousDocumentId,
@@ -817,34 +925,99 @@ public class JdbcKnowledgeChunkStore implements ChunkStore {
       String sourceKey,
       String version,
       String metadataJson,
+      String tagsJson,
       List<QaChunkInsert> chunkInserts,
       List<KnowledgeEmbedding> embeddingRows) {
     if (previousDocumentId != null) {
       deleteQaRows(previousDocumentId);
     }
+    String effectiveTags = tagsJson == null ? EMPTY_TAGS : tagsJson;
     KnowledgeDocumentEntity entity = toEntity(document);
     entity.setProjectId(projectId);
     entity.setDocType(docType);
     entity.setSourceKey(sourceKey);
     entity.setVersion(version);
     entity.setMetadataJson(metadataJson == null ? EMPTY_METADATA : metadataJson);
+    entity.setTagsJson(effectiveTags);
     documents.saveAndFlush(entity);
-    if (chunkInserts != null) {
+    if (chunkInserts != null && !chunkInserts.isEmpty()) {
+      List<KnowledgeChunkEntity> entities = new ArrayList<>(chunkInserts.size());
       for (QaChunkInsert insert : chunkInserts) {
         KnowledgeChunkEntity chunkEntity = toEntity(insert.chunk());
         chunkEntity.setProjectId(projectId);
         chunkEntity.setDocType(docType);
         chunkEntity.setSourceKey(sourceKey);
         chunkEntity.setVersion(version);
+        chunkEntity.setTagsJson(effectiveTags);
         String meta = insert.metadataJson();
         chunkEntity.setMetadataJson(meta == null ? EMPTY_METADATA : meta);
-        chunks.saveAndFlush(chunkEntity);
+        entities.add(chunkEntity);
+      }
+      chunks.saveAllAndFlush(entities);
+    }
+    saveEmbeddings(embeddingRows);
+  }
+
+  private void saveEmbeddings(List<KnowledgeEmbedding> rows) {
+    if (rows == null || rows.isEmpty()) {
+      return;
+    }
+    Integer existingDim = embeddingDimension(rows.get(0).generationId()).orElse(null);
+    List<KnowledgeEmbeddingEntity> entities = new ArrayList<>(rows.size());
+    for (KnowledgeEmbedding embedding : rows) {
+      if (existingDim != null && existingDim != embedding.embeddingDim()) {
+        throw new KnowledgeException(
+            KnowledgeErrorCode.EMBEDDING_DIMENSION_MISMATCH,
+            "同一索引代禁止混存不同维度向量（已有 dim="
+                + existingDim
+                + "，本次 dim="
+                + embedding.embeddingDim()
+                + "）；请新建 STAGING 代全量重建",
+            false);
+      }
+      if (existingDim == null) {
+        existingDim = embedding.embeddingDim();
+      }
+      KnowledgeEmbeddingEntity entity = new KnowledgeEmbeddingEntity();
+      entity.setChunkId(embedding.chunkId());
+      entity.setKbId(embedding.kbId());
+      entity.setGenerationId(embedding.generationId());
+      entity.setEmbeddingDim(embedding.embeddingDim());
+      entity.setVectorBlob(embedding.vector().toLittleEndianBytes());
+      entities.add(entity);
+    }
+    embeddings.saveAllAndFlush(entities);
+  }
+
+  private static List<String> readTags(String tagsJson) {
+    if (tagsJson == null || tagsJson.isBlank()) {
+      return List.of();
+    }
+    try {
+      List<String> tags = MAPPER.readValue(tagsJson, TAGS_TYPE);
+      return tags == null ? List.of() : List.copyOf(tags);
+    } catch (JsonProcessingException failure) {
+      throw new KnowledgeException(KnowledgeErrorCode.INVALID_REQUEST, "标签元数据无法读取", false, failure);
+    }
+  }
+
+  private static String rewriteChunkMetadata(String current, List<String> tags, String version) {
+    Map<String, Object> meta = new LinkedHashMap<>();
+    if (current != null && !current.isBlank()) {
+      try {
+        meta.putAll(MAPPER.readValue(current, MAP_TYPE));
+      } catch (JsonProcessingException failure) {
+        throw new KnowledgeException(
+            KnowledgeErrorCode.INVALID_REQUEST, "分块元数据无法读取", false, failure);
       }
     }
-    if (embeddingRows != null) {
-      for (KnowledgeEmbedding embedding : embeddingRows) {
-        saveEmbedding(embedding);
-      }
+    meta.put("tags", tags);
+    meta.put("version", version);
+    try {
+      return MAPPER.writeValueAsString(meta);
+    } catch (JsonProcessingException failure) {
+      throw new KnowledgeException(
+          KnowledgeErrorCode.INVALID_REQUEST, "分块元数据无法序列化", false, failure);
     }
   }
 
@@ -873,7 +1046,8 @@ public class JdbcKnowledgeChunkStore implements ChunkStore {
         rs.getString("doc_type"),
         rs.getString("source_key"),
         rs.getString("version"),
-        rs.getString("sha256"));
+        rs.getString("sha256"),
+        rs.getString("tags_json"));
   }
 
   /** 测开知识库 ID。检索不创建库，只按同一规则算出 ID。 */
@@ -1038,6 +1212,7 @@ public class JdbcKnowledgeChunkStore implements ChunkStore {
     entity.setDocType(DEFAULT_DOC_TYPE);
     entity.setVersion(DEFAULT_VERSION);
     entity.setMetadataJson(EMPTY_METADATA);
+    entity.setTagsJson(EMPTY_TAGS);
     return entity;
   }
 
@@ -1115,6 +1290,7 @@ public class JdbcKnowledgeChunkStore implements ChunkStore {
     entity.setDocType(DEFAULT_DOC_TYPE);
     entity.setVersion(DEFAULT_VERSION);
     entity.setMetadataJson(EMPTY_METADATA);
+    entity.setTagsJson(EMPTY_TAGS);
     return entity;
   }
 

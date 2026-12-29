@@ -8,4 +8,5 @@ public record QaStoredDocument(
     String docType,
     String sourceKey,
     String version,
-    String sha256) {}
+    String sha256,
+    String tagsJson) {}

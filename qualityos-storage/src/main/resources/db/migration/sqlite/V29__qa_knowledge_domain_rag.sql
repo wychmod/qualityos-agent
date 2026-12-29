@@ -9,6 +9,7 @@ ALTER TABLE knowledge_documents ADD COLUMN doc_type TEXT NOT NULL DEFAULT 'GENER
 ALTER TABLE knowledge_documents ADD COLUMN source_key TEXT;
 ALTER TABLE knowledge_documents ADD COLUMN version TEXT NOT NULL DEFAULT '1';
 ALTER TABLE knowledge_documents ADD COLUMN metadata_json TEXT NOT NULL DEFAULT '{}';
+ALTER TABLE knowledge_documents ADD COLUMN tags_json TEXT NOT NULL DEFAULT '[]';
 
 DROP INDEX IF EXISTS uk_knowledge_documents_kb_sha256;
 CREATE UNIQUE INDEX IF NOT EXISTS uk_knowledge_documents_kb_sha256
@@ -26,6 +27,7 @@ ALTER TABLE knowledge_chunks ADD COLUMN doc_type TEXT NOT NULL DEFAULT 'GENERIC'
 ALTER TABLE knowledge_chunks ADD COLUMN source_key TEXT;
 ALTER TABLE knowledge_chunks ADD COLUMN version TEXT NOT NULL DEFAULT '1';
 ALTER TABLE knowledge_chunks ADD COLUMN metadata_json TEXT NOT NULL DEFAULT '{}';
+ALTER TABLE knowledge_chunks ADD COLUMN tags_json TEXT NOT NULL DEFAULT '[]';
 
 CREATE INDEX IF NOT EXISTS idx_knowledge_chunks_project_doctype
     ON knowledge_chunks (project_id, doc_type, version);

@@ -71,6 +71,9 @@ public class KnowledgeChunkEntity {
   @Column(name = "metadata_json", nullable = false)
   private String metadataJson;
 
+  @Column(name = "tags_json", nullable = false)
+  private String tagsJson;
+
   protected KnowledgeChunkEntity() {}
 
   String getId() {
@@ -231,5 +234,13 @@ public class KnowledgeChunkEntity {
 
   void setMetadataJson(String metadataJson) {
     this.metadataJson = metadataJson;
+  }
+
+  String getTagsJson() {
+    return tagsJson;
+  }
+
+  void setTagsJson(String tagsJson) {
+    this.tagsJson = tagsJson;
   }
 }

@@ -1,5 +1,7 @@
 package com.qualityos.knowledge;
 
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.qualityos.core.knowledge.ChunkStore.KeywordMatch;
 import com.qualityos.core.knowledge.ChunkStore.VectorMatch;
 import com.qualityos.core.knowledge.EmbeddingProvider;
@@ -60,6 +62,8 @@ public final class QaKnowledgeServiceImpl implements QaKnowledgeService {
   private static final String JSON = "application/json";
   private static final String PLAIN = "text/plain";
   private static final String DEFAULT_VERSION = "1";
+  private static final String EMPTY_TAGS = "[]";
+  private static final ObjectMapper MAPPER = new ObjectMapper();
 
   private final JdbcKnowledgeChunkStore store;
   private final EmbeddingProvider embeddings;
@@ -132,22 +136,19 @@ public final class QaKnowledgeServiceImpl implements QaKnowledgeService {
     if (docId == null || docId.isBlank()) {
       throw new KnowledgeException(KnowledgeErrorCode.INVALID_REQUEST, "docId 不能为空");
     }
+    ProjectContext active = ProjectContextHolder.current();
     QaStoredDocument document =
         store
-            .findQaDocumentById(docId.trim())
+            .findQaDocumentById(active.projectId(), docId.trim())
             .orElseThrow(
                 () -> new KnowledgeException(KnowledgeErrorCode.DOCUMENT_NOT_FOUND, "文档不存在"));
-    ProjectContext active = ProjectContextHolder.current();
-    if (!document.projectId().equals(active.projectId())) {
-      throw new ForbiddenException("文档不属于当前项目");
-    }
     boolean scoped =
         DefaultAccessAuthorizer.matchesProjectScope(
             PrincipalContext.current(), document.projectId(), active.env());
     if (!scoped) {
       throw new ForbiddenException("文档不属于当前项目");
     }
-    store.deleteQaDocument(document.id());
+    store.deleteQaDocument(active.projectId(), document.id());
   }
 
   @Override
@@ -165,9 +166,14 @@ public final class QaKnowledgeServiceImpl implements QaKnowledgeService {
     if (ranked.size() > topK) {
       ranked = ranked.subList(0, topK);
     }
+    List<String> chunkIds = new ArrayList<>(ranked.size());
+    for (QaRanker.Ranked row : ranked) {
+      chunkIds.add(row.chunkId());
+    }
+    Map<String, QaChunkMeta> metas = store.findQaChunkMetas(chunkIds);
     List<QaKnowledgeHit> hits = new ArrayList<>(ranked.size());
     for (QaRanker.Ranked row : ranked) {
-      hits.add(toHit(row));
+      hits.add(toHit(row, metas.get(row.chunkId())));
     }
     String mode =
         vectors.lexicalOnly() ? QaKnowledgeSearchResult.LEXICAL_ONLY : QaKnowledgeSearchResult.NONE;
@@ -178,14 +184,30 @@ public final class QaKnowledgeServiceImpl implements QaKnowledgeService {
       ProjectContext active, KnowledgeBase base, QaDocumentIngestRequest request) {
     requireLengths(request);
     String sha = KnowledgeHash.sha256Hex(request.content());
+    String tagsJson = tagsJson(request.tags());
     Optional<QaStoredDocument> existing =
         store.findQaDocument(active.projectId(), request.sourceKey());
     if (existing.isPresent() && sameHash(sha, existing.get().sha256())) {
       QaStoredDocument current = existing.get();
+      if (sameMetadata(current, request, tagsJson)) {
+        return new QaDocumentIngestResult(
+            current.id(),
+            request.sourceKey(),
+            QaDocumentIngestResult.SKIPPED_UNCHANGED,
+            store.countChunks(current.id()),
+            sha);
+      }
+      store.updateQaDocumentMetadata(
+          active.projectId(),
+          current.id(),
+          request.docType().name(),
+          request.version(),
+          tagsJson,
+          documentMeta(request));
       return new QaDocumentIngestResult(
           current.id(),
           request.sourceKey(),
-          QaDocumentIngestResult.SKIPPED_UNCHANGED,
+          QaDocumentIngestResult.UPDATED,
           store.countChunks(current.id()),
           sha);
     }
@@ -210,11 +232,31 @@ public final class QaKnowledgeServiceImpl implements QaKnowledgeService {
         request.sourceKey(),
         request.version(),
         documentMeta(request),
+        tagsJson,
         inserts,
         vectors);
     String status =
         existing.isPresent() ? QaDocumentIngestResult.REPLACED : QaDocumentIngestResult.INDEXED;
     return new QaDocumentIngestResult(docId, request.sourceKey(), status, inserts.size(), sha);
+  }
+
+  private static boolean sameMetadata(
+      QaStoredDocument current, QaDocumentIngestRequest request, String requestedTagsJson) {
+    return current.docType().equals(request.docType().name())
+        && current.version().equals(request.version())
+        && effectiveTagsJson(current.tagsJson()).equals(requestedTagsJson);
+  }
+
+  private static String effectiveTagsJson(String value) {
+    return value == null || value.isBlank() ? EMPTY_TAGS : value;
+  }
+
+  private static String tagsJson(List<String> tags) {
+    try {
+      return MAPPER.writeValueAsString(tags == null ? List.of() : tags);
+    } catch (JsonProcessingException failure) {
+      throw new KnowledgeException(KnowledgeErrorCode.INVALID_REQUEST, "标签无法序列化", false, failure);
+    }
   }
 
   private List<QaChunkInsert> buildInserts(
@@ -276,9 +318,9 @@ public final class QaKnowledgeServiceImpl implements QaKnowledgeService {
     if (embeddings == null) {
       return VectorOutcome.lexical();
     }
+    EmbeddingVector vector;
     try {
-      EmbeddingVector vector = embeddings.embed(query);
-      return VectorOutcome.hybrid(store.vectorSearch(kbId, vector, topK, filter));
+      vector = embeddings.embed(query);
     } catch (RuntimeException failure) {
       if (!properties.lexicalFallback()) {
         throw new KnowledgeException(
@@ -287,11 +329,11 @@ public final class QaKnowledgeServiceImpl implements QaKnowledgeService {
       LOG.debug("qa search embedding failed", failure);
       return VectorOutcome.lexical();
     }
+    return VectorOutcome.hybrid(store.vectorSearch(kbId, vector, topK, filter));
   }
 
-  private QaKnowledgeHit toHit(QaRanker.Ranked ranked) {
+  private QaKnowledgeHit toHit(QaRanker.Ranked ranked, QaChunkMeta meta) {
     KnowledgeChunk chunk = ranked.chunk();
-    QaChunkMeta meta = store.findQaChunkMeta(chunk.id()).orElse(null);
     String sourceKey = textOr(meta == null ? null : meta.sourceKey(), chunk.docPath());
     String docType = textOr(meta == null ? null : meta.docType(), QaDocType.GENERIC.name());
     String version = textOr(meta == null ? null : meta.version(), DEFAULT_VERSION);

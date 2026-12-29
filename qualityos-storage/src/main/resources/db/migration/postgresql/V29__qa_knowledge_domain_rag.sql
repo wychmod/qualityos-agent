@@ -1,7 +1,7 @@
 -- V29: PRD-Q08 QA domain knowledge dimensions on existing V23 tables (PostgreSQL)
 
 ALTER TABLE knowledge_bases ADD COLUMN IF NOT EXISTS project_id VARCHAR(64) NOT NULL DEFAULT 'default';
-ALTER TABLE knowledge_bases ADD COLUMN IF NOT EXISTS env VARCHAR(32) NOT NULL DEFAULT 'local';
+ALTER TABLE knowledge_bases ADD COLUMN IF NOT EXISTS env VARCHAR(64) NOT NULL DEFAULT 'local';
 CREATE INDEX IF NOT EXISTS idx_knowledge_bases_project ON knowledge_bases (project_id, env);
 
 ALTER TABLE knowledge_documents ADD COLUMN IF NOT EXISTS project_id VARCHAR(64) NOT NULL DEFAULT 'default';
@@ -9,6 +9,7 @@ ALTER TABLE knowledge_documents ADD COLUMN IF NOT EXISTS doc_type VARCHAR(32) NO
 ALTER TABLE knowledge_documents ADD COLUMN IF NOT EXISTS source_key VARCHAR(512);
 ALTER TABLE knowledge_documents ADD COLUMN IF NOT EXISTS version VARCHAR(64) NOT NULL DEFAULT '1';
 ALTER TABLE knowledge_documents ADD COLUMN IF NOT EXISTS metadata_json TEXT NOT NULL DEFAULT '{}';
+ALTER TABLE knowledge_documents ADD COLUMN IF NOT EXISTS tags_json TEXT NOT NULL DEFAULT '[]';
 
 DROP INDEX IF EXISTS uk_knowledge_documents_kb_sha256;
 CREATE UNIQUE INDEX IF NOT EXISTS uk_knowledge_documents_kb_sha256
@@ -26,6 +27,7 @@ ALTER TABLE knowledge_chunks ADD COLUMN IF NOT EXISTS doc_type VARCHAR(32) NOT N
 ALTER TABLE knowledge_chunks ADD COLUMN IF NOT EXISTS source_key VARCHAR(512);
 ALTER TABLE knowledge_chunks ADD COLUMN IF NOT EXISTS version VARCHAR(64) NOT NULL DEFAULT '1';
 ALTER TABLE knowledge_chunks ADD COLUMN IF NOT EXISTS metadata_json TEXT NOT NULL DEFAULT '{}';
+ALTER TABLE knowledge_chunks ADD COLUMN IF NOT EXISTS tags_json TEXT NOT NULL DEFAULT '[]';
 
 CREATE INDEX IF NOT EXISTS idx_knowledge_chunks_project_doctype
     ON knowledge_chunks (project_id, doc_type, version);

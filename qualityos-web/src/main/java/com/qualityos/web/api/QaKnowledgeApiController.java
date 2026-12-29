@@ -118,6 +118,9 @@ public class QaKnowledgeApiController {
   private static List<QaDocumentIngestRequest> toRequests(List<QaKnowledgeDocumentBody> documents) {
     List<QaDocumentIngestRequest> requests = new ArrayList<>();
     for (QaKnowledgeDocumentBody document : documents) {
+      if (document == null) {
+        throw new KnowledgeException(KnowledgeErrorCode.INVALID_REQUEST, "documents 不能包含空值");
+      }
       requests.add(toRequest(document));
     }
     return requests;
