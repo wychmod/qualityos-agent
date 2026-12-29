@@ -480,6 +480,13 @@ public final class ToolAuditArgumentMinimizer {
             "retrieve-knowledge",
             List.of(plain("kbId"), integer("topK")),
             List.of(hash("query", "queryHash"))));
+    // 073：检索问题同样可能含企业内部信息；只留指纹，docType / version / tag / topK 可对账。
+    rules.put(
+        "search_qa_knowledge",
+        rule(
+            "search-qa-knowledge",
+            List.of(plain("docType"), plain("version"), plain("tag"), integer("topK")),
+            List.of(hash("query", "queryHash"))));
     rules.put(
         "ask_user", rule("ask-user", List.of(), List.of(length("question", "questionChars"))));
     rules.put("todo_write", rule("todo-write", List.of(), List.of(size("todos", "todoCount"))));

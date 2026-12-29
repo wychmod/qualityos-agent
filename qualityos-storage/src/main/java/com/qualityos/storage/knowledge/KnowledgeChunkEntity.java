@@ -56,6 +56,21 @@ public class KnowledgeChunkEntity {
   @Column(name = "content_sha256", nullable = false, length = 64)
   private String contentSha256;
 
+  @Column(name = "project_id", nullable = false, length = 64)
+  private String projectId;
+
+  @Column(name = "doc_type", nullable = false, length = 32)
+  private String docType;
+
+  @Column(name = "source_key", length = 512)
+  private String sourceKey;
+
+  @Column(name = "version", nullable = false, length = 64)
+  private String version;
+
+  @Column(name = "metadata_json", nullable = false)
+  private String metadataJson;
+
   protected KnowledgeChunkEntity() {}
 
   String getId() {
@@ -176,5 +191,45 @@ public class KnowledgeChunkEntity {
 
   void setContentSha256(String contentSha256) {
     this.contentSha256 = contentSha256;
+  }
+
+  String getProjectId() {
+    return projectId;
+  }
+
+  void setProjectId(String projectId) {
+    this.projectId = projectId;
+  }
+
+  String getDocType() {
+    return docType;
+  }
+
+  void setDocType(String docType) {
+    this.docType = docType;
+  }
+
+  String getSourceKey() {
+    return sourceKey;
+  }
+
+  void setSourceKey(String sourceKey) {
+    this.sourceKey = sourceKey;
+  }
+
+  String getVersion() {
+    return version;
+  }
+
+  void setVersion(String version) {
+    this.version = version;
+  }
+
+  String getMetadataJson() {
+    return metadataJson;
+  }
+
+  void setMetadataJson(String metadataJson) {
+    this.metadataJson = metadataJson;
   }
 }

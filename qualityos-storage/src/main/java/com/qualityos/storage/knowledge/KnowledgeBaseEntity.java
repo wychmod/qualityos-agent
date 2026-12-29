@@ -48,6 +48,12 @@ public class KnowledgeBaseEntity {
   @Column(name = "updated_at", nullable = false)
   private Instant updatedAt;
 
+  @Column(name = "project_id", nullable = false, length = 64)
+  private String projectId;
+
+  @Column(name = "env", nullable = false, length = 32)
+  private String env;
+
   protected KnowledgeBaseEntity() {}
 
   String getId() {
@@ -144,5 +150,21 @@ public class KnowledgeBaseEntity {
 
   void setUpdatedAt(Instant updatedAt) {
     this.updatedAt = updatedAt;
+  }
+
+  String getProjectId() {
+    return projectId;
+  }
+
+  void setProjectId(String projectId) {
+    this.projectId = projectId;
+  }
+
+  String getEnv() {
+    return env;
+  }
+
+  void setEnv(String env) {
+    this.env = env;
   }
 }

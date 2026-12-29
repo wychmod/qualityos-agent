@@ -8,5 +8,7 @@ public interface KnowledgeChunkRepository extends JpaRepository<KnowledgeChunkEn
 
   List<KnowledgeChunkEntity> findByGenerationIdOrderByDocPathAscChunkIndexAsc(String generationId);
 
+  List<KnowledgeChunkEntity> findByDocId(String docId);
+
   void deleteByKbId(String kbId);
 }

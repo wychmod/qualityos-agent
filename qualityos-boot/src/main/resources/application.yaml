@@ -171,6 +171,11 @@ qualityos:
     build-wait-timeout: 5m
     default-chunk-size: 800
     default-chunk-overlap: 120
+    # 073：测开知识检索。片段截断、嵌入失败时的词法降级、单批摄取上限。
+    qa:
+      max-snippet-chars: 1200
+      fallback-to-lexical: true
+      batch-max: 50
 
   # --- 022 人机交互（Web 交互运行）---
   interaction:

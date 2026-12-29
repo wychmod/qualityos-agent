@@ -309,6 +309,7 @@ public class ToolConfiguration {
       McpClientService mcpClientService,
       MemoryTools memoryTools,
       com.qualityos.knowledge.KnowledgeTools knowledgeTools,
+      com.qualityos.knowledge.QaKnowledgeTools qaKnowledgeTools,
       com.qualityos.tool.builtin.SkillTools skillTools,
       NotifyChannelStore notifyChannelStore,
       com.qualityos.core.prompt.ToolResultRefStore toolResultRefStore,
@@ -358,6 +359,8 @@ public class ToolConfiguration {
     registry.registerAnnotated(skillTools);
     // 063：只读知识检索；绑定隔离在工具入口校验，结果由 019 统一按上下文预算裁剪。
     registry.registerAnnotated(knowledgeTools);
+    // 073：测开检索只读；projectId 只来自 ProjectContextHolder，不接受模型入参。
+    registry.registerAnnotated(qaKnowledgeTools);
     // 28 节：notify 每次执行从全局注册表解析渠道，改渠道无需重启 Agent。
     registry.register(
         new NotifyTools(sandbox, new WebhookNotifyAdapter(restClient), notifyChannelStore));
@@ -386,12 +389,13 @@ public class ToolConfiguration {
       ToolRegistry toolRegistry,
       ToolBeanScanProperties properties,
       MemoryTools memoryTools,
-      com.qualityos.tool.builtin.SkillTools skillTools) {
+      com.qualityos.tool.builtin.SkillTools skillTools,
+      com.qualityos.knowledge.QaKnowledgeTools qaKnowledgeTools) {
     return new ToolBeanScanner(
         beanFactory,
         toolRegistry,
         properties.isEnabled(),
         properties.getBasePackages(),
-        java.util.List.of(memoryTools, skillTools));
+        java.util.List.of(memoryTools, skillTools, qaKnowledgeTools));
   }
 }
