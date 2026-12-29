@@ -425,7 +425,14 @@ public record Profile(
       Integer maxWorkOrders,
       boolean allowInteraction,
       Set<String> delegatableTools,
-      List<DelegationTargetRule> allowedTargets) {
+      List<DelegationTargetRule> allowedTargets,
+      /** 为空时回落全局 {@code max-depth}；显式值必须在 {@code 0..2}。 */
+      Integer maxDepth,
+      /** 是否允许本 Agent 发起异步工单。全局 {@code async-enabled} 仍必须同时打开。 */
+      boolean allowAsync) {
+
+    /** 显式 {@code maxDepth} 上界。Profile 与全局 yaml 都不能超过它。 */
+    public static final int MAX_EXPLICIT_DEPTH = 2;
 
     /** 默认关闭。 */
     public static final DelegationConfig DISABLED =
@@ -434,6 +441,24 @@ public record Profile(
     public DelegationConfig {
       delegatableTools = (delegatableTools == null) ? Set.of() : Set.copyOf(delegatableTools);
       allowedTargets = (allowedTargets == null) ? List.of() : List.copyOf(allowedTargets);
+      if (maxDepth != null && depthOutsideRange(maxDepth)) {
+        throw new IllegalArgumentException("delegation.maxDepth 必须在 0..2");
+      }
+    }
+
+    /** 深度是否越出 {@code 0..MAX_EXPLICIT_DEPTH}（拆开复合条件，避开 P3C）。 */
+    public static boolean depthOutsideRange(int depth) {
+      return depth < 0 || depth > MAX_EXPLICIT_DEPTH;
+    }
+
+    /** 071 之前的 5 参构造：深度回落全局默认，不允许异步。 */
+    public DelegationConfig(
+        boolean enabled,
+        Integer maxWorkOrders,
+        boolean allowInteraction,
+        Set<String> delegatableTools,
+        List<DelegationTargetRule> allowedTargets) {
+      this(enabled, maxWorkOrders, allowInteraction, delegatableTools, allowedTargets, null, false);
     }
 
     /** 按目标名取规则；未登记返回 null。 */

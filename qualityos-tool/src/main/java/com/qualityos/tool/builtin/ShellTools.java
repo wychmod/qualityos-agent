@@ -27,6 +27,8 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.ai.tool.annotation.Tool;
 import org.springframework.ai.tool.annotation.ToolParam;
 
@@ -72,6 +74,8 @@ public class ShellTools {
   /** 超时清理后给排空线程的收尾预算：只用于把「已经读到内核缓冲里」的部分取出来，不重新等管道关闭。 */
   static final Duration KILL_GRACE = Duration.ofMillis(200);
 
+  private static final Logger LOG = LoggerFactory.getLogger(ShellTools.class);
+
   private static final ObjectMapper MAPPER = new ObjectMapper();
 
   /**
@@ -92,6 +96,9 @@ public class ShellTools {
 
   /** 043：进程创建的唯一入口（可注入替身，便于断言「策略拒绝时启动零次」）。 */
   private final ShellProcessLauncher launcher;
+
+  /** 071：命令执行后端。未注入时用 {@link LocalProcessBackend} 包住 {@link #launcher}。 */
+  private final CommandExecutionBackend backend;
 
   /**
    * 生产启动器（无状态、可直接共享）。
@@ -132,7 +139,21 @@ public class ShellTools {
         properties.stdoutMaxBytes(),
         properties.stderrMaxBytes(),
         properties.publishMaxBytes(),
-        launcher);
+        launcher,
+        null);
+  }
+
+  /** 071 生产装配入口：命令走容器或本机后端，不再把启动器直接暴露给 {@code shell}。 */
+  public ShellTools(
+      Sandbox sandbox, ShellToolProperties properties, CommandExecutionBackend backend) {
+    this(
+        sandbox,
+        properties.timeout(),
+        properties.stdoutMaxBytes(),
+        properties.stderrMaxBytes(),
+        properties.publishMaxBytes(),
+        null,
+        backend);
   }
 
   /** 045 之前的可见行为：发布上限取默认值（32 KiB），调用方无需改动。 */
@@ -143,7 +164,8 @@ public class ShellTools {
         stdoutMaxBytes,
         stderrMaxBytes,
         ShellToolProperties.DEFAULT_PUBLISH_MAX_BYTES,
-        defaultLauncher());
+        defaultLauncher(),
+        null);
   }
 
   /** 045 的 5 参形态：只覆盖发布上限，启动入口取生产启动器。 */
@@ -153,7 +175,8 @@ public class ShellTools {
       int stdoutMaxBytes,
       int stderrMaxBytes,
       int publishMaxBytes) {
-    this(sandbox, timeout, stdoutMaxBytes, stderrMaxBytes, publishMaxBytes, defaultLauncher());
+    this(
+        sandbox, timeout, stdoutMaxBytes, stderrMaxBytes, publishMaxBytes, defaultLauncher(), null);
   }
 
   /** 043 的 5 参形态：只注入启动入口，发布上限取默认值。 */
@@ -169,7 +192,8 @@ public class ShellTools {
         stdoutMaxBytes,
         stderrMaxBytes,
         ShellToolProperties.DEFAULT_PUBLISH_MAX_BYTES,
-        launcher);
+        launcher,
+        null);
   }
 
   /**
@@ -184,12 +208,25 @@ public class ShellTools {
       int stderrMaxBytes,
       int publishMaxBytes,
       ShellProcessLauncher launcher) {
+    this(sandbox, timeout, stdoutMaxBytes, stderrMaxBytes, publishMaxBytes, launcher, null);
+  }
+
+  /** 071：在启动器之外接受执行后端。{@code backend} 为空时用本机后端包住启动器，既有调用点行为不变。 */
+  ShellTools(
+      Sandbox sandbox,
+      Duration timeout,
+      int stdoutMaxBytes,
+      int stderrMaxBytes,
+      int publishMaxBytes,
+      ShellProcessLauncher launcher,
+      CommandExecutionBackend backend) {
     this.sandbox = sandbox;
     this.timeout = (timeout == null) ? DEFAULT_TIMEOUT : timeout;
     this.stdoutMaxBytes = stdoutMaxBytes;
     this.stderrMaxBytes = stderrMaxBytes;
     this.publishMaxBytes = publishMaxBytes;
     this.launcher = (launcher == null) ? defaultLauncher() : launcher;
+    this.backend = backend == null ? new LocalProcessBackend(this.launcher) : backend;
   }
 
   @Tool(
@@ -223,12 +260,13 @@ public class ShellTools {
     }
     // 025：有活动任务工作区时把子进程工作目录钉到任务根，避免相对路径写回共享工作区。
     TaskWorkspace workspace = TaskWorkspaceContext.current();
-    Process process;
+    CommandExecutionBackend.LaunchedCommand launched;
     try {
-      process = launcher.start(command, workspace == null ? null : workspace.rootPath());
+      launched = backend.launch(command, workspace == null ? null : workspace.rootPath());
     } catch (IOException e) {
       throw new UncheckedIOException("命令启动失败: " + executable, e);
     }
+    Process process = launched.process();
 
     // FR-007：整次调用只有一个截止时间，起进程之后立刻起算。
     long deadline = System.nanoTime() + timeout.toNanos();
@@ -247,7 +285,7 @@ public class ShellTools {
       finished = process.waitFor(remainingMillis(deadline), TimeUnit.MILLISECONDS);
     } catch (InterruptedException e) {
       Thread.currentThread().interrupt();
-      killTree(process);
+      stopLaunched(launched, process);
       Captured out = awaitBounded(stdout, KILL_GRACE);
       Captured err = awaitBounded(stderr, KILL_GRACE);
       // 尾段先发、再抛：尾段事件必然早于工具收尾事件。
@@ -255,8 +293,8 @@ public class ShellTools {
       throw interrupted(executable, out, err);
     }
     if (!finished) {
-      // FR-009：先杀子孙再杀自身，然后只在极小预算内把已读到的内容收上来。
-      killTree(process);
+      // FR-009：先收容器，再杀子孙与自身，然后只在极小预算内把已读到的内容收上来。
+      stopLaunched(launched, process);
       Captured out = awaitBounded(stdout, KILL_GRACE);
       Captured err = awaitBounded(stderr, KILL_GRACE);
       closeQuietly(outPump, errPump);
@@ -266,14 +304,37 @@ public class ShellTools {
     Captured out = awaitBounded(stdout, remaining(deadline));
     Captured err = awaitBounded(stderr, remaining(deadline));
     if (out == null || err == null) {
-      killTree(process);
+      stopLaunched(launched, process);
       out = (out == null) ? awaitBounded(stdout, KILL_GRACE) : out;
       err = (err == null) ? awaitBounded(stderr, KILL_GRACE) : err;
       closeQuietly(outPump, errPump);
       throw timedOut(executable, out, err);
     }
     closeQuietly(outPump, errPump);
+    closeLaunched(launched);
     return completed(executable, process.exitValue(), out, err);
+  }
+
+  /** 超时或中断：先跑后端收尾（docker kill / rm），再杀进程树。本地收尾是空操作，杀树行为与 039 一致。 */
+  private static void stopLaunched(
+      CommandExecutionBackend.LaunchedCommand launched, Process process) {
+    closeLaunched(launched);
+    killTree(process);
+  }
+
+  private static void closeLaunched(CommandExecutionBackend.LaunchedCommand launched) {
+    if (launched == null || launched.cleanup() == null) {
+      return;
+    }
+    try {
+      launched.cleanup().close();
+    } catch (Exception ex) {
+      if (ex instanceof InterruptedException) {
+        Thread.currentThread().interrupt();
+      }
+      // 收尾失败不能盖住命令本身的超时、中断或退出结果。
+      LOG.debug("command cleanup failed", ex);
+    }
   }
 
   /** 045：只在当前线程装了发布口时创建泵；否则返回 null（039 路径零变化）。 */

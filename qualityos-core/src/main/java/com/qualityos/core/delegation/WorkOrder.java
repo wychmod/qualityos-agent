@@ -35,10 +35,89 @@ public record WorkOrder(
     Instant finishedAt,
     Instant updatedAt,
     /** 054：续派来源工单；首次派工为 {@code null}。 */
-    String sourceWorkOrderId) {
+    String sourceWorkOrderId,
+    /** 071：从根到本次目标的 Agent 名链；根派发为父名 + 目标名。 */
+    List<String> delegationChain,
+    /** 071：命令执行后端名，缺省 {@code local}。 */
+    String executionBackend) {
 
   public WorkOrder {
     grantedTools = (grantedTools == null) ? List.of() : List.copyOf(grantedTools);
+    delegationChain = (delegationChain == null) ? List.of() : List.copyOf(delegationChain);
+    if (executionBackend == null || executionBackend.isBlank()) {
+      executionBackend = "local";
+    }
+  }
+
+  /**
+   * 071 之前的 30 参兼容构造器：链路为空、后端为 {@code local}。
+   *
+   * <p>保留它是为了让既有落库与测试夹具不改一行仍可编译。
+   */
+  public WorkOrder(
+      String workOrderId,
+      String parentRunId,
+      String parentSessionId,
+      String childRunId,
+      String childSessionId,
+      String idempotencyKey,
+      String requestFingerprint,
+      String parentProfileName,
+      String targetProfileName,
+      DelegationMode mode,
+      int depth,
+      String ownerPrincipalId,
+      String traceId,
+      String taskTitle,
+      String taskInputJson,
+      List<String> grantedTools,
+      String workspaceId,
+      Long budgetMs,
+      WorkOrderStatus status,
+      String resultSummary,
+      String errorMessage,
+      long activeDurationMs,
+      Integer promptTokens,
+      Integer completionTokens,
+      Integer totalTokens,
+      Instant createdAt,
+      Instant startedAt,
+      Instant finishedAt,
+      Instant updatedAt,
+      String sourceWorkOrderId) {
+    this(
+        workOrderId,
+        parentRunId,
+        parentSessionId,
+        childRunId,
+        childSessionId,
+        idempotencyKey,
+        requestFingerprint,
+        parentProfileName,
+        targetProfileName,
+        mode,
+        depth,
+        ownerPrincipalId,
+        traceId,
+        taskTitle,
+        taskInputJson,
+        grantedTools,
+        workspaceId,
+        budgetMs,
+        status,
+        resultSummary,
+        errorMessage,
+        activeDurationMs,
+        promptTokens,
+        completionTokens,
+        totalTokens,
+        createdAt,
+        startedAt,
+        finishedAt,
+        updatedAt,
+        sourceWorkOrderId,
+        List.of(),
+        "local");
   }
 
   /**
@@ -106,7 +185,9 @@ public record WorkOrder(
         startedAt,
         finishedAt,
         updatedAt,
-        null);
+        null,
+        List.of(),
+        "local");
   }
 
   /** 以新状态与更新时间派生副本（不可变聚合）。 */
@@ -141,6 +222,8 @@ public record WorkOrder(
         startedAt,
         finishedAt,
         updatedAt,
-        sourceWorkOrderId);
+        sourceWorkOrderId,
+        delegationChain,
+        executionBackend);
   }
 }

@@ -56,9 +56,16 @@ import org.springframework.web.context.WebApplicationContext;
   ToolBeanScanProperties.class,
   com.qualityos.tool.builtin.SearchToolProperties.class,
   com.qualityos.tool.builtin.ShellToolProperties.class,
-  com.qualityos.tool.sandbox.ShellArgumentPolicyProperties.class
+  com.qualityos.tool.sandbox.ShellArgumentPolicyProperties.class,
+  com.qualityos.tool.builtin.ContainerSandboxProperties.class
 })
 public class ToolConfiguration {
+
+  private static final String BACKEND_LOCAL = "local";
+
+  private static final String BACKEND_DOCKER = "docker";
+
+  private static final String BACKEND_K8S = "k8s";
 
   /** 021：单会话按需发现状态。内存态、按 sessionId 隔离，仅控制模型可见定义，不赋执行权。 */
   @Bean
@@ -83,6 +90,32 @@ public class ToolConfiguration {
   @Bean
   public com.qualityos.tool.builtin.ShellProcessLauncher shellProcessLauncher() {
     return com.qualityos.tool.builtin.ShellTools.defaultLauncher();
+  }
+
+  /**
+   * 071：命令执行后端。未知 {@code qualityos.sandbox.shell.backend} 在启动期失败关闭，不回落本机。
+   *
+   * <p>默认 {@code local}。选定后把名字写进 {@link
+   * com.qualityos.core.delegation.ExecutionBackendBinding}，工单落库时读取。
+   */
+  @Bean
+  public com.qualityos.tool.builtin.CommandExecutionBackend commandExecutionBackend(
+      com.qualityos.tool.builtin.ContainerSandboxProperties properties,
+      com.qualityos.tool.builtin.ShellProcessLauncher shellProcessLauncher) {
+    String configured = properties.getBackend() == null ? "" : properties.getBackend().trim();
+    com.qualityos.tool.builtin.CommandExecutionBackend selected;
+    if (configured.isEmpty() || BACKEND_LOCAL.equals(configured)) {
+      selected = new com.qualityos.tool.builtin.LocalProcessBackend(shellProcessLauncher);
+    } else if (BACKEND_DOCKER.equals(configured)) {
+      selected =
+          new com.qualityos.tool.builtin.DockerSandboxBackend(properties, shellProcessLauncher);
+    } else if (BACKEND_K8S.equals(configured)) {
+      selected = new com.qualityos.tool.builtin.KubernetesPodBackend();
+    } else {
+      throw new IllegalStateException("未知的 qualityos.sandbox.shell.backend: " + configured);
+    }
+    com.qualityos.core.delegation.ExecutionBackendBinding.bind(selected.backendName());
+    return selected;
   }
 
   /**
@@ -289,7 +322,7 @@ public class ToolConfiguration {
       com.qualityos.core.filechange.FileChangePolicy fileChangePolicy,
       com.qualityos.tool.builtin.SearchToolProperties searchToolProperties,
       com.qualityos.tool.builtin.ShellToolProperties shellToolProperties,
-      com.qualityos.tool.builtin.ShellProcessLauncher shellProcessLauncher,
+      com.qualityos.tool.builtin.CommandExecutionBackend commandExecutionBackend,
       @org.springframework.context.annotation.Lazy
           com.qualityos.core.delegation.DelegationService delegationService) {
     ToolRegistry registry = new ToolRegistry();
@@ -303,7 +336,8 @@ public class ToolConfiguration {
             searchToolProperties.exclusions()));
     // 039：整次调用的截止时间与两路输出上限由 qualityos.tools.shell.* 提供，默认仍是 30 秒 / 每路 64 KiB。
     // 043：进程启动改走可注入的 ShellProcessLauncher（生产即 ProcessBuilder，测试可换计数替身）。
-    registry.registerAnnotated(new ShellTools(sandbox, shellToolProperties, shellProcessLauncher));
+    registry.registerAnnotated(
+        new ShellTools(sandbox, shellToolProperties, commandExecutionBackend));
     registry.registerAnnotated(new HttpTools(sandbox, restClient));
     registry.registerAnnotated(new InteractionTools(userInteraction));
     registry.registerAnnotated(new WebSearchTools(searchProvider));

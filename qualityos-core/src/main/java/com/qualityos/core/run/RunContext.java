@@ -100,6 +100,9 @@ public final class RunContext {
   /** PRD-Q05：本次运行的轮数上限覆盖值；null 表示沿用 Profile 默认。 */
   private volatile Integer maxIterationsOverride;
 
+  /** 071：从根到当前 Agent 的委派链。根运行为空，子运行在受理后写入。 */
+  private volatile java.util.List<String> delegationChain = java.util.List.of();
+
   /**
    * PRD-Q05：生效的轮数上限——有覆盖值用覆盖值，否则回落 Profile 默认。
    *
@@ -142,6 +145,18 @@ public final class RunContext {
 
   public String parentRunId() {
     return parentRunId;
+  }
+
+  /** 071：当前委派链的不可变副本。根运行为空列表。 */
+  public java.util.List<String> delegationChain() {
+    java.util.List<String> chain = delegationChain;
+    return chain == null ? java.util.List.of() : java.util.List.copyOf(chain);
+  }
+
+  /** 071：安装委派链。{@code null} 视为空链。 */
+  public void delegationChain(java.util.List<String> chain) {
+    this.delegationChain =
+        (chain == null || chain.isEmpty()) ? java.util.List.of() : java.util.List.copyOf(chain);
   }
 
   public String sessionId() {

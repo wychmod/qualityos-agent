@@ -2,7 +2,11 @@
 # QualityOS 本地提交门禁（git 原生钩子版；pre-commit 框架版见 .pre-commit-config.yaml，二选一）。
 # 启用一次：git config core.hooksPath .githooks
 # 紧急跳过：SKIP_QUALITYOS_HOOKS=1 git commit ...
-set -euo pipefail
+# Git for Windows 用 sh 跑钩子（bash 的 POSIX 模式），`set -o pipefail` 会在跳过判断之前直接失败。
+set -eu
+if set -o pipefail 2>/dev/null; then
+  :
+fi
 [ "${SKIP_QUALITYOS_HOOKS:-0}" = "1" ] && exit 0
 
 cd "$(git rev-parse --show-toplevel)"

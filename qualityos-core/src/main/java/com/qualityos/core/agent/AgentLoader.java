@@ -458,6 +458,9 @@ public class AgentLoader {
   private static final String KEY_DELEGATION_ALLOW_INTERACTION = "allow_interaction";
   private static final String KEY_DELEGATION_DELEGATABLE_TOOLS = "delegatable_tools";
   private static final String KEY_DELEGATION_ALLOWED_TARGETS = "allowed_targets";
+  private static final String KEY_DELEGATION_ALLOWED_DELEGATES = "allowed_delegates";
+  private static final String KEY_DELEGATION_MAX_DEPTH = "max_depth";
+  private static final String KEY_DELEGATION_ALLOW_ASYNC = "allow_async";
   private static final String KEY_DELEGATION_TARGET = "target";
   private static final String KEY_DELEGATION_ALLOWED_TOOLS = "allowed_tools";
   private static final String KEY_DELEGATION_ALLOWED_DATA_FIELDS = "allowed_data_fields";
@@ -479,21 +482,51 @@ public class AgentLoader {
     }
     boolean allowInteraction =
         Boolean.TRUE.equals(delegationMap.get(KEY_DELEGATION_ALLOW_INTERACTION));
+    Integer maxDepth = intValue(delegationMap.get(KEY_DELEGATION_MAX_DEPTH));
+    if (maxDepth != null && Profile.DelegationConfig.depthOutsideRange(maxDepth)) {
+      throw new IllegalArgumentException("Agent " + agentName + " 的 delegation.max_depth 必须在 0..2");
+    }
+    boolean nested = maxDepth != null && maxDepth > 1;
+    boolean allowAsync = Boolean.TRUE.equals(delegationMap.get(KEY_DELEGATION_ALLOW_ASYNC));
     java.util.LinkedHashSet<String> delegatableTools =
         new java.util.LinkedHashSet<>(
             asTextList(delegationMap.get(KEY_DELEGATION_DELEGATABLE_TOOLS)));
-    if (delegatableTools.contains(Profile.TOOL_DELEGATE_TASK)) {
+    if (!nested && delegatableTools.contains(Profile.TOOL_DELEGATE_TASK)) {
       throw new IllegalArgumentException(
           "Agent " + agentName + " 的 delegation.delegatable_tools 不得包含 delegate_task（首版深度 1）");
     }
     List<Profile.DelegationTargetRule> targets =
-        parseDelegationTargets(delegationMap.get(KEY_DELEGATION_ALLOWED_TARGETS), agentName);
+        parseDelegationTargets(
+            delegationMap.get(KEY_DELEGATION_ALLOWED_TARGETS), agentName, nested);
+    List<Profile.DelegationTargetRule> merged =
+        mergeDelegates(
+            targets,
+            asTextList(delegationMap.get(KEY_DELEGATION_ALLOWED_DELEGATES)),
+            delegatableTools);
     return new Profile.DelegationConfig(
-        enabled, maxWorkOrders, allowInteraction, delegatableTools, targets);
+        enabled, maxWorkOrders, allowInteraction, delegatableTools, merged, maxDepth, allowAsync);
+  }
+
+  private static List<Profile.DelegationTargetRule> mergeDelegates(
+      List<Profile.DelegationTargetRule> explicit,
+      List<String> shorthand,
+      java.util.Set<String> delegatableTools) {
+    List<Profile.DelegationTargetRule> merged = new ArrayList<>(explicit);
+    java.util.LinkedHashSet<String> seen = new java.util.LinkedHashSet<>();
+    for (Profile.DelegationTargetRule rule : explicit) {
+      seen.add(rule.targetProfileName());
+    }
+    for (String name : shorthand) {
+      if (name == null || name.isBlank() || !seen.add(name)) {
+        continue;
+      }
+      merged.add(new Profile.DelegationTargetRule(name, delegatableTools, java.util.Set.of()));
+    }
+    return List.copyOf(merged);
   }
 
   private static List<Profile.DelegationTargetRule> parseDelegationTargets(
-      Object value, String agentName) {
+      Object value, String agentName, boolean nested) {
     if (!(value instanceof List<?> list)) {
       return List.of();
     }
@@ -515,7 +548,7 @@ public class AgentLoader {
       }
       java.util.LinkedHashSet<String> allowedTools =
           new java.util.LinkedHashSet<>(asTextList(ruleMap.get(KEY_DELEGATION_ALLOWED_TOOLS)));
-      if (allowedTools.contains(Profile.TOOL_DELEGATE_TASK)) {
+      if (!nested && allowedTools.contains(Profile.TOOL_DELEGATE_TASK)) {
         throw new IllegalArgumentException(
             "Agent "
                 + agentName

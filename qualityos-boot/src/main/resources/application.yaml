@@ -561,7 +561,22 @@ qualityos:
   # --- 沙箱白名单管理接口（008-sandbox-whitelist-admin）---
   # 等价 root 权限：可以加任意目录、任意解释器。默认开启（产品决策），必须只绑回环
   # 或置于认证反向代理之后；不需要时设为 false，该路径即不存在（404）。
+  # shell 是 071 的命令执行后端，与 admin 白名单管理无关。默认 local，不改既有进程语义。
   sandbox:
+    shell:
+      backend: local
+      docker:
+        binary: docker
+        image-allowlist: []
+        default-image: ""
+        cpus: "1.0"
+        memory: "512m"
+        pids-limit: 128
+        user: "65534:65534"
+        tmpfs-size: "64m"
+        default-network: "none"
+        env-networks:
+          "[order:fat]": "qos-net-order-fat"
     admin:
       enabled: true
 

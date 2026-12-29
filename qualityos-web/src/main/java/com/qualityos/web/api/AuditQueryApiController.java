@@ -1,5 +1,7 @@
 package com.qualityos.web.api;
 
+import com.qualityos.core.delegation.WorkOrder;
+import com.qualityos.core.delegation.WorkOrderStore;
 import com.qualityos.core.run.RunAuditReader;
 import com.qualityos.core.run.SessionAuditReader;
 import com.qualityos.core.run.SessionAuditReader.AuditPage;
@@ -19,6 +21,7 @@ import com.qualityos.web.api.dto.SessionAuditView;
 import com.qualityos.web.api.dto.ToolAuditSliceView;
 import com.qualityos.web.api.dto.ToolInvocationAuditView;
 import com.qualityos.web.api.dto.TraceAuditView;
+import com.qualityos.web.api.dto.WorkOrderView;
 import com.qualityos.web.common.ApiResponse;
 import com.qualityos.web.error.ResourceNotFoundException;
 import edu.umd.cs.findbugs.annotations.SuppressFBWarnings;
@@ -26,10 +29,14 @@ import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.RequestParam;
@@ -65,12 +72,25 @@ public class AuditQueryApiController {
   private final SessionManager sessionManager;
   private final AccessAuthorizer authorizer;
   private final SessionAuditReader auditReader;
+  private final ObjectProvider<WorkOrderStore> workOrderStore;
 
+  /** 既有测试装配：不查工单。 */
   public AuditQueryApiController(
       SessionManager sessionManager, AccessAuthorizer authorizer, SessionAuditReader auditReader) {
+    this(sessionManager, authorizer, auditReader, null);
+  }
+
+  /** 071：可选注入工单存储。没有存储时 {@code workOrders} 为空，审计切片行为不变。 */
+  @Autowired
+  public AuditQueryApiController(
+      SessionManager sessionManager,
+      AccessAuthorizer authorizer,
+      SessionAuditReader auditReader,
+      ObjectProvider<WorkOrderStore> workOrderStore) {
     this.sessionManager = sessionManager;
     this.authorizer = authorizer;
     this.auditReader = auditReader;
+    this.workOrderStore = workOrderStore;
   }
 
   /**
@@ -187,7 +207,27 @@ public class AuditQueryApiController {
         visibleTools.items().size());
     return ApiResponse.ok(
         new TraceAuditView(
-            traceId, toLlmSlice(visibleLlm), toToolSlice(visibleTools), toUsage(usage)));
+            traceId,
+            toLlmSlice(visibleLlm),
+            toToolSlice(visibleTools),
+            toUsage(usage),
+            visibleWorkOrders(principal, traceId, visibility)));
+  }
+
+  /** 同一 trace 的工单，只保留父会话对当前主体可见的那些。 */
+  private List<WorkOrderView> visibleWorkOrders(
+      Principal principal, String traceId, Map<String, Boolean> visibility) {
+    WorkOrderStore store = workOrderStore == null ? null : workOrderStore.getIfAvailable();
+    if (store == null || traceId == null || traceId.isBlank()) {
+      return List.of();
+    }
+    List<WorkOrderView> views = new ArrayList<>();
+    for (WorkOrder order : store.findByTraceId(traceId)) {
+      if (visible(principal, order.parentSessionId(), visibility)) {
+        views.add(WorkOrderView.from(order));
+      }
+    }
+    return List.copyOf(views);
   }
 
   /** 主体可见性：无法判定归属（会话不存在、试跑会话）或不可见的会话一律判 false。 */

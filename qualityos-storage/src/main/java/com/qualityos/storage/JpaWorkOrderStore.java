@@ -110,6 +110,19 @@ public class JpaWorkOrderStore implements WorkOrderStore {
   }
 
   @Override
+  public List<WorkOrder> findByTraceId(String traceId) {
+    if (traceId == null || traceId.isBlank()) {
+      return List.of();
+    }
+    List<WorkOrderEntity> rows = repository.findByTraceIdOrderByCreatedAtAsc(traceId);
+    List<WorkOrder> result = new ArrayList<>(rows.size());
+    for (WorkOrderEntity row : rows) {
+      result.add(toDomain(row));
+    }
+    return List.copyOf(result);
+  }
+
+  @Override
   public List<WorkOrder> findByChildSessionId(String childSessionId) {
     List<WorkOrderEntity> rows = repository.findByChildSessionIdOrderByCreatedAtAsc(childSessionId);
     List<WorkOrder> result = new ArrayList<>(rows.size());
@@ -178,6 +191,11 @@ public class JpaWorkOrderStore implements WorkOrderStore {
     entity.setChildRunId(order.childRunId());
     entity.setChildSessionId(order.childSessionId());
     entity.setSourceWorkOrderId(order.sourceWorkOrderId());
+    entity.setDelegationChainJson(writeTools(order.delegationChain()));
+    entity.setExecutionBackend(
+        order.executionBackend() == null || order.executionBackend().isBlank()
+            ? "local"
+            : order.executionBackend());
     entity.setIdempotencyKey(order.idempotencyKey());
     entity.setRequestFingerprint(order.requestFingerprint());
     entity.setParentProfileName(order.parentProfileName());
@@ -236,7 +254,9 @@ public class JpaWorkOrderStore implements WorkOrderStore {
         entity.getStartedAt(),
         entity.getFinishedAt(),
         entity.getUpdatedAt(),
-        entity.getSourceWorkOrderId());
+        entity.getSourceWorkOrderId(),
+        readTools(entity.getDelegationChainJson()),
+        entity.getExecutionBackend());
   }
 
   private static String writeTools(List<String> tools) {

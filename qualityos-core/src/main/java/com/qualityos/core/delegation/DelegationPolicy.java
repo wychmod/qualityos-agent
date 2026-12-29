@@ -79,7 +79,32 @@ public final class DelegationPolicy {
     return List.copyOf(chain);
   }
 
-  /** v1 硬限 1 层：当前运行已是子运行（depth >= maxDepth）即拒绝再委派。 */
+  /**
+   * 生效深度：Profile {@code maxDepth} 为空时用全局值，否则取二者较小值，再夹到 {@code 0..2}。
+   *
+   * <p>运维上限（yaml {@code max-depth}）压过 Profile。Profile 写成 2 也不能突破 yaml 的 1。
+   */
+  public static int effectiveMaxDepth(Profile parent, DelegationSettings settings) {
+    int ceiling = settings == null ? 1 : settings.maxDepth();
+    Integer profileCap =
+        parent == null || parent.delegation() == null ? null : parent.delegation().maxDepth();
+    int chosen = profileCap == null ? ceiling : Math.min(ceiling, profileCap);
+    if (chosen < 0) {
+      return 0;
+    }
+    return Math.min(chosen, Profile.DelegationConfig.MAX_EXPLICIT_DEPTH);
+  }
+
+  /** 祖先层数已经达到生效上限时拒绝再委派。 */
+  public static void requireEffectiveDepth(int ancestorCount, int effectiveMaxDepth) {
+    if (ancestorCount >= effectiveMaxDepth) {
+      throw new DelegationConflictException(
+          DelegationRejectionReason.DEPTH_LIMIT_EXCEEDED,
+          "委派深度已达上限 " + effectiveMaxDepth + "，当前运行不能再派工");
+    }
+  }
+
+  /** v1 硬限：当前运行已是子运行（depth >= maxDepth）即拒绝再委派。单测仍覆盖这条全局口径。 */
   public static void requireDepth(int currentDepth, DelegationSettings settings) {
     int maxDepth = settings == null ? 1 : settings.maxDepth();
     if (currentDepth >= maxDepth) {
@@ -161,20 +186,115 @@ public final class DelegationPolicy {
       boolean interactionAllowed,
       DelegationSettings settings,
       boolean workspaceAvailable) {
+    return resolveGrant(
+        parent,
+        target,
+        rule,
+        request,
+        catalog,
+        interactionAllowed,
+        settings,
+        workspaceAvailable,
+        null,
+        Integer.MAX_VALUE,
+        1);
+  }
+
+  /**
+   * 三方交集的完整口径。
+   *
+   * @param callerTools 调用方本次可直调的工具；{@code null} 表示不额外收窄（既有测试口径）
+   * @param nextDepth 即将创建的工单深度（祖先数 + 1）
+   * @param effectiveMaxDepth 生效深度上限；只有 {@code nextDepth < effectiveMaxDepth} 才把委派工具放进子授权
+   */
+  public static DelegationGrant resolveGrant(
+      Profile parent,
+      Profile target,
+      Profile.DelegationTargetRule rule,
+      WorkOrderRequest request,
+      ToolCatalog catalog,
+      boolean interactionAllowed,
+      DelegationSettings settings,
+      boolean workspaceAvailable,
+      Set<String> callerTools,
+      int nextDepth,
+      int effectiveMaxDepth) {
     Set<String> parentDelegatable =
         rule == null ? parent.delegation().delegatableTools() : rule.allowedTools();
     Set<String> targetDeclared = new LinkedHashSet<>(target.allDeclaredTools());
-    Set<String> requested =
-        request.requestedTools().isEmpty()
-            ? new LinkedHashSet<>(parentDelegatable)
-            : new LinkedHashSet<>(request.requestedTools());
+    Set<String> requested = requestedNames(request, parentDelegatable);
     boolean writeGate = settings != null && settings.parallelWriteEnabled();
-    boolean writesPermitted = writeGate && workspaceAvailable;
+    ToolAdmission admission =
+        admitTools(
+            requested,
+            callerTools,
+            parentDelegatable,
+            targetDeclared,
+            catalog,
+            interactionAllowed,
+            writeGate,
+            writeGate && workspaceAvailable,
+            nextDepth < effectiveMaxDepth);
+    if (admission.blockedWrites() > 0) {
+      throw new DelegationConflictException(
+          DelegationRejectionReason.WRITE_REQUIRES_TASK_WORKSPACE,
+          "已开启并行写入门禁（qualityos.delegation.parallel-write-enabled=true），"
+              + "但本次派发没有可用的 025 任务工作区（服务未装配或无法确定属主），写工具已拒绝");
+    }
+    if (admission.effective().isEmpty()) {
+      throw new DelegationConflictException(
+          DelegationRejectionReason.NO_EFFECTIVE_TOOLS,
+          "本次工单没有可用的只读工具交集（父可委派池 ∩ 目标声明 ∩ 工单请求 ∩ 目录可用）");
+    }
+    Set<String> allowedFields =
+        rule == null ? new LinkedHashSet<>(request.taskData().keySet()) : rule.allowedDataFields();
+    return new DelegationGrant(
+        parent.name(),
+        target.name(),
+        parentDelegatable,
+        targetDeclared,
+        requested,
+        admission.effective(),
+        allowedFields,
+        !admission.writeIncluded(),
+        interactionAllowed,
+        null);
+  }
+
+  private static Set<String> requestedNames(
+      WorkOrderRequest request, Set<String> parentDelegatable) {
+    if (request.requestedTools().isEmpty()) {
+      return new LinkedHashSet<>(parentDelegatable);
+    }
+    return new LinkedHashSet<>(request.requestedTools());
+  }
+
+  /** 深度未用尽时才保留委派工具（拆开复合条件，避开 P3C）。 */
+  private static boolean skipBecauseDepth(boolean nestedDelegation, String name) {
+    if (nestedDelegation) {
+      return false;
+    }
+    return Profile.TOOL_DELEGATE_TASK.equals(name) || Profile.TOOL_QUERY_WORK_ORDER.equals(name);
+  }
+
+  private static ToolAdmission admitTools(
+      Set<String> requested,
+      Set<String> callerTools,
+      Set<String> parentDelegatable,
+      Set<String> targetDeclared,
+      ToolCatalog catalog,
+      boolean interactionAllowed,
+      boolean writeGate,
+      boolean writesPermitted,
+      boolean nestedDelegation) {
     Set<String> effective = new LinkedHashSet<>();
     boolean writeIncluded = false;
     int blockedWrites = 0;
     for (String name : requested) {
-      if (Profile.TOOL_DELEGATE_TASK.equals(name) || Profile.TOOL_QUERY_WORK_ORDER.equals(name)) {
+      if (callerTools != null && !callerTools.contains(name)) {
+        continue;
+      }
+      if (skipBecauseDepth(nestedDelegation, name)) {
         continue;
       }
       if (!parentDelegatable.contains(name) || !targetDeclared.contains(name)) {
@@ -202,31 +322,10 @@ public final class DelegationPolicy {
         }
       }
     }
-    if (blockedWrites > 0) {
-      throw new DelegationConflictException(
-          DelegationRejectionReason.WRITE_REQUIRES_TASK_WORKSPACE,
-          "已开启并行写入门禁（qualityos.delegation.parallel-write-enabled=true），"
-              + "但本次派发没有可用的 025 任务工作区（服务未装配或无法确定属主），写工具已拒绝");
-    }
-    if (effective.isEmpty()) {
-      throw new DelegationConflictException(
-          DelegationRejectionReason.NO_EFFECTIVE_TOOLS,
-          "本次工单没有可用的只读工具交集（父可委派池 ∩ 目标声明 ∩ 工单请求 ∩ 目录可用）");
-    }
-    Set<String> allowedFields =
-        rule == null ? new LinkedHashSet<>(request.taskData().keySet()) : rule.allowedDataFields();
-    return new DelegationGrant(
-        parent.name(),
-        target.name(),
-        parentDelegatable,
-        targetDeclared,
-        requested,
-        effective,
-        allowedFields,
-        !writeIncluded,
-        interactionAllowed,
-        null);
+    return new ToolAdmission(effective, writeIncluded, blockedWrites);
   }
+
+  private record ToolAdmission(Set<String> effective, boolean writeIncluded, int blockedWrites) {}
 
   /** 按白名单过滤任务数据：跨 Agent 时只透传命中字段，其余剔除（绝不附带父会话历史）。 */
   public static Map<String, Object> filterTaskData(

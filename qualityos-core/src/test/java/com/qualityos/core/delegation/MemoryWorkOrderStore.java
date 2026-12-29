@@ -92,6 +92,21 @@ public final class MemoryWorkOrderStore implements WorkOrderStore {
   }
 
   @Override
+  public List<WorkOrder> findByTraceId(String traceId) {
+    if (traceId == null || traceId.isBlank()) {
+      return List.of();
+    }
+    List<WorkOrder> result = new ArrayList<>();
+    for (WorkOrder row : rows.values()) {
+      if (traceId.equals(row.traceId())) {
+        result.add(row);
+      }
+    }
+    result.sort((a, b) -> a.createdAt().compareTo(b.createdAt()));
+    return List.copyOf(result);
+  }
+
+  @Override
   public boolean markRunning(String workOrderId, Instant startedAt, Instant updatedAt) {
     return cas(workOrderId, WorkOrderStatus.CREATED, WorkOrderStatus.RUNNING, startedAt, updatedAt);
   }
@@ -158,7 +173,9 @@ public final class MemoryWorkOrderStore implements WorkOrderStore {
             current.startedAt(),
             finishedAt,
             finishedAt,
-            current.sourceWorkOrderId()));
+            current.sourceWorkOrderId(),
+            current.delegationChain(),
+            current.executionBackend()));
     return true;
   }
 
@@ -204,7 +221,9 @@ public final class MemoryWorkOrderStore implements WorkOrderStore {
             startedAt == null ? current.startedAt() : startedAt,
             current.finishedAt(),
             updatedAt,
-            current.sourceWorkOrderId()));
+            current.sourceWorkOrderId(),
+            current.delegationChain(),
+            current.executionBackend()));
     return true;
   }
 }

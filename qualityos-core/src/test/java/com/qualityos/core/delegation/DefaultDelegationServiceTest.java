@@ -684,6 +684,11 @@ class DefaultDelegationServiceTest {
           totalTokens,
           finishedAt);
     }
+
+    @Override
+    public List<WorkOrder> findByTraceId(String traceId) {
+      return delegate.findByTraceId(traceId);
+    }
   }
 
   // ---------------------------------------------------------------- TC-023-03
