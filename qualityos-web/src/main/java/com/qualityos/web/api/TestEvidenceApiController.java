@@ -86,8 +86,13 @@ public class TestEvidenceApiController {
   /** 列表条数上限。 */
   private static final int MAX_LIMIT = 100;
 
-  /** 单条证据的体积上限（与 034 的受管文件上限一致）。 */
-  private static final long MAX_EVIDENCE_BYTES = 64L * 1024L * 1024L;
+  /** 单条证据的体积上限：与 Spring multipart 的 25MB 单文件上限保持一致。 */
+  public static final long MAX_EVIDENCE_BYTES = 25L * 1024L * 1024L;
+
+  /** buildId / caseId / mime 的列宽上限（与 V27 表结构一致，避免 PostgreSQL 超长 500 与孤儿行）。 */
+  private static final int MAX_LABEL_LENGTH = 128;
+
+  private static final int MAX_MIME_LENGTH = 128;
 
   /** 浏览器对未知类型上传时的缺省 MIME：视为「未声明」，回落证据类型的缺省值。 */
   private static final String GENERIC_MIME = "application/octet-stream";
@@ -192,8 +197,8 @@ public class TestEvidenceApiController {
   /**
    * 登记一条永久测试证据。
    *
-   * <p>顺序：认证 → 作用域对账 → 证据类型 → 可选 {@code runId} 的对象级授权 → 读字节 → 落 blob → 登记 034 产物 →
-   * 登记证据行。任何一步失败都不留半条记录（blob 已写而登记失败时删掉刚写的对象）。
+   * <p>顺序：认证 → 作用域对账 → 证据类型 → 可选 {@code runId} 的对象级授权 → 元数据校验 → 读字节 → 落 blob → 登记 034 产物 →
+   * 登记证据行。任何一步失败都不留半条记录（blob 已写而登记失败时删掉刚写的对象，并清理已提交的产物行）。
    */
   @PostMapping(consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
   public ResponseEntity<ApiResponse<TestEvidenceView>> upload(
@@ -216,14 +221,24 @@ public class TestEvidenceApiController {
       if (requestedRun != null) {
         requireRunAccess(principal, requestedRun);
       }
+      String normalizedBuildId = validateOptionalLabel(buildId, "buildId", MAX_LABEL_LENGTH);
+      String normalizedCaseId = validateOptionalLabel(caseId, "caseId", MAX_LABEL_LENGTH);
+      String mimeType = validateMime(resolveMime(file, type));
       byte[] bytes = readBytes(file);
-      String mimeType = resolveMime(file, type);
       String evidenceId = ArtifactIds.newEvidenceId();
       String blobKey = blobKeyOf(scope, evidenceId);
       ArtifactBlobStore.PutResult put = blobStore.put(blobKey, bytes, mimeType);
       TestEvidence saved =
           registerEvidence(
-              scope, requestedRun, buildId, caseId, type, mimeType, evidenceId, blobKey, put);
+              scope,
+              requestedRun,
+              normalizedBuildId,
+              normalizedCaseId,
+              type,
+              mimeType,
+              evidenceId,
+              blobKey,
+              put);
       LOG.info(
           "测试证据已登记：evidenceId={} type={} bytes={} buildId={}",
           safe(saved.evidenceId()),
@@ -246,9 +261,53 @@ public class TestEvidenceApiController {
       throw new IllegalArgumentException("证据文件读取失败");
     }
     if (bytes.length > MAX_EVIDENCE_BYTES) {
-      throw new IllegalArgumentException("证据文件超过单文件上限（64 MiB）");
+      throw new IllegalArgumentException("证据文件超过单文件上限（25 MiB）");
     }
     return bytes;
+  }
+
+  /** buildId / caseId：可空，去空白后不得超过列宽且不得包含控制字符。 */
+  private static String validateOptionalLabel(String value, String field, int maxLength) {
+    String normalized = blankToNull(value);
+    if (normalized == null) {
+      return null;
+    }
+    if (normalized.length() > maxLength) {
+      throw new IllegalArgumentException(field + " 不能超过 " + maxLength + " 个字符");
+    }
+    for (int i = 0; i < normalized.length(); i++) {
+      char ch = normalized.charAt(i);
+      if (ch < 0x20 || ch == 0x7F) {
+        throw new IllegalArgumentException(field + " 不能包含控制字符");
+      }
+    }
+    return normalized;
+  }
+
+  /** MIME：必须是合法 MediaType、不超过列宽且不含控制字符（防止 CRLF 注入与 PostgreSQL 超长 500）。 */
+  private static String validateMime(String value) {
+    if (value == null || value.isBlank()) {
+      throw new IllegalArgumentException("MIME 类型不能为空");
+    }
+    String normalized = value.trim();
+    if (normalized.length() > MAX_MIME_LENGTH) {
+      throw new IllegalArgumentException("MIME 类型不能超过 " + MAX_MIME_LENGTH + " 个字符");
+    }
+    for (int i = 0; i < normalized.length(); i++) {
+      char ch = normalized.charAt(i);
+      if (ch < 0x20 || ch == 0x7F) {
+        throw new IllegalArgumentException("MIME 类型不能包含控制字符");
+      }
+    }
+    try {
+      MediaType parsed = MediaType.parseMediaType(normalized);
+      if (parsed.getType().isBlank() || parsed.getSubtype().isBlank()) {
+        throw new IllegalArgumentException("MIME 类型非法");
+      }
+    } catch (org.springframework.http.InvalidMediaTypeException invalid) {
+      throw new IllegalArgumentException("MIME 类型非法");
+    }
+    return normalized;
   }
 
   /**
@@ -268,7 +327,7 @@ public class TestEvidenceApiController {
       ArtifactBlobStore.PutResult put) {
     String sourceRunId =
         requestedRun == null ? TestEvidence.SENTINEL_SOURCE_RUN_PREFIX + evidenceId : requestedRun;
-    boolean artifactRegistered = false;
+    String registeredArtifactId = null;
     try {
       TemporaryArtifact artifact =
           artifactStore.insert(
@@ -293,16 +352,16 @@ public class TestEvidenceApiController {
                   null,
                   ArtifactRetentionMode.PERMANENT),
               List.of());
-      artifactRegistered = true;
+      registeredArtifactId = artifact.artifactId();
       return evidenceStore.insert(
           new TestEvidence(
               evidenceId,
-              artifact.artifactId(),
+              registeredArtifactId,
               scope.projectId(),
               scope.env(),
               requestedRun,
-              blankToNull(buildId),
-              blankToNull(caseId),
+              buildId,
+              caseId,
               type,
               mimeType,
               put.sizeBytes(),
@@ -311,9 +370,15 @@ public class TestEvidenceApiController {
               blobKey,
               clock.instant()));
     } catch (RuntimeException failed) {
-      if (!artifactRegistered) {
-        discardBlob(blobKey);
+      // 无论失败发生在产物行之前还是证据行，都必须回滚已写 blob；产物行已提交时还要删掉该行。
+      if (registeredArtifactId != null) {
+        try {
+          artifactStore.remove(registeredArtifactId);
+        } catch (RuntimeException cleanupFailure) {
+          LOG.warn("证据产物行回滚失败（留下一条孤立产物行）：artifactId={}", safe(registeredArtifactId));
+        }
       }
+      discardBlob(blobKey);
       throw failed;
     }
   }

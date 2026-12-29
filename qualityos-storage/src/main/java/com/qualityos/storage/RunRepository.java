@@ -126,13 +126,16 @@ public interface RunRepository extends JpaRepository<RunEntity, String> {
       """)
   List<RunEntity> findRunningWithStaleHeartbeat(Instant cutoff);
 
-  /** PRD-Q05：终态且带回调地址的运行（启动补偿扫描）。 */
+  /** PRD-Q05：终态、带回调地址且尚未有投递记录的运行（启动补偿分页扫描）。 */
   @Query(
       """
       select r from RunEntity r
       where r.callbackUrl is not null
         and r.status in ('COMPLETED', 'FAILED', 'TIMED_OUT', 'CANCELLED')
-      order by r.finishedAt asc
+        and not exists (
+            select 1 from WebhookDeliveryEntity d where d.runId = r.runId
+        )
+      order by r.finishedAt asc, r.runId asc
       """)
   List<RunEntity> findTerminalWithCallback(PageRequest pageRequest);
 }

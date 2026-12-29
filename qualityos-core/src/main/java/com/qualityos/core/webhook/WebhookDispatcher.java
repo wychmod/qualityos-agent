@@ -237,9 +237,8 @@ public final class WebhookDispatcher implements AutoCloseable {
       }
     } catch (IllegalStateException unconfigured) {
       // 未配置签名密钥：这是部署错误，重试一万次也不会好。直接判死信并把原因写清楚。
-      settleFailure(
+      settleDeadLetter(
           delivery,
-          null,
           unconfigured.getMessage() == null
               ? "SIGNING_SECRET_NOT_CONFIGURED"
               : unconfigured.getMessage());
@@ -248,11 +247,10 @@ public final class WebhookDispatcher implements AutoCloseable {
       settleSandboxDenied(delivery, WebhookSandboxDeniedException.REASON_CODE);
       return;
     }
-    HttpResponse<String> response;
+    HttpResponse<Void> response;
     try {
-      response =
-          httpClient.send(
-              builder.build(), HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+      // 响应体不参与判定，直接丢弃，避免对端返回超大正文时把内存吃满。
+      response = httpClient.send(builder.build(), HttpResponse.BodyHandlers.discarding());
     } catch (IOException network) {
       settleFailure(delivery, null, describe(network));
       return;
@@ -289,6 +287,28 @@ public final class WebhookDispatcher implements AutoCloseable {
       return;
     }
     settleFailure(delivery, Integer.valueOf(status), "HTTP_" + status);
+  }
+
+  /** 直接死信：不可自愈的部署/配置错误不消耗重试预算。 */
+  private void settleDeadLetter(WebhookDelivery delivery, String reason) {
+    Instant now = clock.instant();
+    int attempt = delivery.attemptCount() + 1;
+    String error = safe(reason);
+    store.settle(
+        delivery.deliveryId(),
+        delivery.attemptCount(),
+        WebhookDeliveryStatus.DISPATCHING,
+        WebhookDeliveryStatus.DEAD_LETTER,
+        attempt,
+        null,
+        null,
+        error,
+        now);
+    LOG.warn(
+        "Webhook 直接进入死信：deliveryId={} attempt={} reason={}",
+        safe(delivery.deliveryId()),
+        Integer.toString(attempt),
+        error);
   }
 
   /** 失败结算：还有次数就退避重试，用尽则进死信。 */

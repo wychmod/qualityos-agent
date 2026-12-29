@@ -225,8 +225,8 @@ public final class AsyncRunService {
       executor.execute(snapshot.wrapRunnable(task));
     } catch (RejectedExecutionException rejected) {
       permit.release();
-      // 执行器拒绝（停机 / 饱和）：运行已落 ACCEPTED，必须收敛成失败，否则它会挂到截止时间被误判成 TIMED_OUT。
-      coordinator.fail(runId, rejected);
+      // 执行器拒绝（停机 / 饱和）：受理尚未真正开始，回滚刚落的运行行，避免返回 429 前留下 FAILED 运行并触发回调。
+      coordinator.discardAccepted(runId);
       throw new AsyncRunThrottledException("异步执行器暂不可用，请稍后重试", RETRY_AFTER_SECONDS, "executor");
     }
     LOG.info(

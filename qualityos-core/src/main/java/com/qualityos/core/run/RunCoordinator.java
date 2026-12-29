@@ -681,6 +681,23 @@ public final class RunCoordinator implements AutoCloseable {
     return Duration.ofMillis(Math.max(1L, remainingMs));
   }
 
+  /**
+   * PRD-Q05：回滚一次刚受理但尚未开始执行的异步运行（执行器拒绝时用）。
+   *
+   * <p>只清理活跃句柄与持久化行，<b>不</b>写 FAILED 终态、<b>不</b>触发回调；返回 429 前不应留下任何运行痕迹。
+   */
+  public boolean discardAccepted(String runId) {
+    if (runId == null || runId.isBlank()) {
+      return false;
+    }
+    ActiveRun run = active.remove(runId);
+    if (run != null) {
+      checkpointSessions.remove(runId);
+      run.done.countDown();
+    }
+    return store.delete(runId);
+  }
+
   /** 发布 seq=1 的已接受事件。重复调用无效果。 */
   public void publishAccepted(String runId) {
     ActiveRun run = required(runId);

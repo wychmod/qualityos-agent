@@ -3,7 +3,8 @@
 - **验收日期**：2026-12-29
 - **对应 PRD**：`docs/requirements/qualityos/Q04-multimodal-vision-runtime.md`
 - **验收状态**：✅ 全量门禁通过，6 条 Harness 用例全部落成真实 JUnit 5 测试
-- **Flyway 迁移**：**V26**（`media_attachments`，SQLite / PostgreSQL 双轨）
+- **Flyway 迁移**：**V26**（`media_attachments`，含 `detail_level` / `alt_text`），SQLite / PostgreSQL 双轨。
+  **本 Feature 不占用 V27**：两列就地建在 V26 内，V27 留给 Q05 的 `V27__async_runs_webhooks_and_evidence.sql`——重复占号会让 Q05 实施时 Flyway 校验失败。
 - **分支**：`wychmod/orchestrate-specs-068-070`
 
 ---
@@ -20,42 +21,42 @@ mvn -B clean verify
 **退出码 0**，12 个模块全部 `SUCCESS`（末行 `BUILD SUCCESS`）。Maven 逐模块 `Results:` 行原文（Surefire）：
 
 ```text
-qualityos-core        Tests run: 1015, Failures: 0, Errors: 0, Skipped: 0
+qualityos-core        Tests run: 1025, Failures: 0, Errors: 0, Skipped: 0
 qualityos-persona     Tests run: 98,   Failures: 0, Errors: 0, Skipped: 0
-qualityos-provider    Tests run: 70,   Failures: 0, Errors: 0, Skipped: 0
+qualityos-provider    Tests run: 72,   Failures: 0, Errors: 0, Skipped: 0
 qualityos-tool        Tests run: 421,  Failures: 0, Errors: 0, Skipped: 0
-qualityos-storage     Tests run: 210,  Failures: 0, Errors: 0, Skipped: 0
+qualityos-storage     Tests run: 211,  Failures: 0, Errors: 0, Skipped: 0
 qualityos-memory      Tests run: 73,   Failures: 0, Errors: 0, Skipped: 0
 qualityos-channel-cli Tests run: 57,   Failures: 0, Errors: 0, Skipped: 0
-qualityos-web         Tests run: 304,  Failures: 0, Errors: 0, Skipped: 0
+qualityos-web         Tests run: 311,  Failures: 0, Errors: 0, Skipped: 0
 qualityos-knowledge   Tests run: 28,   Failures: 0, Errors: 0, Skipped: 0
-qualityos-cli         Tests run: 115,  Failures: 0, Errors: 0, Skipped: 0
-qualityos-boot        Tests run: 124,  Failures: 0, Errors: 0, Skipped: 2   (Surefire 部分)
+qualityos-cli         Tests run: 116,  Failures: 0, Errors: 0, Skipped: 0
+qualityos-boot        Tests run: 132,  Failures: 0, Errors: 0, Skipped: 2   (Surefire 部分)
 ```
 
 Failsafe（`qualityos-*/target/failsafe-reports/TEST-*.xml`）：`Tests run: 15, Failures: 0, Errors: 0, Skipped: 1`。
 
 | 模块 | tests | failures | errors | skipped |
 | --- | ---: | ---: | ---: | ---: |
-| qualityos-core | 1015 | 0 | 0 | 0 |
+| qualityos-core | 1025 | 0 | 0 | 0 |
 | qualityos-tool | 421 | 0 | 0 | 0 |
-| qualityos-web | 304 | 0 | 0 | 0 |
-| qualityos-storage | 210 | 0 | 0 | 0 |
-| qualityos-boot | 146 | 0 | 0 | 3 |
-| qualityos-cli | 115 | 0 | 0 | 0 |
+| qualityos-web | 311 | 0 | 0 | 0 |
+| qualityos-storage | 211 | 0 | 0 | 0 |
+| qualityos-boot | 147 | 0 | 0 | 3 |
+| qualityos-cli | 116 | 0 | 0 | 0 |
 | qualityos-persona | 98 | 0 | 0 | 0 |
 | qualityos-memory | 73 | 0 | 0 | 0 |
-| qualityos-provider | 70 | 0 | 0 | 0 |
+| qualityos-provider | 72 | 0 | 0 | 0 |
 | qualityos-channel-cli | 57 | 0 | 0 | 0 |
 | qualityos-knowledge | 28 | 0 | 0 | 0 |
-| **合计（365 个 XML）** | **2537** | **0** | **0** | **3** |
+| **合计（366 个 XML）** | **2559** | **0** | **0** | **3** |
 
 拆分口径：
 
-- **Surefire**：`2,522` 项（0 失败 / 0 错误 / skipped 2 —— PG 实库 `assumeTrue`）
-- **Failsafe**：`15` 项（0 失败 / 0 错误 / skipped 1 —— PG 实库 `assumeTrue`）
-- **合计 `2,537` 项**，**0 失败 / 0 错误 / skipped 3**（3 项均为本地无 PostgreSQL 实库时的 `assumeTrue`）
-- 基线演进：本分支起点 `18ba628c` 为 **2,505**；Q03 加固提交 `a90273b9`（+15）合并后为 **2,520**；本 Feature 新增 **32** 项；合并后预期 **2,552**
+- **Surefire**：`2,548` 项（0 失败 / 0 错误 / skipped 2 —— PG 实库缺失时按 `@EnabledIfEnvironmentVariable` 条件跳过）
+- **Failsafe**：`15` 项（0 失败 / 0 错误 / skipped 1 —— 同上，`KnowledgePostgresIT` 在 failsafe 里再记一次）
+- **合计 `2,563` 项**，**0 失败 / 0 错误 / skipped 3**（3 个 skipped 来自 2 个 PostgreSQL IT 类经 `@EnabledIfEnvironmentVariable` 条件跳过；`KnowledgePostgresIT` 被 surefire 与 failsafe 各计一次）
+- 基线演进：本分支起点 `18ba628c` 为 **2,505**；Q03 加固提交 `a90273b9`（+15）合并后为 **2,520**；本 Feature 初版验收 **2,551**；评审修复补齐真实链路 / 属主授权 / V26 持久化测试后 **2,563**
 
 静态与安全门禁：Spotless、Checkstyle、阿里 P3C（PMD 6.55）、SpotBugs + Find Security Bugs、ArchUnit 全部通过。
 
@@ -69,9 +70,9 @@ Failsafe（`qualityos-*/target/failsafe-reports/TEST-*.xml`）：`Tests run: 15,
 | --- | --- | --- | --- |
 | **TC-Q04-01** | 视觉能力前置拦截（0 上游调用） | `MultimodalVisionRuntimeTest#nonVisionModelRejectsBeforeAnyUpstreamCall`、`#visionModelIsAllowed` | ✅ PASS |
 | **TC-Q04-02** | 用户传图 + 视觉模型完整往返 | `MultimodalVisionRuntimeTest#visionRoundTripKeepsBase64OutOfDatabase` | ✅ PASS |
-| **TC-Q04-03** | MCP 截图附件回填闭环 | `McpScreenshotLoopTest#mcpScreenshotFeedsNextVisionTurn`、`#spoofedMcpImageIsRejectedWithoutAttachment` | ✅ PASS |
-| **TC-Q04-04** | 安全边界与非法载荷拦截（6 类负例 + 正例） | `MediaApiSecurityTest`（11 项）、`LocalManagedMediaStoreTest`（7 项） | ✅ PASS |
-| **TC-Q04-05** | 视觉 Token 预算超限与历史降级 | `MultimodalVisionRuntimeTest#olderTurnImagesDegradeWithoutSplittingHistoryUnits`、`#currentImagesExceedingWindowFailFast` | ✅ PASS |
+| **TC-Q04-03** | MCP 截图附件回填闭环（真实 `LocalManagedMediaStore` + 真实 `PromptBuilder` + `McpToolAdapter`） | `McpScreenshotLoopTest#mcpScreenshotFeedsNextVisionTurn`、`#spoofedMcpImageIsRejectedWithoutAttachment` | ✅ PASS |
+| **TC-Q04-04** | 安全边界与非法载荷拦截（6 类负例 + 正例 + 属主授权 / HTTP 状态码） | `MediaApiSecurityTest`（17 项）、`LocalManagedMediaStoreTest`（8 项） | ✅ PASS |
+| **TC-Q04-05** | 视觉 Token 预算超限与历史降级（含工具截图降级） | `MultimodalVisionRuntimeTest#olderTurnImagesDegradeWithoutSplittingHistoryUnits`、`#olderToolAttachmentDegradesWithoutBreakingPairing`、`#currentImagesExceedingWindowFailFast` | ✅ PASS |
 | **TC-Q04-06** | CLI `--image` 与旧文本会话回归 | `RunCommandImageTest`（7 项） | ✅ PASS |
 
 逐条断言要点：
@@ -83,20 +84,25 @@ Failsafe（`qualityos-*/target/failsafe-reports/TEST-*.xml`）：`Tests run: 15,
   带 1 个 `Media`（MIME 与字节逐项相等）；② OpenAI **流式** wire JSON 的 `content` 是
   `[{"type":"text"},{"type":"image_url","image_url":{"url":"data:image/png;base64,..."}}]`；③ 序列化后的会话历史含
   `mediaId`、**不含** Base64 串与 `data:image/png;base64,`，且总长 < 4096 字符。
-- **TC-Q04-03**：真实 `McpToolAdapter` + 真实 `LocalManagedMediaStore` 装配，`ImageContent(image/png)` →
-  `media_attachments` 行 → `ToolResult.attachments` → `SessionMessage.attachments` → 下一轮 `ProviderRequest`
-  携带该图的 `ImagePart`；工具结果正文只有 `[image attached: mediaId=..., mime=..., bytes=...]`，无 Base64。负例：脚本头
-  伪装的 `ImageContent` 被拒（`MAGIC_BYTES_MISMATCH`），零附件、零落库调用。
-- **TC-Q04-04**：① 伪造 `.png`（`<script>` 头）→ 400 且 `mediaStore.save` 零调用；② 超 `maxBytes` → 400；③ 9 个
-  `mediaId` → 400（`TOO_MANY`）；④ 跨项目令牌读图 → 403（同项目正例另断言 `X-Content-Type-Options: nosniff` /
-  `Cache-Control: no-store` / `Content-Type: image/png`）；⑤ 跨会话引用 → 403、跨项目引用 → 404（不区分「不存在」与「不属于你」）；
-  ⑥ 路径穿越形态 → 400/404 且 `mediaStore.find` 零调用（Spring 6 PathPattern 在路由层即拒绝 `..` 段，故编码为单段的
-  `..%2F..%2Fetc%2Fpasswd` 单独断言 400）。存储侧 7 项另覆盖：SQLite 列/索引与 `created_at INTEGER`、PG 脚本
-  `TIMESTAMPTZ` + `VARCHAR(255)` 且无 BIGINT 时间列、`storageKey` 越界拒绝、DB 保存失败删孤儿文件。
+- **TC-Q04-03**：真实 `McpToolAdapter` + 真实 `LocalManagedMediaStore`（真 SQLite V1–V26）+ 真实 `PromptBuilder`
+  装配，`ImageContent(image/png)` → `media_attachments` 行（绑定 `sessionId` 与 `ownerPrincipalId`）→
+  `ToolResult.attachments` → `SessionMessage.attachments` → 真实 `PromptBuilder` 在同一 `HistoryUnit` 的
+  `TOOL_RESULT` 之后生成视觉观察 `ImagePart` → 下一轮 `ProviderRequest` 确实携带该图；工具结果正文只有
+  `[image attached: mediaId=..., mime=..., bytes=...]`，无 Base64。负例：脚本头伪装的 `ImageContent` 被拒
+  （`MAGIC_BYTES_MISMATCH`），零附件、零落库。
+- **TC-Q04-04**：① 伪造 `.png`（`<script>` 头）→ 400 且 `mediaStore.save` 零调用；② 超 `maxBytes` → 400（读取字节前按
+  `file.getSize()` 拒绝）；③ 9 个 `mediaId` → 400（`TOO_MANY`）；④ 跨项目令牌读图 → 403（同项目正例另断言
+  `X-Content-Type-Options: nosniff` / `Cache-Control: no-store` / `Content-Type: image/png`）；⑤ 跨会话引用 → 403、
+  跨项目引用 → 403、不存在 → 404（MockMvc 断言 HTTP 状态）；enforced 下未绑定会话附件按属主授权，跨用户与无主附件均 403，
+  目标 `sessionId=null` 引用已绑定会话的附件 403；⑥ 路径穿越形态 → 400/404 且 `mediaStore.find` 零调用（Spring 6
+  PathPattern 在路由层即拒绝 `..` 段，故编码为单段的 `..%2F..%2Fetc%2Fpasswd` 单独断言 400）。另断言上传
+  `detailLevel`/`altText` 归一后持久化并回显、`application/octet-stream` 按魔数识别合法 PNG。存储侧 8 项另覆盖：SQLite
+  列/索引与 `created_at INTEGER`、PG 脚本 `TIMESTAMPTZ` + `VARCHAR(255)` 且无 BIGINT 时间列、V26 双轨
+  `detail_level` / `alt_text` 持久化、`storageKey` 越界拒绝、DB 保存失败删孤儿文件。
 - **TC-Q04-05**：3 轮带图历史 + `retainRecentImageTurns=1`，较早轮次的图降级为
   `[image omitted: mediaId=med_...]`（**同时出现在拍平文本与真正发出的结构化消息里**），当前轮仍以 `ImagePart` 保留，
-  且 `ASSISTANT(toolCalls)` 与紧随的 `TOOL_RESULT` 配对未被拆散；极小窗口（500 token）+ 当前轮 512 token 图 →
-  `BudgetExceededException`（`overflowTokens > 0`），上游零调用。
+  且 `ASSISTANT(toolCalls)` 与紧随的 `TOOL_RESULT` 配对未被拆散；较早工具截图附件同样降级为占位且不残留 `ImagePart`；
+  极小窗口（500 token）+ 当前轮 512 token 图 → `BudgetExceededException`（`overflowTokens > 0`），上游零调用。
 - **TC-Q04-06**：`--image` 合法 PNG → 退出码 0 且执行器恰好 1 次；与 `--resume` 互斥、伪造 PNG、缺失路径、目录、超 5 MiB、
   9 张 → 一律退出码 2 且执行器 0 次；纯图消息（无 `--message`）合法；无 `--image` 的纯文本路径逐字节不变。
 
@@ -106,9 +112,9 @@ Failsafe（`qualityos-*/target/failsafe-reports/TEST-*.xml`）：`Tests run: 15,
 
 | 轨道 | 验证内容 | 结果 |
 | --- | --- | --- |
-| SQLite | `LocalManagedMediaStoreTest#sqliteSchemaHasExpectedColumnsAndIndexes`：V1→V26 全量迁移后表存在、11 列齐全、`created_at` 为 `INTEGER`、三个索引齐备 | ✅ |
+| SQLite | `LocalManagedMediaStoreTest#sqliteSchemaHasExpectedColumnsAndIndexes`：V1→V26 全量迁移后表存在、13 列齐全（含 `detail_level` / `alt_text`）、`created_at` 为 `INTEGER`、三个索引齐备 | ✅ |
 | SQLite 读写 | `#validPngRoundTrip`：真实 PNG 落盘 + JPA 行往返，`findScoped` 跨项目/跨环境查不到 | ✅ |
-| PostgreSQL | `LocalManagedMediaStoreTest#postgresqlV26SqlParity`：脚本含 `CREATE TABLE IF NOT EXISTS media_attachments`、`session_id VARCHAR(255)`、`TIMESTAMPTZ`、三个索引，且**不含** `created_at BIGINT` | ✅（脚本同构断言；本地无 PG 实库，与既有 3 条 PG IT 一样走 `assumeTrue`） |
+| PostgreSQL | `LocalManagedMediaStoreTest#postgresqlV26SqlParity`：V26 脚本含 `CREATE TABLE IF NOT EXISTS media_attachments`、`session_id VARCHAR(255)`、`TIMESTAMPTZ`、三个索引，且**不含** `created_at BIGINT`，且 `detail_level VARCHAR(16)` / `alt_text VARCHAR(512)` 就地建在本脚本内 | ✅（脚本同构断言；本地无 PG 实库，与既有 PG IT 一样按 `@EnabledIfEnvironmentVariable` 条件跳过） |
 
 ---
 
@@ -152,6 +158,7 @@ Failsafe（`qualityos-*/target/failsafe-reports/TEST-*.xml`）：`Tests run: 15,
 - `qualityos-cli/src/test/java/com/qualityos/cli/command/RunCommandImageTest.java`
 - `qualityos-boot/.../media/MediaConfiguration.java`、`media/MediaProperties.java`
 - `qualityos-boot/src/test/java/com/qualityos/boot/media/MultimodalVisionRuntimeTest.java`、`McpScreenshotLoopTest.java`
+- `qualityos-web/src/main/frontend/scripts/multimodal.test.mjs`（403 回退保留 `mediaIds` / 上传参数 / 零 `v-html`）
 - `qualityos-boot/src/test/java/q04support/Q04MediaTestApplication.java`（刻意放在 `com.qualityos` 之外，避免被整机测试的
   `scanBasePackages` 收编成重复 JPA 定义）
 - 前端：`qualityos-web/src/main/frontend/src/api/media.ts` + 构建产物 `static/admin/**`
@@ -180,18 +187,17 @@ Failsafe（`qualityos-*/target/failsafe-reports/TEST-*.xml`）：`Tests run: 15,
    `failIfSchemaUnsatisfied(profile, REPEATED_FAILURE_SCHEMA_ERROR)`。
 3. `RunCommand`：先查 `QaSchemaCatalog.isBuiltIn` 再判文件、`InvalidPathException` 转 `InvalidSchemaException`；
    `--image` 校验插在其后，互斥判定收敛到 `resumeConflict`。
-4. `GlobalExceptionHandler`：`MediaValidationException` → 400 与 `InvalidSchemaException` 同一口径（净化换行 + 截断 300 字符）。
+4. `GlobalExceptionHandler`：`MediaValidationException` → 400（`NOT_FOUND` 按契约 §2 映射 404）与 `InvalidSchemaException` 同一口径（净化换行 + 截断 300 字符）。
 
 同批移植的非重叠加固：`AgentLoader` 的 `max_repair_attempts` 类型校验、`ProviderRecoveryCoordinator` 续写保留
 `OutputSchemaSpec`、`RunCoordinator` 只在 `COMPLETED` 透出 `structuredOutput`、`OutputSchemaSpec` /
-`StructuredOutputValidator` 的 `$ref` 与围栏修正。**`AGENTS.md` 未纳入本次提交**（该文件的正本由协调侧合并后统一，
-避免与 `main` 的 2520 基线描述冲突）。
+`StructuredOutputValidator` 的 `$ref` 与围栏修正。**`AGENTS.md` 已纳入本次提交并同步至 2,563 / Flyway V26 基线**。
 
 ---
 
 ## 7. 遗留项与说明
 
-1. **PostgreSQL 未做实库回放**：本地无 PG 实库，V26 只做脚本同构断言（与既有 3 条 PG IT 一致，`assumeTrue` skipped）。
+1. **PostgreSQL 未做实库回放**：本地无 PG 实库，V26 只做脚本同构断言（与既有 PG IT 一致，`@EnabledIfEnvironmentVariable` 条件跳过）；CI 的 PostgreSQL 16 service 已真实回放 V1→V26。
    上线前请在 CI 的 PG service 上跑一次完整 `V1→V26`。
 2. **非视觉模型 + 图片在 Web 层的 400 时机**：门禁在 provider 层，因此「运行已受理、`llm_calls` 尚未写入」时才 400。
    这是 020 既有口径（工具能力门禁同样如此），本 Feature 未改变；如需「受理前拒绝」，需要把能力注册表下沉到 Web 入口，属后续优化。

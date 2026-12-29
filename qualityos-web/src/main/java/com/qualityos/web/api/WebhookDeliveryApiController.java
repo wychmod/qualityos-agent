@@ -69,6 +69,7 @@ public class WebhookDeliveryApiController {
   private final WebhookUrlValidator validator;
   private final AccessAuthorizer authorizer;
   private final boolean enforced;
+  private final java.time.Clock clock;
 
   /**
    * 轻量装配（无投递器 / 无校验器）：只读查询可用，重放只改记录状态、不立即触发投递。
@@ -78,7 +79,7 @@ public class WebhookDeliveryApiController {
    */
   public WebhookDeliveryApiController(
       WebhookDeliveryStore deliveryStore, AccessAuthorizer authorizer) {
-    this(deliveryStore, null, null, authorizer, false);
+    this(deliveryStore, null, null, authorizer, false, java.time.Clock.systemUTC());
   }
 
   /**
@@ -101,11 +102,37 @@ public class WebhookDeliveryApiController {
       WebhookUrlValidator validator,
       AccessAuthorizer authorizer,
       boolean enforced) {
+    this(deliveryStore, dispatcher, validator, authorizer, enforced, java.time.Clock.systemUTC());
+  }
+
+  /**
+   * 完整装配（带可注入时钟，重放时间戳可测）。
+   *
+   * @param deliveryStore 投递记录存储
+   * @param dispatcher 投递器（重放后立即触发一次投递）；null 表示本部署未启用轮询
+   * @param validator 投递前沙箱校验；null 表示重放不做二次校验（仍然受受理期结果约束）
+   * @param authorizer 对象级授权
+   * @param enforced 是否强制认证（决定作用域越权的判定口径）
+   * @param clock 时钟（重放时写入 {@code next_retry_at} / {@code updated_at}）
+   */
+  @SuppressFBWarnings(
+      value = "EI_EXPOSE_REP2",
+      justification =
+          "确认误报：全部参数均为注入的共享协作者（存储 / 投递器 / 校验器 / 授权器 / 时钟），"
+              + "本类不返回它们也不修改其内部集合。撤销条件：新增暴露这些字段的 getter 或 public 字段。")
+  public WebhookDeliveryApiController(
+      WebhookDeliveryStore deliveryStore,
+      WebhookDispatcher dispatcher,
+      WebhookUrlValidator validator,
+      AccessAuthorizer authorizer,
+      boolean enforced,
+      java.time.Clock clock) {
     this.deliveryStore = deliveryStore;
     this.dispatcher = dispatcher;
     this.validator = validator;
     this.authorizer = authorizer;
     this.enforced = enforced;
+    this.clock = clock == null ? java.time.Clock.systemUTC() : clock;
   }
 
   /**
@@ -120,13 +147,15 @@ public class WebhookDeliveryApiController {
       ObjectProvider<WebhookDispatcher> dispatcher,
       ObjectProvider<WebhookUrlValidator> validator,
       AccessAuthorizer authorizer,
-      SecurityProperties securityProperties) {
+      SecurityProperties securityProperties,
+      java.time.Clock clock) {
     this(
         deliveryStore,
         dispatcher.getIfAvailable(),
         validator.getIfAvailable(),
         authorizer,
-        securityProperties.enforced());
+        securityProperties.enforced(),
+        clock);
   }
 
   /**
@@ -189,7 +218,7 @@ public class WebhookDeliveryApiController {
         // 白名单在两次投递之间被改小：重放会被拒，记录保持原状（仍是 FAILED_SANDBOX），调用方拿到 403。
         validator.validate(delivery.callbackUrl());
       }
-      boolean replayed = deliveryStore.replay(deliveryId, java.time.Instant.now());
+      boolean replayed = deliveryStore.replay(deliveryId, clock.instant());
       WebhookDelivery refreshed = deliveryStore.find(deliveryId).orElse(delivery);
       if (replayed && dispatcher != null) {
         // 立即尝试一次：不让管理员等下一轮轮询（轮询间隔可能是秒级）。

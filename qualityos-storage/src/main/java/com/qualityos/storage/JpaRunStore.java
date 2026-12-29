@@ -132,6 +132,15 @@ public class JpaRunStore implements RunStore {
   }
 
   @Override
+  public boolean delete(String runId) {
+    if (runId == null || runId.isBlank() || !repository.existsById(runId)) {
+      return false;
+    }
+    repository.deleteById(runId);
+    return true;
+  }
+
+  @Override
   public int reconcileOrphanedRuns(Instant now, String terminalReason, String errorMessage) {
     String reason = terminalReason == null ? RESTART_REASON : terminalReason;
     List<RunEntity> rows = repository.findByStatusIn(List.of("ACCEPTED", "RUNNING"));

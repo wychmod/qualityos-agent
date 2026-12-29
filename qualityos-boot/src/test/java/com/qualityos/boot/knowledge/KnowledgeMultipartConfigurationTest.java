@@ -34,5 +34,8 @@ class KnowledgeMultipartConfigurationTest {
     assertThat(props.getMaxRequestSize()).isEqualTo(DataSize.ofMegabytes(28));
     assertThat(com.qualityos.core.skill.SkillStagingValidator.DEFAULT_MAX_PACKAGE_BYTES)
         .isEqualTo(5L * 1024L * 1024L);
+    // Q05：证据上传上限必须与 multipart 单文件上限一致，避免容器层与控制器上限漂移。
+    assertThat(com.qualityos.web.api.TestEvidenceApiController.MAX_EVIDENCE_BYTES)
+        .isEqualTo(props.getMaxFileSize().toBytes());
   }
 }

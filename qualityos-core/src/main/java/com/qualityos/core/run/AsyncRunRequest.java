@@ -1,6 +1,5 @@
 package com.qualityos.core.run;
 
-import java.util.LinkedHashMap;
 import java.util.Map;
 
 /**
@@ -51,11 +50,25 @@ public record AsyncRunRequest(
       throw new IllegalArgumentException(
           "Idempotency-Key 不能超过 " + MAX_IDEMPOTENCY_KEY_LENGTH + " 个字符");
     }
+    for (int i = 0; i < idempotencyKey.length(); i++) {
+      char ch = idempotencyKey.charAt(i);
+      if (ch < 0x21 || ch > 0x7E) {
+        throw new IllegalArgumentException("Idempotency-Key 必须是 1–128 位 ASCII 字符");
+      }
+    }
     if (profileName == null || profileName.isBlank()) {
       throw new IllegalArgumentException("profile 不能为空");
     }
-    callbackHeaders =
-        callbackHeaders == null ? Map.of() : Map.copyOf(new LinkedHashMap<>(callbackHeaders));
+    if (callbackHeaders == null || callbackHeaders.isEmpty()) {
+      callbackHeaders = Map.of();
+    } else {
+      for (Map.Entry<String, String> entry : callbackHeaders.entrySet()) {
+        if (entry.getKey() == null || entry.getValue() == null) {
+          throw new IllegalArgumentException("callbackHeaders 不能包含 null");
+        }
+      }
+      callbackHeaders = Map.copyOf(new java.util.TreeMap<>(callbackHeaders));
+    }
     if (callbackHeaders.size() > MAX_CALLBACK_HEADERS) {
       throw new IllegalArgumentException("callbackHeaders 最多 " + MAX_CALLBACK_HEADERS + " 项");
     }
