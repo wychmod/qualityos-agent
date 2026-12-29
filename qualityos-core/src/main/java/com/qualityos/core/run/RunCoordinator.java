@@ -848,8 +848,9 @@ public final class RunCoordinator implements AutoCloseable {
    * <p>只有 {@code COMPLETED} 才带：失败运行即便曾解析出中间 JSON（例如纠偏期间某次「碰巧合法」但随后仍被判失败），也绝不
    * 把它当成交付物透给上游系统（FR-004「绝不把坏 JSON 当成功结果返回」）。
    */
-  private static com.fasterxml.jackson.databind.JsonNode structuredOutputOf(ActiveRun run) {
-    if (run == null || run.context == null) {
+  private static com.fasterxml.jackson.databind.JsonNode structuredOutputOf(
+      ActiveRun run, RunStatus status) {
+    if (run == null || run.context == null || status != RunStatus.COMPLETED) {
       return null;
     }
     return run.context.structuredOutput();
@@ -957,7 +958,7 @@ public final class RunCoordinator implements AutoCloseable {
                 terminalPayload(
                     record,
                     summaryOf(runId),
-                    structuredOutputOf(run),
+                    structuredOutputOf(run, record.status()),
                     structuredOutputErrorsOf(run)));
         bus.publish(terminal);
         LOG.info(

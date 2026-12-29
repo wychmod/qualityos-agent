@@ -39,6 +39,9 @@ public class GlobalExceptionHandler {
 
   private static final Logger LOG = LoggerFactory.getLogger(GlobalExceptionHandler.class);
 
+  /** InvalidSchemaException 对外消息的字符上限：净化换行并截断，避免超长 Schema 名撑爆 400 响应体。 */
+  private static final int SCHEMA_ERROR_MAX_CHARS = 300;
+
   /** 401 — 未认证。 */
   @ExceptionHandler(com.qualityos.core.security.UnauthenticatedException.class)
   public ResponseEntity<ApiResponse<Void>> handleUnauthenticated(
@@ -109,8 +112,12 @@ public class GlobalExceptionHandler {
   @ExceptionHandler(com.qualityos.core.schema.InvalidSchemaException.class)
   public ResponseEntity<ApiResponse<Void>> handleInvalidSchema(
       com.qualityos.core.schema.InvalidSchemaException ex) {
-    LOG.warn("Invalid output schema: {}", sanitize(ex.getMessage()));
-    return badRequest(ex.getMessage());
+    String message = sanitize(ex.getMessage());
+    if (message.length() > SCHEMA_ERROR_MAX_CHARS) {
+      message = message.substring(0, SCHEMA_ERROR_MAX_CHARS);
+    }
+    LOG.warn("Invalid output schema: {}", message);
+    return badRequest(message);
   }
 
   /** 400 — 所选模型不支持本次调用必需能力（020）：在发往上游前拦截，message 点名 provider / model / 能力。 */

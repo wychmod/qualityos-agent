@@ -531,7 +531,16 @@ public class RunCommand implements Callable<Integer> {
       return null;
     }
     String value = raw.strip();
-    Path path = looksLikeFile(value) ? Path.of(value) : null;
+    // 契约顺序：先查内置目录，再判定为 .json/已存在文件（避免同名本地文件遮蔽内置 Schema）。
+    if (QaSchemaCatalog.shared().isBuiltIn(value)) {
+      return QaSchemaCatalog.shared().resolve(value);
+    }
+    Path path;
+    try {
+      path = looksLikeFile(value) ? Path.of(value) : null;
+    } catch (java.nio.file.InvalidPathException invalidPath) {
+      throw new InvalidSchemaException("非法的 Schema 文件路径: " + clampPath(value));
+    }
     if (path == null) {
       return QaSchemaCatalog.shared().resolve(value);
     }

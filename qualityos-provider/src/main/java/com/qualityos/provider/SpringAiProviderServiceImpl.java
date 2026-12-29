@@ -76,6 +76,8 @@ public class SpringAiProviderServiceImpl implements ProviderService {
   private static final String JSON_CACHED_TOKENS = "cached_tokens";
   private static final String JSON_CACHE_CREATION_INPUT_TOKENS = "cache_creation_input_tokens";
   private static final int HTTP_ERROR_BODY_LIMIT = 4096;
+  private static final String STRUCTURED_OUTPUT_FALLBACK_NAME = "structured_output";
+  private static final int RESPONSE_FORMAT_NAME_MAX_LENGTH = 64;
 
   private final Map<String, ChatModel> models;
   private final ProvidersProperties properties;
@@ -543,7 +545,9 @@ public class SpringAiProviderServiceImpl implements ProviderService {
       format.put("type", "json_schema");
       ObjectNode jsonSchema = format.putObject("json_schema");
       jsonSchema.put("name", structuredOutputName(request.outputSchema()));
-      jsonSchema.put("strict", request.outputSchema().strict());
+      // OutputSchemaSpec.strict 只控制是否拒绝 Markdown 围栏，不是上游 strict JSON Schema 模式；
+      // 后者要求所有对象 additionalProperties:false 且字段全部必填，内置 Schema 并不满足，透传 true 会被上游 400。
+      jsonSchema.put("strict", false);
       try {
         jsonSchema.set("schema", JSON.readTree(request.outputSchema().jsonSchema()));
       } catch (java.io.IOException ignored) {
@@ -821,7 +825,7 @@ public class SpringAiProviderServiceImpl implements ProviderService {
                         .builder()
                         .name(structuredOutputName(outputSchema))
                         .schema(outputSchema.jsonSchema())
-                        .strict(outputSchema.strict())
+                        .strict(false)
                         .build())
                 .build());
       }
@@ -863,19 +867,36 @@ public class SpringAiProviderServiceImpl implements ProviderService {
             org.springframework.ai.openai.api.ResponseFormat.JsonSchema.builder()
                 .name(structuredOutputName(outputSchema))
                 .schema(outputSchema.jsonSchema())
-                .strict(outputSchema.strict())
+                .strict(false)
                 .build())
         .build();
   }
 
-  /** {@code response_format.name}：上游只接受 {@code [a-zA-Z0-9_-]}，Schema 名已受同一字符集约束，这里再兜一层长度。 */
+  /**
+   * {@code response_format.name}：上游只接受 {@code [a-zA-Z0-9_-]{1,64}}（内置 Schema 名里的 {@code .}
+   * 不属于合法字符集）， 因此把其它字符替换为 {@code _} 后再截断，避免内置 {@code qa.*.v1} 名称被上游直接 400。
+   */
   private static String structuredOutputName(
       com.qualityos.core.schema.OutputSchemaSpec outputSchema) {
-    String name = outputSchema.name();
+    String name = outputSchema == null ? null : outputSchema.name();
     if (name == null || name.isBlank()) {
-      return "structured_output";
+      return STRUCTURED_OUTPUT_FALLBACK_NAME;
     }
-    return name.length() > 64 ? name.substring(0, 64) : name;
+    StringBuilder sanitized =
+        new StringBuilder(Math.min(name.length(), RESPONSE_FORMAT_NAME_MAX_LENGTH));
+    for (int index = 0;
+        index < name.length() && sanitized.length() < RESPONSE_FORMAT_NAME_MAX_LENGTH;
+        index++) {
+      char ch = name.charAt(index);
+      boolean allowed =
+          (ch >= 'a' && ch <= 'z')
+              || (ch >= 'A' && ch <= 'Z')
+              || (ch >= '0' && ch <= '9')
+              || ch == '_'
+              || ch == '-';
+      sanitized.append(allowed ? ch : '_');
+    }
+    return sanitized.length() == 0 ? STRUCTURED_OUTPUT_FALLBACK_NAME : sanitized.toString();
   }
 
   private String providerType(String providerName) {

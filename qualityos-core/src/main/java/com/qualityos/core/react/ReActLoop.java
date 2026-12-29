@@ -56,6 +56,10 @@ public final class ReActLoop {
   /** 只读工具连续重复失败达到阈值时提前收尾的固定终止文案（035 US3）。 */
   static final String REPEATED_FAILURE_REPLY = "同一只读工具连续重复失败，已提前停止";
 
+  /** 068：声明了 Schema 却因只读工具连续重复失败提前收尾时的终态失败原因。 */
+  private static final String REPEATED_FAILURE_SCHEMA_ERROR =
+      "$: 因只读工具连续重复失败提前停止，未给出符合 JSON Schema 的最终输出";
+
   /** 022：可挂起的执行结果。 */
   public sealed interface ReActOutcome permits ReActOutcome.Finished, ReActOutcome.Suspended {
 
@@ -252,6 +256,7 @@ public final class ReActLoop {
       }
       if (round.repeatedFailureStop() != null) {
         // 035 US3：同一个只读工具、等价参数、同一种失败连续达到阈值——不再发起下一轮模型，直接给出可识别的停止原因。
+        failIfSchemaUnsatisfied(profile, REPEATED_FAILURE_SCHEMA_ERROR);
         return repeatedFailureStop(profile, turn, round.repeatedFailureStop());
       }
     }
@@ -392,6 +397,8 @@ public final class ReActLoop {
         IterationStep step =
             advanceIteration(
                 session, profile, iteration, pendingRepair, repairsUsed, maxIterations);
+        // 068：本轮的纠偏反馈已经消费；若本轮返回工具调用，下一轮不能再被误标为纠偏轮。
+        pendingRepair = null;
         if (step.finished() != null) {
           return step.finished();
         }
@@ -426,6 +433,7 @@ public final class ReActLoop {
       RepeatedFailureState.StopDecision stop =
           observeRound(repeatedFailures, pairWithCalls(calls, done), threshold);
       if (stop != null) {
+        failIfSchemaUnsatisfied(profile, REPEATED_FAILURE_SCHEMA_ERROR);
         return repeatedFailureStop(profile, iteration, stop);
       }
       pending = false;
@@ -887,10 +895,15 @@ public final class ReActLoop {
    * <p>同样按结构化输出失败收尾：返回 {@link RunStopReason#MAX_ITERATIONS} 会让上游把一次没有交付物的运行当成成功。
    */
   private static void failIfSchemaUnsatisfied(Profile profile) {
+    failIfSchemaUnsatisfied(profile, "$: 达到最大轮数仍未给出符合 JSON Schema 的最终输出");
+  }
+
+  /** 068：声明了 Schema 却提前收尾（轮数耗尽 / 只读工具连续失败）的统一失败出口。 */
+  private static void failIfSchemaUnsatisfied(Profile profile, String error) {
     if (PromptBuilder.effectiveOutputSchema(profile) == null) {
       return;
     }
-    List<String> errors = List.of("$: 达到最大轮数仍未给出符合 JSON Schema 的最终输出");
+    List<String> errors = List.of(error);
     recordStructuredOutputErrors(errors);
     throw new StructuredOutputValidationException(errors);
   }

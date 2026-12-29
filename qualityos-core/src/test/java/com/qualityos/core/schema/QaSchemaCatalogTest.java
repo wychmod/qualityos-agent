@@ -261,6 +261,18 @@ class QaSchemaCatalogTest {
     }
 
     @Test
+    @DisplayName("属性名恰好是 $ref 或数据关键字里出现 $ref 字符串时不被误判为外部引用")
+    void refLikePropertyNameAndDataAreAllowed() {
+      String schema =
+          """
+          {"$schema":"https://json-schema.org/draft/2020-12/schema","type":"object",
+           "properties":{"$ref":{"type":"string"},"template":{"const":{"$ref":"https://example.invalid/doc"}}}}
+          """;
+      OutputSchemaSpec spec = CATALOG.resolve("custom", schema, false, 2);
+      assertThat(VALIDATOR.validate(spec, "{\"$ref\":\"#/local\"}").valid()).isTrue();
+    }
+
+    @Test
     @DisplayName("超过 64 KiB 的 Schema 被拒")
     void oversizedSchemaRejected() {
       String filler = "x".repeat(StructuredOutputValidator.MAX_SCHEMA_BYTES);
@@ -304,6 +316,21 @@ class QaSchemaCatalogTest {
           .isInstanceOf(InvalidSchemaException.class);
       assertThatThrownBy(() -> new OutputSchemaSpec(null, schema))
           .isInstanceOf(InvalidSchemaException.class);
+    }
+
+    @Test
+    @DisplayName("非法 Schema 名的错误消息已净化换行并截断超长输入")
+    void invalidSpecNameMessageIsSanitizedAndBounded() {
+      String schema = "{\"type\":\"object\"}";
+      String badName = "bad\nname\r" + "x".repeat(500);
+      assertThatThrownBy(() -> new OutputSchemaSpec(badName, schema))
+          .isInstanceOfSatisfying(
+              InvalidSchemaException.class,
+              invalid -> {
+                assertThat(invalid.getMessage()).doesNotContain("\n").doesNotContain("\r");
+                assertThat(invalid.getMessage().length()).isLessThan(300);
+                assertThat(invalid.getMessage()).contains("bad_name_");
+              });
     }
   }
 
@@ -378,6 +405,19 @@ class QaSchemaCatalogTest {
           VALIDATOR.validate(nonStrict, "\uFEFF" + VALID_GATE.strip());
       assertThat(result.valid()).isTrue();
       assertThat(result.strippedFence()).isFalse();
+    }
+
+    @Test
+    @DisplayName("JSON 字符串值里出现反引号围栏片段时仍能正常剥离外层围栏")
+    void fenceInsideJsonStringValueStillUnwraps() {
+      String body =
+          "{\"verdict\":\"PASS\",\"summary\":\"示例 ``` 片段\",\"blockers\":[],"
+              + "\"metrics\":{},\"evidenceRefs\":[]}";
+      StructuredOutputValidationResult result =
+          VALIDATOR.validate(nonStrict, "```json\n" + body + "\n```");
+      assertThat(result.valid()).isTrue();
+      assertThat(result.strippedFence()).isTrue();
+      assertThat(result.parsedJson().path("summary").asText()).isEqualTo("示例 ``` 片段");
     }
   }
 

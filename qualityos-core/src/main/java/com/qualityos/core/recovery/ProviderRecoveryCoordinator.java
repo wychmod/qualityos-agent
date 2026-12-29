@@ -712,10 +712,12 @@ public final class ProviderRecoveryCoordinator {
       List<ChatMessage> messages = new ArrayList<>(original.messages());
       messages.add(ChatMessage.assistant(delivered, List.of()));
       messages.add(ChatMessage.user(CONTINUATION_INSTRUCTION));
-      return new ProviderRequest(null, messages, original.availableTools());
+      return new ProviderRequest(null, messages, original.availableTools())
+          .withOutputSchema(original.outputSchema());
     }
     return new ProviderRequest(
-        delivered + "\n\n" + CONTINUATION_INSTRUCTION, original.availableTools());
+            delivered + "\n\n" + CONTINUATION_INSTRUCTION, original.availableTools())
+        .withOutputSchema(original.outputSchema());
   }
 
   private ContextBudgetPolicy aggressivePolicy(

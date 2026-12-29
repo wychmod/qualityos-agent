@@ -1,6 +1,7 @@
 package com.qualityos.cli.command;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -26,6 +27,7 @@ import com.qualityos.core.run.RunStatus;
 import com.qualityos.core.run.RunStore;
 import com.qualityos.core.run.SingleRunError;
 import com.qualityos.core.run.SingleRunExitCode;
+import com.qualityos.core.schema.InvalidSchemaException;
 import com.qualityos.core.security.SensitiveDataSanitizer;
 import com.qualityos.core.session.Session;
 import com.qualityos.core.session.SessionManager;
@@ -147,6 +149,8 @@ class RunCommandSchemaTest {
         .isEqualTo(SingleRunError.STRUCTURED_OUTPUT_INVALID);
     assertThat(json.get("error").get("code").asText())
         .isEqualTo(SingleRunError.STRUCTURED_OUTPUT_INVALID);
+    // 错误消息带最后一次校验的字段路径，脚本无需再查运行事件即可定位问题。
+    assertThat(json.get("error").get("message").asText()).contains("$.verdict");
     assertThat(json.has("structuredOutput")).isFalse();
     // 首次非法 + 默认 2 次纠偏 = 3 次模型调用，第 4 次不会再发生。
     assertThat(provider.calls()).isEqualTo(3);
@@ -201,6 +205,14 @@ class RunCommandSchemaTest {
 
     assertThat(command.call()).isEqualTo(SingleRunExitCode.INPUT_ERROR.code());
     assertThat(readStdout().get("status").asText()).isEqualTo("REJECTED");
+  }
+
+  @Test
+  @DisplayName("非法 Schema 文件路径（含 NUL）归类为阶段 A 输入错误而不是未捕获异常")
+  void invalidSchemaPathIsConvertedToInvalidSchema() {
+    assertThatThrownBy(() -> RunCommand.resolveSchema("bad\u0000.json"))
+        .isInstanceOf(InvalidSchemaException.class)
+        .hasMessageContaining("非法的 Schema 文件路径");
   }
 
   @Test

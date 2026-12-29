@@ -2,6 +2,7 @@ package com.qualityos.core.run;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.qualityos.core.security.SensitiveDataSanitizer;
 import java.time.Duration;
 import java.time.Instant;
@@ -232,6 +233,55 @@ class RunCoordinatorTest {
     coordinator.sweepExpiredRuns();
 
     assertThat(coordinator.find(later).orElseThrow().status()).isEqualTo(RunStatus.TIMED_OUT);
+    coordinator.close();
+  }
+
+  @Test
+  void cancelledRunDoesNotExposeStructuredOutputInTerminalPayload() throws Exception {
+    MemoryStore store = new MemoryStore();
+    List<RunEvent> events = new CopyOnWriteArrayList<>();
+    RunEventBus bus = new RunEventBus(8);
+    RunCoordinator coordinator =
+        new RunCoordinator(
+            store,
+            bus,
+            new MutableClock(Instant.parse("2026-12-03T00:00:00Z")),
+            Duration.ofSeconds(60),
+            new SensitiveDataSanitizer(List.of()),
+            false);
+    String runId =
+        coordinator.accept(
+            new RunCoordinator.Request(
+                "s", "agent", "web_stream", RunMode.NORMAL, "user-a", "trace", null, null));
+    bus.subscribe(
+        runId,
+        new RunEventSubscriber() {
+          @Override
+          public boolean offer(RunEvent event) {
+            events.add(event);
+            return true;
+          }
+
+          @Override
+          public void closeOnOverflow() {}
+
+          @Override
+          public void close() {}
+        });
+    coordinator.publishAccepted(runId);
+    coordinator.markRunning(runId);
+    coordinator
+        .context(runId)
+        .structuredOutput(new ObjectMapper().readTree("{\"verdict\":\"PASS\"}"));
+
+    coordinator.cancel(runId);
+
+    RunEvent terminal =
+        events.stream()
+            .filter(event -> event.type() == RunEventType.RUN_TERMINAL)
+            .findFirst()
+            .orElseThrow();
+    assertThat(terminal.payload()).doesNotContainKey("structuredOutput");
     coordinator.close();
   }
 
