@@ -45,15 +45,18 @@ import jakarta.servlet.http.HttpServletResponse;
 import java.io.IOException;
 import java.time.Duration;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.core.task.AsyncTaskExecutor;
 import org.springframework.http.MediaType;
+import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
@@ -65,6 +68,10 @@ import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
         "这些端点在方法内调用 AccessAuthorizer，未认证 401、越权 403。"
             + "注入的 ProfileRegistry 与 ObjectMapper 是协作者，本类不把它们返回给调用方。")
 public class RunApiController {
+
+  /** PRD-Q05：回调头白名单（契约 §1）。 */
+  private static final java.util.regex.Pattern CALLBACK_HEADER_PATTERN =
+      java.util.regex.Pattern.compile("^X-Callback-[A-Za-z0-9-]+$");
 
   private final SessionManager sessionManager;
   private final ProfileRegistry profileRegistry;
@@ -99,6 +106,11 @@ public class RunApiController {
 
   /** PRD-Q04：请求附图解析器（未启用媒体时带图请求明确 400）。 */
   private final MediaReferenceResolver mediaReferenceResolver;
+
+  /** PRD-Q05：异步受理与投递前校验（可空：轻量装配下 {@code /runs/async} 返回 404）。 */
+  private final com.qualityos.core.run.AsyncRunService asyncRunService;
+
+  private final com.qualityos.core.webhook.WebhookUrlValidator webhookUrlValidator;
 
   public RunApiController(
       SessionManager sessionManager,
@@ -309,7 +321,12 @@ public class RunApiController {
           mediaStore,
       org.springframework.beans.factory.ObjectProvider<
               com.qualityos.core.media.MediaSecurityValidator>
-          mediaSecurityValidator) {
+          mediaSecurityValidator,
+      org.springframework.beans.factory.ObjectProvider<com.qualityos.core.run.AsyncRunService>
+          asyncRunService,
+      org.springframework.beans.factory.ObjectProvider<
+              com.qualityos.core.webhook.WebhookUrlValidator>
+          webhookUrlValidator) {
     this(
         sessionManager,
         profileRegistry,
@@ -331,7 +348,9 @@ public class RunApiController {
         resolveMediaReferenceResolver(
             mediaStore.getIfAvailable(),
             mediaSecurityValidator.getIfAvailable(),
-            securityProperties.enforced()));
+            securityProperties.enforced()),
+        asyncRunService.getIfAvailable(),
+        webhookUrlValidator.getIfAvailable());
   }
 
   /**
@@ -369,6 +388,64 @@ public class RunApiController {
       com.qualityos.core.checkpoint.ResumePreflight resumePreflight,
       AgentCallExecutor agentCallExecutor,
       MediaReferenceResolver mediaReferenceResolver) {
+    this(
+        sessionManager,
+        profileRegistry,
+        agentService,
+        coordinator,
+        bus,
+        auditReader,
+        summaryReader,
+        authorizer,
+        interactionService,
+        executor,
+        objectMapper,
+        securityProperties,
+        interactionPolicy,
+        contextDiagnosticsStore,
+        checkpointService,
+        resumePreflight,
+        agentCallExecutor,
+        mediaReferenceResolver,
+        null,
+        null);
+  }
+
+  /**
+   * PRD-Q05 完整装配：额外注入异步受理服务与回调地址校验器（均可空）。
+   *
+   * <p>两者可空是刻意的：轻量装配（standalone 单测、无回调部署）不需要它们，端点据 null 返回 404， 而不是让整个控制器装配失败。
+   *
+   * @param asyncRunService 异步受理服务；缺席表示本部署未启用异步入口
+   * @param webhookUrlValidator 回调地址校验器；缺席表示任何回调地址都会被拒（fail-closed）
+   */
+  @edu.umd.cs.findbugs.annotations.SuppressFBWarnings(
+      value = "CT_CONSTRUCTOR_THROW",
+      justification =
+          "确认误报：本构造器只做字段赋值与三次纯函数式归一（依赖缺席 → 「未启用」实现），自身不抛异常；"
+              + "被委派的内部主构造同样只赋值。类无 finalize，也不暴露 this 给外部。"
+              + "撤销条件：构造器开始执行可失败的副作用或把 this 传出。")
+  public RunApiController(
+      SessionManager sessionManager,
+      ProfileRegistry profileRegistry,
+      AgentService agentService,
+      RunCoordinator coordinator,
+      RunEventBus bus,
+      RunAuditReader auditReader,
+      com.qualityos.core.run.RunSummaryReader summaryReader,
+      AccessAuthorizer authorizer,
+      InteractionService interactionService,
+      @Qualifier("agentCallTaskExecutor") AsyncTaskExecutor executor,
+      ObjectMapper objectMapper,
+      SecurityProperties securityProperties,
+      InteractionPolicy interactionPolicy,
+      com.qualityos.core.prompt.ContextDiagnosticsStore contextDiagnosticsStore,
+      com.qualityos.core.checkpoint.RunCheckpointService checkpointService,
+      com.qualityos.core.checkpoint.ResumePreflight resumePreflight,
+      AgentCallExecutor agentCallExecutor,
+      MediaReferenceResolver mediaReferenceResolver,
+      com.qualityos.core.run.AsyncRunService asyncRunService,
+      com.qualityos.core.webhook.WebhookUrlValidator webhookUrlValidator) {
     this.sessionManager = sessionManager;
     this.profileRegistry = profileRegistry;
     this.agentService = agentService;
@@ -392,6 +469,8 @@ public class RunApiController {
     this.agentCallExecutor = agentCallExecutor;
     this.mediaReferenceResolver =
         mediaReferenceResolver == null ? MediaReferenceResolver.disabled() : mediaReferenceResolver;
+    this.asyncRunService = asyncRunService;
+    this.webhookUrlValidator = webhookUrlValidator;
   }
 
   /**
@@ -798,6 +877,174 @@ public class RunApiController {
               result.sessionId(),
               result.structuredOutput(),
               result.errorDetail().isEmpty() ? null : result.errorDetail()));
+    }
+  }
+
+  /**
+   * PRD-Q05：异步长任务受理 —— 提交即返回 {@code runId}，结果走回调。
+   *
+   * <p>响应码语义（契约 §1）：
+   *
+   * <ul>
+   *   <li>{@code 202} 新受理（{@code RunStatus.ACCEPTED}）；
+   *   <li>{@code 200} 同键同摘要的幂等重放，返回已有 {@code runId} 与当前状态；
+   *   <li>{@code 409} 同键不同摘要（{@code ArtifactConflictException}）；
+   *   <li>{@code 400} 缺 {@code Idempotency-Key}、超预算上限、非法回调头、作用域头体冲突；
+   *   <li>{@code 403} 作用域越权或 {@code callbackUrl} 被沙箱拒绝；
+   *   <li>{@code 429} 并发已满，带 {@code Retry-After}。
+   * </ul>
+   *
+   * <p>校验顺序是刻意的：认证 → 幂等键与请求体白名单 → 作用域对账 → 预算 → 回调地址 → 受理。回调地址校验放在预算之后、 受理之前，保证「被沙箱拒绝的请求不会留下任何运行行」。
+   */
+  @PostMapping("/api/v1/runs/async")
+  public ResponseEntity<ApiResponse<com.qualityos.web.api.dto.AsyncRunAcceptedView>> submitAsync(
+      @RequestHeader(value = "Idempotency-Key", required = false) String idempotencyKey,
+      @RequestBody com.qualityos.web.api.dto.AsyncRunRequestView request,
+      HttpServletRequest httpRequest,
+      HttpServletResponse response) {
+    Principal principal = authorizer.requireAuthenticated(PrincipalContext.current());
+    if (asyncRunService == null) {
+      throw new ResourceNotFoundException("本部署未启用异步运行入口");
+    }
+    if (request == null) {
+      throw new IllegalArgumentException("请求体不能为空");
+    }
+    String profileName = request.profile() == null ? "" : request.profile().strip();
+    if (profileName.isEmpty()) {
+      throw new IllegalArgumentException("profile 不能为空");
+    }
+    if (!profileRegistry.exists(profileName)) {
+      throw new ResourceNotFoundException("Agent 不存在: " + profileName);
+    }
+    String content = ApiConstraints.requireMessage(request.message(), "消息");
+    Map<String, String> callbackHeaders = validateCallbackHeaders(request.callbackHeaders());
+    java.util.Map<String, Object> body = new java.util.LinkedHashMap<>();
+    body.put("profile", profileName);
+    body.put("message", content);
+    body.put("timeoutSeconds", request.timeoutSeconds());
+    body.put("maxIterations", request.maxIterations());
+    body.put("callbackUrl", request.callbackUrl());
+    body.put("externalRef", request.externalRef());
+    // PRD-Q05：摘要必须覆盖全部影响执行结果的声明，否则同键换 Schema / 换回调头会被当成
+    // 幂等重放返回旧 runId，调用方以为拿到了新报告、实际跑的还是上一次。
+    // OutputSchemaRequest.resolve 尚未解出 OutputSchemaSpec，这里按请求体原文入摘要。
+    body.put("outputSchema", request.outputSchema());
+    // Map.copyOf 不保证迭代顺序，必须先排序再入摘要，否则同内容不同顺序会算出不同 hash。
+    body.put("callbackHeaders", new java.util.TreeMap<>(callbackHeaders));
+    String requestHash = canonicalHash(body);
+    // 068 的 Schema 校验先于受理：非法声明零运行行、零模型调用。
+    com.qualityos.core.schema.OutputSchemaSpec outputSchema =
+        com.qualityos.web.api.dto.OutputSchemaRequest.resolve(request.outputSchema());
+    try (ProjectContextHolder.Scope ignored =
+        ProjectScopeRequestSupport.reconcile(
+            httpRequest, request.projectId(), request.env(), principal, enforced)) {
+      // PRD-Q05：回调地址在受理期就过沙箱（403），投递期还会再过一次。
+      if (request.callbackUrl() != null && !request.callbackUrl().isBlank()) {
+        requireCallbackAllowed(request.callbackUrl());
+      }
+      com.qualityos.core.run.AsyncRunRequest asyncRequest =
+          new com.qualityos.core.run.AsyncRunRequest(
+              idempotencyKey,
+              requestHash,
+              profileName,
+              content,
+              request.timeoutSeconds(),
+              request.maxIterations(),
+              request.callbackUrl(),
+              callbackHeaders,
+              request.externalRef(),
+              outputSchema);
+      // 与同步 / 流式入口打开同一条固定控制台会话：异步与同步必须能互相看到对方的运行。
+      Session session = AdminConsoleSession.open(sessionManager, profileName, enforced);
+      authorizer.requireSessionAccess(principal, session, SessionAction.RUN);
+      com.qualityos.core.run.AsyncRunSubmitResult result =
+          asyncRunService.submit(session, asyncRequest, "web_async", null);
+      response.setHeader("Cache-Control", "no-store");
+      response.setHeader("X-Run-Id", result.runId());
+      if (result.replayed()) {
+        return ResponseEntity.ok(
+            ApiResponse.ok(
+                new com.qualityos.web.api.dto.AsyncRunAcceptedView(
+                    result.runId(),
+                    result.status().name(),
+                    result.projectId(),
+                    result.env(),
+                    true)));
+      }
+      response.setHeader("Location", "/api/v1/runs/" + result.runId());
+      return ResponseEntity.status(org.springframework.http.HttpStatus.ACCEPTED)
+          .body(
+              ApiResponse.ok(
+                  new com.qualityos.web.api.dto.AsyncRunAcceptedView(
+                      result.runId(),
+                      result.status().name(),
+                      result.projectId(),
+                      result.env(),
+                      false)));
+    }
+  }
+
+  /**
+   * 回调头白名单（契约 §1）：键名必须匹配 {@code ^X-Callback-[A-Za-z0-9-]+$}，最多 8 项，值 ≤ 256 字符且零 CR/LF。
+   *
+   * <p>拒绝而不是过滤：静默丢掉一个头会让调用方以为接收方拿到了它。
+   */
+  private static Map<String, String> validateCallbackHeaders(Map<String, String> raw) {
+    if (raw == null || raw.isEmpty()) {
+      return Map.of();
+    }
+    if (raw.size() > com.qualityos.core.run.AsyncRunRequest.MAX_CALLBACK_HEADERS) {
+      throw new IllegalArgumentException(
+          "callbackHeaders 最多 "
+              + com.qualityos.core.run.AsyncRunRequest.MAX_CALLBACK_HEADERS
+              + " 项");
+    }
+    Map<String, String> accepted = new java.util.LinkedHashMap<>();
+    for (Map.Entry<String, String> entry : raw.entrySet()) {
+      String name = entry.getKey() == null ? "" : entry.getKey().trim();
+      String value = entry.getValue() == null ? "" : entry.getValue();
+      if (!CALLBACK_HEADER_PATTERN.matcher(name).matches()) {
+        throw new IllegalArgumentException("callbackHeaders 键名必须匹配 ^X-Callback-[A-Za-z0-9-]+$");
+      }
+      if (value.length()
+          > com.qualityos.core.run.AsyncRunRequest.MAX_CALLBACK_HEADER_VALUE_LENGTH) {
+        throw new IllegalArgumentException(
+            "callbackHeaders 的值不能超过 "
+                + com.qualityos.core.run.AsyncRunRequest.MAX_CALLBACK_HEADER_VALUE_LENGTH
+                + " 个字符");
+      }
+      if (value.indexOf('\r') >= 0 || value.indexOf('\n') >= 0) {
+        throw new IllegalArgumentException("callbackHeaders 的值不允许包含 CR / LF");
+      }
+      accepted.put(name, value);
+    }
+    return Map.copyOf(accepted);
+  }
+
+  /** 受理期沙箱校验：沙箱拒绝 → 403；未装配校验器时按 fail-closed 处理。 */
+  private void requireCallbackAllowed(String callbackUrl) {
+    if (webhookUrlValidator == null) {
+      throw new com.qualityos.core.webhook.WebhookSandboxDeniedException("本部署未装配回调地址校验器，拒绝任何回调地址");
+    }
+    webhookUrlValidator.validate(callbackUrl);
+  }
+
+  /** 请求体规范化摘要：只喂语义字段（不含作用域与头），同键改作用域不该被当成「同一请求」。 */
+  private String canonicalHash(Map<String, Object> body) {
+    try {
+      byte[] canonical = objectMapper.writeValueAsBytes(body);
+      java.security.MessageDigest digest = java.security.MessageDigest.getInstance("SHA-256");
+      byte[] hash = digest.digest(canonical);
+      StringBuilder hex = new StringBuilder(hash.length * 2);
+      for (byte value : hash) {
+        hex.append(Character.forDigit((value >> 4) & 0xF, 16));
+        hex.append(Character.forDigit(value & 0xF, 16));
+      }
+      return hex.toString();
+    } catch (com.fasterxml.jackson.core.JsonProcessingException failure) {
+      throw new IllegalStateException("请求摘要计算失败", failure);
+    } catch (java.security.NoSuchAlgorithmException failure) {
+      throw new IllegalStateException("SHA-256 不可用", failure);
     }
   }
 

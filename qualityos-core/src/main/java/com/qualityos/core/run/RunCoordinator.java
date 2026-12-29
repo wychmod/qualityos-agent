@@ -62,6 +62,20 @@ public final class RunCoordinator implements AutoCloseable {
   /** 035：唯一 RUN_TERMINAL 负载里附带的运行摘要；null 表示未装配（如轻量单测），此时负载不带 summary。 */
   private volatile RunSummaryReader summaryReader;
 
+  /** PRD-Q05：终态回调的 Outbox 写入点；未装配时不产生回调，终态语义不变。 */
+  private volatile com.qualityos.core.webhook.WebhookOutbox webhookOutbox =
+      com.qualityos.core.webhook.WebhookOutbox.NONE;
+
+  /**
+   * PRD-Q05：心跳刷新间隔；{@code null} 表示本部署未启用长任务心跳（轻量单测与既有切片）。
+   *
+   * <p>心跳挂在既有的截止时间巡检线程上而不是再起一条：那条线程本就每 50ms 走一遍活跃表，复用它的循环既让「续期」与 「判死」看到同一份活跃表快照，也不新增任何线程。
+   */
+  private volatile Duration heartbeatInterval;
+
+  /** PRD-Q05：上一次心跳落库的时刻（单调时钟意义上由 {@code clock.instant()} 比较）。 */
+  private volatile Instant lastHeartbeatAt;
+
   /**
    * 057：运行快照写入口；null 表示未装配（轻量单测 / 只跑循环的切片），此时断点续执行整体不生效。
    *
@@ -117,6 +131,7 @@ public final class RunCoordinator implements AutoCloseable {
                       try {
                         Thread.sleep(50);
                         sweepExpiredRuns();
+                        refreshHeartbeats();
                       } catch (InterruptedException interrupted) {
                         Thread.currentThread().interrupt();
                         return;
@@ -276,10 +291,23 @@ public final class RunCoordinator implements AutoCloseable {
    * @return 运行标识
    */
   public String accept(Request request, String explicitRunId, ToolGrant toolGrant) {
-    PreparedRun prepared = prepare(request, explicitRunId);
-    if (toolGrant != null) {
-      prepared.run.context.toolGrant(toolGrant);
-    }
+    PreparedRun prepared = prepare(request, explicitRunId, toolGrant, null);
+    activate(prepared);
+    return prepared.runId();
+  }
+
+  /**
+   * PRD-Q05：受理一次异步长任务（带幂等键、回调地址、预算列与轮数覆盖）。
+   *
+   * <p>与同步受理的差别只在「落库时多写八列」与「把轮数上限挂到运行上下文」，单终态、截止时间、取消令牌的语义逐项相同—— 异步不是另一套运行模型。
+   *
+   * @param request 受理参数（{@code timeout} 已按调用方申请与封顶校验）
+   * @param asyncSpec 异步列；{@code null} 等价于同步受理
+   * @param toolGrant 本次运行的工具授权；null 沿用既有回落规则
+   * @return 运行标识
+   */
+  public String acceptAsync(Request request, AsyncSpec asyncSpec, ToolGrant toolGrant) {
+    PreparedRun prepared = prepare(request, null, toolGrant, asyncSpec);
     activate(prepared);
     return prepared.runId();
   }
@@ -291,6 +319,19 @@ public final class RunCoordinator implements AutoCloseable {
    * 扫到、却查不到持久化行的空运行。调用方拿到结果后应在提交边界调用 {@link #activate(PreparedRun)}。
    */
   public PreparedRun prepare(Request request, String explicitRunId) {
+    return prepare(request, explicitRunId, null, null);
+  }
+
+  /**
+   * PRD-Q05：受理核心（含异步列与工具授权）。
+   *
+   * @param request 受理参数
+   * @param explicitRunId 调用方给定的运行标识；空时生成
+   * @param toolGrant 本次运行的工具授权；null 沿用既有回落
+   * @param asyncSpec 异步列；{@code null} 表示同步受理（八个新列落默认值）
+   */
+  public PreparedRun prepare(
+      Request request, String explicitRunId, ToolGrant toolGrant, AsyncSpec asyncSpec) {
     Objects.requireNonNull(request, "request 不能为空");
     store
         .findWaitingBySessionId(request.sessionId())
@@ -303,6 +344,8 @@ public final class RunCoordinator implements AutoCloseable {
     Duration timeout = request.timeout() == null ? defaultTimeout : request.timeout();
     String runId =
         (explicitRunId == null || explicitRunId.isBlank()) ? RunIds.newRunId() : explicitRunId;
+    int timeoutSeconds = Math.max(1, (int) Math.min(Integer.MAX_VALUE, timeout.getSeconds()));
+    Integer maxIterations = asyncSpec == null ? null : asyncSpec.maxIterations();
     RunRecord record =
         new RunRecord(
             runId,
@@ -324,7 +367,19 @@ public final class RunCoordinator implements AutoCloseable {
             null,
             acceptedAt,
             null,
-            null);
+            null,
+            com.qualityos.core.project.ProjectContextHolder.current().projectId(),
+            com.qualityos.core.project.ProjectContextHolder.current().env(),
+            asyncSpec == null ? null : asyncSpec.idempotencyKey(),
+            asyncSpec == null ? null : asyncSpec.requestHash(),
+            asyncSpec == null ? null : asyncSpec.callbackUrl(),
+            asyncSpec == null ? null : asyncSpec.externalRef(),
+            acceptedAt,
+            Integer.valueOf(timeoutSeconds),
+            maxIterations == null
+                ? Integer.valueOf(RunRecord.DEFAULT_MAX_ITERATIONS)
+                : maxIterations,
+            asyncSpec == null ? java.util.Map.of() : asyncSpec.callbackHeaders());
     store.insert(record);
     ActiveRun run = new ActiveRun(record, this);
     run.token.onCancel(
@@ -338,6 +393,15 @@ public final class RunCoordinator implements AutoCloseable {
     run.context.waitTimeout(request.waitTimeout());
     run.context.interactionPolicy(
         request.interactionPolicy() == null ? configuredPolicy : request.interactionPolicy());
+    if (toolGrant != null) {
+      run.context.toolGrant(toolGrant);
+    }
+    if (maxIterations != null) {
+      run.context.maxIterationsOverride(maxIterations);
+    }
+    if (asyncSpec != null && asyncSpec.outputSchema() != null) {
+      run.context.outputSchema(asyncSpec.outputSchema());
+    }
     return new PreparedRun(record, run);
   }
 
@@ -814,6 +878,36 @@ public final class RunCoordinator implements AutoCloseable {
   }
 
   /**
+   * PRD-Q05：按心跳间隔刷新活跃运行的 {@code heartbeat_at}。
+   *
+   * <p>「到期」与「刷新」共用同一条巡检线程，因此两者看到的是同一份活跃表；单条写失败只记日志，绝不能让巡检线程退出—— 它退出之后既不再续期也不再判死，长任务会永久挂在 {@code
+   * RUNNING}。
+   */
+  public void refreshHeartbeats() {
+    Duration interval = heartbeatInterval;
+    if (interval == null) {
+      return;
+    }
+    Instant now = clock.instant();
+    Instant previous = lastHeartbeatAt;
+    if (previous != null && now.isBefore(previous.plus(interval))) {
+      return;
+    }
+    this.lastHeartbeatAt = now;
+    for (ActiveRun run : active.values()) {
+      if (run.waiting || run.outcome != null || run.terminalClaimed) {
+        continue;
+      }
+      try {
+        store.touchHeartbeat(run.runId, now);
+      } catch (RuntimeException failure) {
+        LOG.warn(
+            "心跳刷新失败（继续检查其它运行）：runId={} error={}", safe(run.runId), sanitize(failure.getMessage()));
+      }
+    }
+  }
+
+  /**
    * 给已经终态的运行补一条当前终态事件，不做历史回放。
    *
    * <p>068：本方法只服务「运行已出活跃表、只能按持久化记录补发」的场景，<b>读不到</b> {@code RunContext} 里的结构化输出。需要它的一方（CLI 的 JSONL
@@ -826,6 +920,36 @@ public final class RunCoordinator implements AutoCloseable {
         Math.max(record.lastSeq(), 1),
         RunEventType.RUN_TERMINAL,
         terminalPayload(record, summaryOf(record.runId())));
+  }
+
+  /**
+   * PRD-Q05：安装终态回调的 Outbox 写入点。
+   *
+   * <p>未安装时（轻量单测、只跑循环的切片）终态路径逐项不变，只是不产生回调记录。
+   *
+   * @param outbox 写入点；null 等价于 {@link com.qualityos.core.webhook.WebhookOutbox#NONE}
+   */
+  public void installWebhookOutbox(com.qualityos.core.webhook.WebhookOutbox outbox) {
+    this.webhookOutbox = outbox == null ? com.qualityos.core.webhook.WebhookOutbox.NONE : outbox;
+  }
+
+  /**
+   * PRD-Q05：启用长任务心跳（{@code runs.heartbeat_at} 每 {@code interval} 刷新一次）。
+   *
+   * <p>只对<b>仍在推进</b>的运行刷新：{@code ACCEPTED} / {@code RUNNING} 且未在等待人工输入的活跃运行。等待中的运行不计时，
+   * 也不该被当成「还活着」——它已经交出了线程，重启后按 022 的挂起恢复路径处理。
+   *
+   * @param interval 心跳间隔；{@code null} 或非正表示关闭（既有部署行为）
+   */
+  public void installHeartbeat(Duration interval) {
+    this.heartbeatInterval =
+        (interval == null || interval.isNegative() || interval.isZero()) ? null : interval;
+    this.lastHeartbeatAt = null;
+  }
+
+  /** 心跳是否启用。 */
+  public boolean heartbeatEnabled() {
+    return heartbeatInterval != null;
   }
 
   /** 035：读取摘要；读取失败不影响终态发布，摘要退化为 null。 */
@@ -901,7 +1025,12 @@ public final class RunCoordinator implements AutoCloseable {
       // 057：重启后由对账 / 外部取消触发的终态同样留一份收尾快照（已有 COMPLETE 时存储层会拒绝第二条）。
       checkpointTerminal(runId, com.qualityos.core.checkpoint.CheckpointKind.TERMINAL, status);
     }
-    return new TerminalResult(store.findById(runId).orElse(existing), won);
+    RunRecord settled = store.findById(runId).orElse(existing);
+    if (won) {
+      // PRD-Q05：重启路径收敛出的终态同样要产生回调；没有内存句柄时结构化输出本就不可得。
+      enqueueWebhook(settled, null);
+    }
+    return new TerminalResult(settled, won);
   }
 
   private TerminalResult finish(String runId, RunStatus status, String reason, String error) {
@@ -950,17 +1079,18 @@ public final class RunCoordinator implements AutoCloseable {
         won = false;
       }
       if (won) {
+        com.fasterxml.jackson.databind.JsonNode structured =
+            structuredOutputOf(run, record.status());
         RunEvent terminal =
             event(
                 run,
                 seq,
                 RunEventType.RUN_TERMINAL,
                 terminalPayload(
-                    record,
-                    summaryOf(runId),
-                    structuredOutputOf(run, record.status()),
-                    structuredOutputErrorsOf(run)));
+                    record, summaryOf(runId), structured, structuredOutputErrorsOf(run)));
         bus.publish(terminal);
+        // PRD-Q05：唯一终态 CAS 赢家才落回调记录——「恰好一条」由「终态唯一」直接推出。
+        enqueueWebhook(record, structured);
         LOG.info(
             "运行终态：runId={} status={} reason={}", safe(runId), safe(status.name()), safe(reason));
         // 029：仅在赢得唯一终态 CAS 并发布唯一 RUN_TERMINAL 后触发一次；Hook 失败不改变终态。
@@ -1003,6 +1133,26 @@ public final class RunCoordinator implements AutoCloseable {
     } catch (InterruptedException interrupted) {
       Thread.currentThread().interrupt();
       return false;
+    }
+  }
+
+  /**
+   * PRD-Q05：为终态运行落一条回调记录。
+   *
+   * <p><b>任何异常都不改变运行结果</b>：回调是副产品，写不进去只能记日志，启动补偿会把它补回来。
+   */
+  private void enqueueWebhook(
+      RunRecord record, com.fasterxml.jackson.databind.JsonNode structuredOutput) {
+    if (record == null || !record.hasCallback()) {
+      return;
+    }
+    try {
+      webhookOutbox.enqueueForTerminal(record, structuredOutput);
+    } catch (RuntimeException failure) {
+      LOG.warn(
+          "终态回调记录写入失败（不改变运行终态，启动补偿会补）：runId={} error={}",
+          safe(record.runId()),
+          sanitize(failure.getMessage()));
     }
   }
 
@@ -1267,6 +1417,54 @@ public final class RunCoordinator implements AutoCloseable {
         finishedAt,
         base.waitingRequestId(),
         base.suspendedStateJson());
+  }
+
+  /**
+   * 异步受理的附加列（PRD-Q05）。
+   *
+   * @param idempotencyKey 幂等键（必填，非空）
+   * @param requestHash 请求体规范化后的 SHA-256（同键不同摘要 → 409）
+   * @param callbackUrl 终态回调地址；{@code null} 表示不回调
+   * @param externalRef 外部引用（MR / build / job 号）
+   * @param maxIterations 本次运行的轮数上限；{@code null} 沿用 Profile 默认
+   * @param outputSchema 结构化输出声明（soft 集成 Q03）；{@code null} 表示自由文本
+   */
+  public record AsyncSpec(
+      String idempotencyKey,
+      String requestHash,
+      String callbackUrl,
+      String externalRef,
+      Integer maxIterations,
+      com.qualityos.core.schema.OutputSchemaSpec outputSchema,
+      java.util.Map<String, String> callbackHeaders) {
+
+    public AsyncSpec {
+      if (idempotencyKey == null || idempotencyKey.isBlank()) {
+        throw new IllegalArgumentException("幂等键不能为空");
+      }
+      callbackHeaders =
+          (callbackHeaders == null || callbackHeaders.isEmpty())
+              ? java.util.Map.of()
+              : java.util.Map.copyOf(callbackHeaders);
+    }
+
+    /** 四个非头字段的简化装配（不需要随回调发送自定义头的调用方用这个）。 */
+    public AsyncSpec(
+        String idempotencyKey,
+        String requestHash,
+        String callbackUrl,
+        String externalRef,
+        Integer maxIterations,
+        com.qualityos.core.schema.OutputSchemaSpec outputSchema) {
+      this(
+          idempotencyKey,
+          requestHash,
+          callbackUrl,
+          externalRef,
+          maxIterations,
+          outputSchema,
+          java.util.Map.of());
+    }
   }
 
   /** 受理参数。时限为空时用协调器默认值，并在受理时固化。 */

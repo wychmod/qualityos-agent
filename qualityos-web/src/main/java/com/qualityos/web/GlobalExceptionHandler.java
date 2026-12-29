@@ -17,6 +17,7 @@ import com.qualityos.web.error.ProviderUnavailableException;
 import com.qualityos.web.error.ResourceNotFoundException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
@@ -399,6 +400,37 @@ public class GlobalExceptionHandler {
                 == com.qualityos.core.delegation.DelegationRejectionReason
                     .CONCURRENCY_LIMIT_EXCEEDED;
     return error(throttled ? HttpStatus.TOO_MANY_REQUESTS : HttpStatus.CONFLICT, ex.getMessage());
+  }
+
+  /**
+   * 429 — PRD-Q05：异步并发槽位已满，带 {@code Retry-After}。
+   *
+   * <p><b>{@code Retry-After} 必须显式写</b>：不写的话调用方只能盲目重试，正是「CI 风暴把节点打垮」的成因。
+   * 幂等重放在取槽位<b>之前</b>就已经返回，所以这条 429 只可能出现在「全新运行」上。
+   */
+  @ExceptionHandler(com.qualityos.core.run.AsyncRunThrottledException.class)
+  public ResponseEntity<ApiResponse<Void>> handleAsyncThrottled(
+      com.qualityos.core.run.AsyncRunThrottledException ex) {
+    LOG.warn(
+        "Async run throttled: scope={} retryAfter={}s",
+        sanitize(ex.scope()),
+        Integer.toString(ex.retryAfterSeconds()));
+    return ResponseEntity.status(HttpStatus.TOO_MANY_REQUESTS)
+        .contentType(MediaType.APPLICATION_JSON)
+        .header(HttpHeaders.RETRY_AFTER, Integer.toString(ex.retryAfterSeconds()))
+        .body(ApiResponse.error(429, ex.getMessage()));
+  }
+
+  /**
+   * 403 — PRD-Q05：回调地址被沙箱拒绝（受理期）。
+   *
+   * <p>消息固定为安全话术，<b>不回显域名</b>：回显等于帮调用方探测白名单里有谁。投递期的同一条拒绝落 {@code FAILED_SANDBOX} 而不是 HTTP 响应。
+   */
+  @ExceptionHandler(com.qualityos.core.webhook.WebhookSandboxDeniedException.class)
+  public ResponseEntity<ApiResponse<Void>> handleWebhookSandboxDenied(
+      com.qualityos.core.webhook.WebhookSandboxDeniedException ex) {
+    LOG.warn("Webhook URL denied: reason={}", sanitize(ex.getMessage()));
+    return error(HttpStatus.FORBIDDEN, "回调地址不在允许连接范围（域名白名单）");
   }
 
   /** 409 — 022：会话已有等待人工输入的运行，禁止并发新消息。 */

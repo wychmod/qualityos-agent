@@ -66,6 +66,11 @@ public final class ArtifactRetentionPolicy {
     Instant published = artifact.publishedAt() == null ? Instant.EPOCH : artifact.publishedAt();
     Instant categoryExpiry = published.plus(ttl(artifact.category()));
     Instant effective = effectiveExpiresAt(artifact.category(), published, artifact.retainUntil());
+    // PRD-Q05 FR-005：永久证据在**任何**时间条件下都不合格——先于所有时间 / 引用判定，避免被后续分支的「到期」
+    // 结论覆盖。理由（到期时刻）仍照常算出并回传，管理端要能看到「它有多老、按哪条 TTL 算的」。
+    if (artifact.permanent() || artifact.category().isPermanentOnly()) {
+      return ArtifactEligibilityResult.retained(ArtifactReasonCodes.PERMANENT_RETENTION, effective);
+    }
     if (artifact.status() == ArtifactStatus.DELETED
         || artifact.objectState() == ArtifactObjectState.ABSENT) {
       return ArtifactEligibilityResult.retained(ArtifactReasonCodes.ALREADY_EXPIRED, effective);

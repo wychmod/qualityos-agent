@@ -97,6 +97,26 @@ public final class RunContext {
    */
   private final AtomicReference<ToolGrant> toolGrant = new AtomicReference<>();
 
+  /** PRD-Q05：本次运行的轮数上限覆盖值；null 表示沿用 Profile 默认。 */
+  private volatile Integer maxIterationsOverride;
+
+  /**
+   * PRD-Q05：生效的轮数上限——有覆盖值用覆盖值，否则回落 Profile 默认。
+   *
+   * @param profileDefault 调用方从 Profile 取到的默认上限
+   * @return 本次运行真正生效的上限
+   */
+  public int effectiveMaxIterations(int profileDefault) {
+    Integer override = maxIterationsOverride;
+    return override == null ? profileDefault : override;
+  }
+
+  /** PRD-Q05：当前线程生效的轮数上限（无运行上下文时返回 {@code profileDefault}）。 */
+  public static int currentMaxIterations(int profileDefault) {
+    RunContext current = CURRENT.get();
+    return current == null ? profileDefault : current.effectiveMaxIterations(profileDefault);
+  }
+
   public RunContext(
       String runId,
       String parentRunId,
@@ -284,6 +304,25 @@ public final class RunContext {
         (toolCallIds == null || toolCallIds.isEmpty())
             ? java.util.Set.of()
             : java.util.Set.copyOf(toolCallIds);
+  }
+
+  /**
+   * PRD-Q05：本次运行的轮数上限覆盖值；{@code null} 表示沿用 {@code Profile.settings().maxIterations()}。
+   *
+   * <p>挂在运行上下文而不是写回 Profile：{@code Profile} 由注册表全局共享，一次异步请求申请 50 轮不应让同一 Agent 的所有并发运行
+   * 都跟着放宽上限。挂在运行期语义上，运行结束即失效。
+   */
+  public Integer maxIterationsOverride() {
+    return maxIterationsOverride;
+  }
+
+  /**
+   * PRD-Q05：设置本次运行的轮数上限覆盖值。
+   *
+   * @param value 上限；{@code null} 或非正值等价于「沿用 Profile 默认」
+   */
+  public void maxIterationsOverride(Integer value) {
+    this.maxIterationsOverride = (value == null || value <= 0) ? null : value;
   }
 
   /** 021：当前运行的工具授权；未显式设置时返回 null（调用方按 Profile 派生）。 */

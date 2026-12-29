@@ -20,6 +20,14 @@ public class JpaRunStore implements RunStore {
    */
   static final String RECOVERABLE_UNKNOWN = "RECOVERABLE=UNKNOWN";
 
+  /** 回调头的 JSON 编解码器（与 webhook 投递表同一口径）。 */
+  private static final com.fasterxml.jackson.databind.ObjectMapper HEADERS_MAPPER =
+      new com.fasterxml.jackson.databind.ObjectMapper();
+
+  private static final com.fasterxml.jackson.core.type.TypeReference<
+          java.util.LinkedHashMap<String, String>>
+      HEADERS_TYPE = new com.fasterxml.jackson.core.type.TypeReference<>() {};
+
   private final RunRepository repository;
 
   /** 057：快照存储（可选）。未装配时对账行为与 056 及以前逐项一致。 */
@@ -70,6 +78,20 @@ public class JpaRunStore implements RunStore {
     entity.setSuspendedStateJson(record.suspendedStateJson());
     entity.setProjectId(record.projectId());
     entity.setEnv(record.env());
+    entity.setIdempotencyKey(record.idempotencyKey());
+    entity.setRequestHash(record.requestHash());
+    entity.setCallbackUrl(record.callbackUrl());
+    entity.setCallbackHeadersJson(writeHeaders(record.callbackHeaders()));
+    entity.setExternalRef(record.externalRef());
+    entity.setHeartbeatAt(record.heartbeatAt());
+    entity.setTimeoutSeconds(
+        record.timeoutSeconds() == null
+            ? RunRecord.DEFAULT_TIMEOUT_SECONDS
+            : record.timeoutSeconds().intValue());
+    entity.setMaxIterations(
+        record.maxIterations() == null
+            ? RunRecord.DEFAULT_MAX_ITERATIONS
+            : record.maxIterations().intValue());
     entity.insertAsNew();
     repository.save(entity);
   }
@@ -127,6 +149,52 @@ public class JpaRunStore implements RunStore {
       repository.saveAll(rows);
     }
     return rows.size();
+  }
+
+  /**
+   * PRD-Q05：启动对账并返回被收敛的行（供回调补偿）。
+   *
+   * <p>与 {@link #reconcileOrphanedRuns} 的判定差异只有一条：{@code RUNNING} 行若<b>心跳仍在阈值内</b>，说明另一实例
+   * 可能正持有它（多实例部署的滚动重启），不能当成孤儿。心跳为 {@code NULL} 或早于阈值才是真孤儿。
+   *
+   * <p>{@code ACCEPTED} 行不参与心跳判定：受理后从未开始运行的行没有心跳是正常的，沿用 018 一条不落收敛的口径， 否则「受理后立刻重启」会留下一条永远 {@code
+   * ACCEPTED} 的行，把会话锁钉死。
+   *
+   * @param now 当前时刻
+   * @param terminalReason 终态原因码
+   * @param errorMessage 写入 {@code error_message} 的说明
+   * @param orphanCutoff 心跳阈值时刻（{@code heartbeat_at < cutoff} 视为孤儿）
+   * @return 本次被收敛的行
+   */
+  @Override
+  public List<RunRecord> reconcileOrphanedRunsReturningRecords(
+      Instant now, String terminalReason, String errorMessage, Instant orphanCutoff) {
+    String reason = terminalReason == null ? RESTART_REASON : terminalReason;
+    List<RunEntity> orphaned =
+        repository.findByStatusIn(List.of("ACCEPTED", "RUNNING")).stream()
+            .filter(row -> "ACCEPTED".equals(row.getStatus()) || staleHeartbeat(row, orphanCutoff))
+            .toList();
+    for (RunEntity row : orphaned) {
+      row.setPartialOutputIncomplete(row.getLastSeq() > 1);
+      row.setStatus(RunStatus.FAILED.name());
+      row.setTerminalReason(reason);
+      row.setErrorMessage(recoverableReason(row.getRunId(), errorMessage));
+      row.setFinishedAt(now);
+      row.setUpdatedAt(now);
+    }
+    if (!orphaned.isEmpty()) {
+      repository.saveAll(orphaned);
+    }
+    return orphaned.stream().map(JpaRunStore::toRecord).toList();
+  }
+
+  /** 心跳是否已经过期（{@code null} 视为过期：从未上报过心跳的 RUNNING 行没有存活证据）。 */
+  static boolean staleHeartbeat(RunEntity row, Instant cutoff) {
+    if (cutoff == null) {
+      return true;
+    }
+    Instant heartbeat = row.getHeartbeatAt();
+    return heartbeat == null || heartbeat.isBefore(cutoff);
   }
 
   /**
@@ -212,7 +280,67 @@ public class JpaRunStore implements RunStore {
         entity.getWaitingRequestId(),
         entity.getSuspendedStateJson(),
         entity.getProjectId(),
-        entity.getEnv());
+        entity.getEnv(),
+        entity.getIdempotencyKey(),
+        entity.getRequestHash(),
+        entity.getCallbackUrl(),
+        entity.getExternalRef(),
+        entity.getHeartbeatAt(),
+        Integer.valueOf(entity.getTimeoutSeconds()),
+        Integer.valueOf(entity.getMaxIterations()),
+        readHeaders(entity.getCallbackHeadersJson()));
+  }
+
+  /** 回调头 → JSON 原文；空表写 {@code null}（库里「没有自定义头」就是一个 NULL）。 */
+  private static String writeHeaders(java.util.Map<String, String> headers) {
+    if (headers == null || headers.isEmpty()) {
+      return null;
+    }
+    try {
+      return HEADERS_MAPPER.writeValueAsString(new java.util.LinkedHashMap<>(headers));
+    } catch (com.fasterxml.jackson.core.JsonProcessingException failure) {
+      throw new IllegalStateException("回调头序列化失败", failure);
+    }
+  }
+
+  /** JSON 原文 → 头表；解析失败按「没有自定义头」处理（头是可选装饰，绝不能让运行行读不出来）。 */
+  private static java.util.Map<String, String> readHeaders(String json) {
+    if (json == null || json.isBlank()) {
+      return java.util.Map.of();
+    }
+    try {
+      return HEADERS_MAPPER.readValue(json, HEADERS_TYPE);
+    } catch (com.fasterxml.jackson.core.JsonProcessingException malformed) {
+      return java.util.Map.of();
+    }
+  }
+
+  @Override
+  public boolean touchHeartbeat(String runId, Instant heartbeatAt) {
+    if (runId == null || runId.isBlank() || heartbeatAt == null) {
+      return false;
+    }
+    return repository.touchHeartbeat(runId, heartbeatAt) == 1;
+  }
+
+  @Override
+  public Optional<RunRecord> findByIdempotencyKey(String projectId, String env, String key) {
+    if (key == null || key.isBlank()) {
+      return Optional.empty();
+    }
+    return repository
+        .findByProjectIdAndEnvAndIdempotencyKey(projectId, env, key)
+        .map(JpaRunStore::toRecord);
+  }
+
+  @Override
+  public List<RunRecord> findTerminalRunsPendingCallback(int limit) {
+    int effective = limit <= 0 ? 100 : limit;
+    return repository
+        .findTerminalWithCallback(org.springframework.data.domain.PageRequest.of(0, effective))
+        .stream()
+        .map(JpaRunStore::toRecord)
+        .toList();
   }
 
   private static RunMode mode(String value) {

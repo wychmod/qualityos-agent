@@ -344,14 +344,52 @@ qualityos:
     provider: ${QUALITYOS_AUTHOR_PROVIDER:}
     model: ${QUALITYOS_AUTHOR_MODEL:}
 
-  # --- 运行事件（018）---
+  # --- 运行事件（018）与异步长任务（PRD-Q05，Flyway V27）---
   # 普通 Web 流式运行自受理起计，排队和断线都算在里面。
+  # 异步运行（POST /api/v1/runs/async）可申请更长的预算，但受下面的服务端封顶约束：
+  # 请求越界一律 400（不静默收敛），并发满则 429 + Retry-After。
   run:
     default-timeout: 60s
     subscriber-queue-capacity: 256
+    # 异步运行可申请的最长超时（秒）与轮数硬上限；超过即 400。
+    max-async-timeout-seconds: ${QUALITYOS_RUN_MAX_ASYNC_TIMEOUT_SECONDS:1800}
+    max-iterations: ${QUALITYOS_RUN_MAX_ITERATIONS:50}
+    # 长任务心跳：每 N 秒刷新 runs.heartbeat_at；心跳超过 orphan-timeout 未更新即按孤儿收敛。
+    heartbeat-interval-seconds: ${QUALITYOS_RUN_HEARTBEAT_INTERVAL_SECONDS:15}
+    orphan-timeout-seconds: ${QUALITYOS_RUN_ORPHAN_TIMEOUT_SECONDS:60}
+    # 并发闸门：全局与单项目同时跑多少个异步运行（幂等重放在取闸门之前，永不被限流）。
+    max-concurrent-async-global: ${QUALITYOS_RUN_MAX_CONCURRENT_ASYNC_GLOBAL:16}
+    max-concurrent-async-per-project: ${QUALITYOS_RUN_MAX_CONCURRENT_ASYNC_PER_PROJECT:4}
     # 055：部署级费用估算默认开关。false 时不计算、不输出；CLI 的 --cost / --no-cost 显式覆盖。
     cost:
       enabled: false
+
+  # --- 终态 Webhook 回调（PRD-Q05，Transactional Outbox）---
+  # 签名密钥必须显式配置：留空则投递一律失败（拒绝发无签名请求），并在 SensitiveDataSanitizer 里脱敏。
+  # 接收方用 HMAC-SHA256(timestamp + "." + 原始正文) 校验，头为 X-QualityOS-{Signature,Timestamp,Delivery-Id}。
+  webhooks:
+    signing-secret: ${QUALITYOS_WEBHOOK_SECRET:}
+    max-attempts: ${QUALITYOS_WEBHOOK_MAX_ATTEMPTS:5}
+    # 失败后的指数退避（耗尽落 DEAD_LETTER，可经 /replay 人工重放）。
+    backoff-delays: 5s,15s,60s,300s,900s
+    connect-timeout-ms: ${QUALITYOS_WEBHOOK_CONNECT_TIMEOUT_MS:5000}
+    read-timeout-ms: ${QUALITYOS_WEBHOOK_READ_TIMEOUT_MS:15000}
+    poll-interval-ms: ${QUALITYOS_WEBHOOK_POLL_INTERVAL_MS:1000}
+    claim-lease-ms: ${QUALITYOS_WEBHOOK_CLAIM_LEASE_MS:60000}
+    batch-size: ${QUALITYOS_WEBHOOK_BATCH_SIZE:16}
+
+  # --- 永久测试证据（PRD-Q05）---
+  # local = 工作区受管目录（默认）；s3 = 纯 JDK SigV4 对接 MinIO / AWS S3 / 阿里云 OSS 兼容协议。
+  # 选 s3 但四项凭证不齐 = 启动失败（不静默回落本地盘）。
+  evidence:
+    storage-backend: ${QUALITYOS_EVIDENCE_STORAGE_BACKEND:local}
+    s3:
+      endpoint: ${QUALITYOS_S3_ENDPOINT:}
+      region: ${QUALITYOS_S3_REGION:us-east-1}
+      bucket: ${QUALITYOS_S3_BUCKET:}
+      access-key: ${QUALITYOS_S3_ACCESS_KEY:}
+      secret-key: ${QUALITYOS_S3_SECRET_KEY:}
+      presign-ttl-seconds: ${QUALITYOS_S3_PRESIGN_TTL_SECONDS:900}
 
   # --- 运行费用估算（055）---
   # 按服务商、模型与计价版本配置币种和每百万 Token 单价；按调用计价、按运行汇总。
@@ -589,6 +627,8 @@ qualityos:
       tool-result-cache: 7d
       task-snapshot: 30d
       preflight-artifact: 7d
+      # PRD-Q05：TEST_EVIDENCE 恒为 PERMANENT，此处不配 TTL——它永远不进清理候选。
+      # 保留这一行注释是为了让「为什么少一项」在配置里可见，而不是靠读代码才发现。
 
   # --- Provider 清单（核心能力一；契约见 specs/001-lesson16-provider/contracts/provider-config.md）---
   # 空清单 = 无 provider 可路由（未登记名调用抛点名异常），零 key 可正常启动；凭证一律环境变量占位。

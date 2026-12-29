@@ -73,7 +73,8 @@ public final class DefaultTemporaryArtifactRegistry implements TemporaryArtifact
             ArtifactObjectState.PRESENT,
             0L,
             null,
-            null);
+            null,
+            publishArtifact.retentionMode());
     // 登记不写 ACTIVE_RUN 保护引用：活跃来源运行由 ArtifactSourceRunLookup 在每次资格判定时实时核实。
     // 若在登记时落一条永久引用，清理资格将永远被它挡住（产物恒 RETAINED）。
     return store.insert(draft, List.of());

@@ -86,6 +86,10 @@ public class TemporaryArtifactEntity {
   @Column(name = "last_failure_code")
   private String lastFailureCode;
 
+  /** PRD-Q05：保留模式（{@code TEMPORARY} / {@code PERMANENT}）；永久行任何清理路径都不得删除。 */
+  @Column(name = "retention_mode", nullable = false, length = 32)
+  private String retentionMode;
+
   /** JPA 要求的无参构造。 */
   protected TemporaryArtifactEntity() {}
 
@@ -263,5 +267,13 @@ public class TemporaryArtifactEntity {
 
   public void setLastFailureCode(String lastFailureCode) {
     this.lastFailureCode = lastFailureCode;
+  }
+
+  public String getRetentionMode() {
+    return retentionMode;
+  }
+
+  public void setRetentionMode(String retentionMode) {
+    this.retentionMode = retentionMode;
   }
 }

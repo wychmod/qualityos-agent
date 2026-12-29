@@ -11,7 +11,7 @@
 | 1 | **Q02** | `specs/067-dual-mode-project-isolation/` | **V25** | `066` | core, storage, tool, memory, web(+Vue), cli, boot | ✅ 已验收 (`54a060a1`) |
 | 2 | **Q03** | `specs/068-structured-output-contract/` | 无 | `067` | core, provider, web, cli, boot | ✅ 已验收 |
 | 3 | **Q04** | `specs/069-multimodal-vision-runtime/` | **V26** | `067` | core, storage, provider, tool, web(+Vue), cli, boot | ✅ 已交付（[验收报告](../specs/069-multimodal-vision-runtime/acceptance-report.md)） |
-| 4 | **Q05** | `specs/070-async-long-run-webhook/` | **V27** | `067`（可选 `068`） | core, storage, tool, web, boot | ⏳ 待执行 |
+| 4 | **Q05** | `specs/070-async-long-run-webhook/` | **V27** | `067`（可选 `068`） | core, storage, tool, web, boot | ✅ 已交付（[验收报告](../specs/070-async-long-run-webhook/acceptance-report.md)） |
 | 5 | **Q06** | `specs/071-container-sandbox-delegation/` | **V28** | `067` | core, storage, tool, web, boot | ⏳ 待执行 |
 | 6 | **Q08** | `specs/073-qa-knowledge-rag/` | **V29** | `067` | **增强既有 `qualityos-knowledge`**, core, storage, web | ⏳ 待执行 |
 | 7 | **Q07** | `specs/072-deterministic-qa-workflow/` | **V30** | `068`,`069`,`070`,`071`,`073` | **新增 `qualityos-workflow`**, core, storage, web(+Vue), cli, boot | ⏳ 待执行 |

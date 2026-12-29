@@ -17,6 +17,11 @@ public final class ArtifactIds {
     return "art_" + java.util.UUID.randomUUID().toString().replace("-", "").substring(0, 20);
   }
 
+  /** PRD-Q05：新测试证据 ID：{@code ev_} + 20 位小写 hex。 */
+  public static String newEvidenceId() {
+    return "ev_" + java.util.UUID.randomUUID().toString().replace("-", "").substring(0, 20);
+  }
+
   /** 新清理批次 ID：{@code cln_} + 20 位小写 hex。 */
   public static String newCleanupRunId() {
     return "cln_" + java.util.UUID.randomUUID().toString().replace("-", "").substring(0, 20);
