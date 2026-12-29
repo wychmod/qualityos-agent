@@ -346,7 +346,9 @@ public class RunApiController {
         resumePreflight,
         agentCallExecutor,
         resolveMediaReferenceResolver(
-            mediaStore.getIfAvailable(), mediaSecurityValidator.getIfAvailable()),
+            mediaStore.getIfAvailable(),
+            mediaSecurityValidator.getIfAvailable(),
+            securityProperties.enforced()),
         asyncRunService.getIfAvailable(),
         webhookUrlValidator.getIfAvailable());
   }
@@ -359,10 +361,11 @@ public class RunApiController {
    */
   private static MediaReferenceResolver resolveMediaReferenceResolver(
       com.qualityos.core.media.MediaStore store,
-      com.qualityos.core.media.MediaSecurityValidator validator) {
+      com.qualityos.core.media.MediaSecurityValidator validator,
+      boolean enforced) {
     return store == null || validator == null
         ? MediaReferenceResolver.disabled()
-        : new MediaReferenceResolver(store, validator);
+        : new MediaReferenceResolver(store, validator, enforced);
   }
 
   /** 内部主构造：显式解析器（可空 = 本部署未启用媒体能力）。 */
@@ -922,6 +925,12 @@ public class RunApiController {
     body.put("maxIterations", request.maxIterations());
     body.put("callbackUrl", request.callbackUrl());
     body.put("externalRef", request.externalRef());
+    // PRD-Q05：摘要必须覆盖全部影响执行结果的声明，否则同键换 Schema / 换回调头会被当成
+    // 幂等重放返回旧 runId，调用方以为拿到了新报告、实际跑的还是上一次。
+    // OutputSchemaRequest.resolve 尚未解出 OutputSchemaSpec，这里按请求体原文入摘要。
+    body.put("outputSchema", request.outputSchema());
+    // Map.copyOf 不保证迭代顺序，必须先排序再入摘要，否则同内容不同顺序会算出不同 hash。
+    body.put("callbackHeaders", new java.util.TreeMap<>(callbackHeaders));
     String requestHash = canonicalHash(body);
     // 068 的 Schema 校验先于受理：非法声明零运行行、零模型调用。
     com.qualityos.core.schema.OutputSchemaSpec outputSchema =

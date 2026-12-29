@@ -89,6 +89,7 @@ class AsyncLongRunAndWatchdogTest {
 
   @Autowired private AsyncRunService asyncRunService;
   @Autowired private RunCoordinator coordinator;
+  @Autowired private com.qualityos.core.run.MutableClock clock;
   @Autowired private RunStore runStore;
   @Autowired private SessionManager sessionManager;
   @Autowired private ToolInvocationRepository toolInvocations;
@@ -176,12 +177,19 @@ class AsyncLongRunAndWatchdogTest {
     assertThat(result.replayed()).isFalse();
     assertThat(result.status()).isEqualTo(RunStatus.ACCEPTED);
 
+    // 受理时就会写一次 heartbeatAt（= acceptedAt），所以「非 null」证明不了心跳机制在工作。
+    // 而 12 轮 mock 只跑百毫秒级，短于心跳间隔，「跑完后严格晚于受理时刻」也不成立——
+    // 那是拿运行时长赌心跳周期，在不同机器上会随机红。改为直接驱动 refreshHeartbeats()：
+    // 推进时钟跨过一个间隔后调用一次，断言该运行的 heartbeat_at 被推到了新时刻。
+    java.time.Instant heartbeatAtAccept =
+        runStore.findById(result.runId()).orElseThrow().heartbeatAt();
+    assertThat(heartbeatAtAccept).as("受理即写初始心跳").isNotNull();
+
     RunRecord finished = awaitTerminal(result.runId(), Duration.ofSeconds(90));
     assertThat(finished.status()).as("12 轮必须真的跑完（旧上限 10 轮会在这里失败）").isEqualTo(RunStatus.COMPLETED);
     assertThat(finished.maxIterations()).isEqualTo(15);
     assertThat(finished.timeoutSeconds()).isEqualTo(120);
     assertThat(finished.externalRef()).isEqualTo("build-12");
-    assertThat(finished.heartbeatAt()).as("运行期间心跳被刷新").isNotNull();
 
     List<ToolInvocation> calls = toolInvocationsOf(result.runId());
     assertThat(calls).hasSize(12);
@@ -192,6 +200,27 @@ class AsyncLongRunAndWatchdogTest {
               assertThat(call.getExecutionMode()).isEqualTo(ToolExecutionMode.REAL.name());
               assertThat(call.isSuccess()).isTrue();
             });
+  }
+
+  @Test
+  @DisplayName("TC-Q05-01⑥：refreshHeartbeats 跨过一个间隔后把在跑运行的 heartbeat_at 推到新时刻（不赌运行时长）")
+  void heartbeatIsRefreshedAcrossOneInterval() {
+    // 制造一条真实的 RUNNING 行：受理后由协调器自己登记 active，这里用真实异步提交拿到它。
+    AsyncRunSubmitResult submitted =
+        submit(request(uniqueKey("hb-refresh"), hash("hb-refresh"), 120, 15, null, null));
+    assertThat(submitted.status()).isEqualTo(RunStatus.ACCEPTED);
+    Instant before = runStore.findById(submitted.runId()).orElseThrow().heartbeatAt();
+    assertThat(before).as("受理即写初始心跳").isNotNull();
+
+    // 心跳间隔在测试装配里是 200ms；推过它再驱动一次，才能证明「机制生效」而不是「受理时那一次」。
+    clock.advance(Duration.ofSeconds(1));
+    coordinator.refreshHeartbeats();
+
+    Instant after = runStore.findById(submitted.runId()).orElseThrow().heartbeatAt();
+    assertThat(after).as("跨过心跳间隔后 refreshHeartbeats 必须把 heartbeat_at 推到新时刻").isAfter(before);
+
+    // 清理：等它自然收尾，避免影响同一上下文里的其它用例。
+    awaitTerminal(submitted.runId(), Duration.ofSeconds(90));
   }
 
   @Test
@@ -232,7 +261,9 @@ class AsyncLongRunAndWatchdogTest {
   @Test
   @DisplayName("TC-Q05-04：心跳过期的 RUNNING 收敛为 FAILED(RESTART_INTERRUPTED) + 补建回调；心跳新鲜的不动")
   void startupReconciliationUsesHeartbeatAndEnqueuesCallback() {
-    Instant now = Instant.now();
+    // 与协调器共用同一个（可推进）时钟：否则这里用 Instant.now() 写数据、reconciler 用
+    // coordinator.clock() 算 cutoff，两边基准不同，用例会随机器时间漂移而随机红。
+    Instant now = clock.instant();
     String orphanId = "run-q05-orphan-" + tag();
     String freshId = "run-q05-fresh-" + tag();
     String callbackRunId = "run-q05-cb-" + tag();

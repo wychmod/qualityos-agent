@@ -4,8 +4,8 @@
 - **对应 PRD**：`docs/requirements/qualityos/Q05-async-long-run-and-webhook.md`
 - **验收状态**：✅ 局部实测全绿（全模块 `mvn test` + Failsafe IT），静态门禁（Spotless / Checkstyle / 阿里 P3C / SpotBugs+FindSecBugs / ArchUnit）通过
 - **Flyway 迁移**：**V27**（`async_runs_webhooks_and_evidence`，SQLite / PostgreSQL 双轨）
-- **分支**：`wychmod/orchestrate-specs-068-070`
-- **基线**：起点 `cc852de2`（已含 Q03 `a90273b9` 加固与已交付的 068 / 069），实测 `Surefire 2,536 + Failsafe 15 = 2,551`；本 Feature 净增 **40** 项，落地后 **2,591**
+- **分支**：`wychmod/feat-070-async-webhook`（从 `origin/main` 的 `deaaf6c3` 拉出，diff 只含 Q05）
+- **基线**：`origin/main` `deaaf6c3` 实测 `Surefire 2,536 + Failsafe 15 = 2,551`；本 Feature 净增 **52** 项，全量门禁实测落地后 **Surefire 2,588 + Failsafe 15 = 2,603**
 
 > **门禁口径说明**：按派工约定，本 worker **不跑**仓库根 `mvn -B clean verify`（5–6 分钟一轮、且需与协调者串行）；
 > 已跑的是等价的「全模块 `mvn -B test` + 全模块 Failsafe（`verify -Dsurefire.skip=true`）+ 全静态插件」。

@@ -237,10 +237,14 @@ public class Q05AsyncTestApplication {
     return new AgentService(profileRegistry, reActLoop, sessionManager, runCoordinator);
   }
 
-  /** 测试时钟。 */
+  /**
+   * 测试时钟：可推进的 {@link com.qualityos.core.run.MutableClock}。
+   *
+   * <p>心跳断言不能靠「运行够久自然跨过间隔」——mock 运行只有百毫秒级，短于 200ms 心跳间隔， 那样写会在不同机器上随机红。用可推进时钟显式跨过间隔，才是确定性验证。
+   */
   @Bean
-  public Clock q05Clock() {
-    return Clock.systemUTC();
+  public com.qualityos.core.run.MutableClock q05Clock() {
+    return new com.qualityos.core.run.MutableClock(java.time.Instant.parse("2026-12-29T00:00:00Z"));
   }
 
   /** 空 Hook 引擎：一致性测试不需要 Hook，但协调器构造需要它。 */
