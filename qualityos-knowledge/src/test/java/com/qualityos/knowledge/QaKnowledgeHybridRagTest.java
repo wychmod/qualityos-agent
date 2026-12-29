@@ -13,6 +13,7 @@ import com.qualityos.core.knowledge.QaDocumentIngestResult;
 import com.qualityos.core.knowledge.QaKnowledgeHit;
 import com.qualityos.core.knowledge.QaKnowledgeSearchRequest;
 import com.qualityos.core.knowledge.QaKnowledgeSearchResult;
+import com.qualityos.core.knowledge.QaStoredDocument;
 import com.qualityos.core.project.ProjectContext;
 import com.qualityos.core.project.ProjectContextHolder;
 import com.qualityos.knowledge.parser.QaDocumentChunkerRouter;
@@ -29,6 +30,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 
@@ -60,6 +62,7 @@ class QaKnowledgeHybridRagTest {
   }
 
   @Autowired private JdbcKnowledgeChunkStore store;
+  @Autowired private JdbcTemplate jdbc;
 
   @Test
   @DisplayName("TC-Q08-02 精确码、同义词和 docType 预过滤都命中预期文档")
@@ -164,6 +167,194 @@ class QaKnowledgeHybridRagTest {
       assertThat(degraded.degradedMode()).isEqualTo(QaKnowledgeSearchResult.LEXICAL_ONLY);
       assertThat(degraded.hits()).extracting(QaKnowledgeHit::sourceKey).contains(DEFECT_KEY);
     }
+  }
+
+  @Test
+  @DisplayName("tag/version 精确过滤：大小写敏感、引号/反斜杠可命中、解析器元数据不误命中")
+  void tagAndVersionFiltersAreExactAndIgnoreParserMetadata() {
+    QaKnowledgeServiceImpl service = service(new MockEmbeddingProvider());
+    String project = "filterproj";
+    try (ProjectContextHolder.Scope ignored = open(project)) {
+      service.ingest(defectDoc("filters/d1.yaml", "1", List.of("pay"), "pay"));
+      service.ingest(defectDoc("filters/d2.yaml", "1", List.of("Pay"), "pay"));
+      service.ingest(
+          new QaDocumentIngestRequest(
+              "filters/d3.md",
+              QaDocType.PRD_MARKDOWN,
+              "1",
+              List.of("quoted\"tag", "back\\slash"),
+              "# Escaped\n\nfiltertoken d3"));
+      service.ingest(
+          new QaDocumentIngestRequest(
+              "filters/d4.md",
+              QaDocType.PRD_MARKDOWN,
+              "1",
+              List.of("v1"),
+              "# TagV1\n\nfiltertoken d4"));
+      service.ingest(
+          new QaDocumentIngestRequest(
+              "filters/d5.md",
+              QaDocType.PRD_MARKDOWN,
+              "v1",
+              List.of("other"),
+              "# VersionOnly\n\nfiltertoken d5"));
+      service.ingest(
+          new QaDocumentIngestRequest(
+              "filters/d6.md",
+              QaDocType.PRD_MARKDOWN,
+              "2",
+              List.of("pay"),
+              "# PayV2\n\nfiltertoken d6"));
+      service.ingest(defectDoc("filters/d7.yaml", "1", List.of("billing"), "pay"));
+
+      assertThat(search(service, "filtertoken", null, null, "pay"))
+          .extracting(QaKnowledgeHit::sourceKey)
+          .containsExactlyInAnyOrder("filters/d1.yaml", "filters/d6.md")
+          .doesNotContain("filters/d2.yaml", "filters/d7.yaml");
+      assertThat(search(service, "filtertoken", null, null, "Pay"))
+          .extracting(QaKnowledgeHit::sourceKey)
+          .containsExactly("filters/d2.yaml");
+      assertThat(search(service, "filtertoken", null, null, "module")).isEmpty();
+      assertThat(search(service, "filtertoken", null, null, "v1"))
+          .extracting(QaKnowledgeHit::sourceKey)
+          .containsExactly("filters/d4.md")
+          .doesNotContain("filters/d5.md");
+      assertThat(search(service, "filtertoken", null, null, "quoted\"tag"))
+          .extracting(QaKnowledgeHit::sourceKey)
+          .containsExactly("filters/d3.md");
+      assertThat(search(service, "filtertoken", null, null, "back\\slash"))
+          .extracting(QaKnowledgeHit::sourceKey)
+          .containsExactly("filters/d3.md");
+      assertThat(search(service, "filtertoken", null, "2", "pay"))
+          .extracting(QaKnowledgeHit::sourceKey)
+          .containsExactly("filters/d6.md");
+      assertThat(search(service, "filtertoken", "DEFECT_HISTORY", "1", "pay"))
+          .extracting(QaKnowledgeHit::sourceKey)
+          .containsExactly("filters/d1.yaml");
+    }
+  }
+
+  @Test
+  @DisplayName("相同内容仅改 version/tags/docType 时无嵌入增量，更新后按新条件命中")
+  void sameContentMetadataChangeUpdatesWithoutReembedding() {
+    CountingEmbedding embeddings = new CountingEmbedding(new MockEmbeddingProvider());
+    QaKnowledgeServiceImpl service = service(embeddings);
+    String project = "metaproj";
+    QaDocumentIngestRequest first =
+        new QaDocumentIngestRequest(
+            "meta/window.md",
+            QaDocType.PRD_MARKDOWN,
+            "1",
+            List.of("alpha"),
+            "# Window\n\nMETATOKEN return window.");
+    try (ProjectContextHolder.Scope ignored = open(project)) {
+      QaDocumentIngestResult indexed = service.ingest(first);
+      int calls = embeddings.calls.get();
+      QaDocumentIngestResult updated =
+          service.ingest(
+              new QaDocumentIngestRequest(
+                  "meta/window.md",
+                  QaDocType.GENERIC,
+                  "2",
+                  List.of("beta"),
+                  "# Window\n\nMETATOKEN return window."));
+      assertThat(updated.status()).isEqualTo(QaDocumentIngestResult.UPDATED);
+      assertThat(updated.docId()).isEqualTo(indexed.docId());
+      assertThat(embeddings.calls.get()).isEqualTo(calls);
+      assertThat(search(service, "METATOKEN", "GENERIC", "2", "beta"))
+          .extracting(QaKnowledgeHit::sourceKey)
+          .containsExactly("meta/window.md");
+      assertThat(search(service, "METATOKEN", "PRD_MARKDOWN", null, null)).isEmpty();
+      assertThat(search(service, "METATOKEN", null, "1", "alpha")).isEmpty();
+
+      QaStoredDocument stored = store.findQaDocument(project, "meta/window.md").orElseThrow();
+      assertThat(stored.docType()).isEqualTo("GENERIC");
+      assertThat(stored.version()).isEqualTo("2");
+      assertThat(stored.tagsJson()).isEqualTo("[\"beta\"]");
+      assertThat(
+              jdbc.queryForObject(
+                  "SELECT COUNT(*) FROM knowledge_chunks WHERE doc_id = ? "
+                      + "AND doc_type = 'GENERIC' AND version = '2' AND tags_json = ?",
+                  Integer.class,
+                  stored.id(),
+                  "[\"beta\"]"))
+          .isEqualTo(indexed.chunkCount());
+
+      calls = embeddings.calls.get();
+      assertThat(
+              service
+                  .ingest(
+                      new QaDocumentIngestRequest(
+                          "meta/window.md",
+                          QaDocType.GENERIC,
+                          "2",
+                          List.of("beta"),
+                          "# Window\n\nMETATOKEN return window."))
+                  .status())
+          .isEqualTo(QaDocumentIngestResult.SKIPPED_UNCHANGED);
+      assertThat(embeddings.calls.get()).isEqualTo(calls);
+    }
+  }
+
+  @Test
+  @DisplayName("QA DELETE 拒绝 063 存量文档与其它知识库文档，原行保留")
+  void qaDeleteRejectsLegacy063Document() {
+    QaKnowledgeServiceImpl service = service(new MockEmbeddingProvider());
+    jdbc.update(
+        "INSERT INTO knowledge_bases (id, name, chunk_size, chunk_overlap, status, created_at, "
+            + "updated_at, project_id, env) VALUES ('kb_legacy063', 'legacy063', 800, 120, "
+            + "'READY', 1, 1, 'default', 'local')");
+    jdbc.update(
+        "INSERT INTO knowledge_documents (id, kb_id, path, title, content_type, sha256, "
+            + "size_bytes, status, created_at, updated_at, project_id, doc_type, source_key, "
+            + "version, metadata_json) VALUES ('legacy-doc', 'kb_legacy063', 'legacy.md', "
+            + "'legacy', 'text/markdown', 'legacysha', 6, 'INDEXED', 1, 1, 'default', "
+            + "'GENERIC', NULL, '1', '{}')");
+    jdbc.update(
+        "INSERT INTO knowledge_chunks (id, kb_id, generation_id, doc_id, doc_path, title, "
+            + "heading_path, chunk_index, start_line, end_line, content, token_estimate, "
+            + "content_sha256, project_id, doc_type, source_key, version, metadata_json) "
+            + "VALUES ('legacy-chunk', 'kb_legacy063', 'kgen_legacy', 'legacy-doc', "
+            + "'legacy.md', 'legacy', '', 0, 1, 1, 'legacy body', 2, 'chunksha', 'default', "
+            + "'GENERIC', NULL, '1', '{}')");
+    try (ProjectContextHolder.Scope ignored = open("default")) {
+      assertThatThrownBy(() -> service.delete("legacy-doc"))
+          .isInstanceOf(KnowledgeException.class)
+          .extracting(ex -> ((KnowledgeException) ex).code())
+          .isEqualTo(KnowledgeErrorCode.DOCUMENT_NOT_FOUND);
+      assertThat(
+              jdbc.queryForObject(
+                  "SELECT COUNT(*) FROM knowledge_documents WHERE id = 'legacy-doc'",
+                  Integer.class))
+          .isEqualTo(1);
+      assertThat(
+              jdbc.queryForObject(
+                  "SELECT COUNT(*) FROM knowledge_chunks WHERE doc_id = 'legacy-doc'",
+                  Integer.class))
+          .isEqualTo(1);
+    }
+  }
+
+  private static QaDocumentIngestRequest defectDoc(
+      String key, String version, List<String> tags, String module) {
+    return new QaDocumentIngestRequest(
+        key,
+        QaDocType.DEFECT_HISTORY,
+        version,
+        tags,
+        """
+        - defectId: D-filter
+          severity: HIGH
+          module: %s
+          fixCommit: abc
+          detail: filtertoken defect
+        """
+            .formatted(module));
+  }
+
+  private static List<QaKnowledgeHit> search(
+      QaKnowledgeServiceImpl service, String query, String docType, String version, String tag) {
+    return service.search(new QaKnowledgeSearchRequest(query, docType, version, tag, 10)).hits();
   }
 
   private QaKnowledgeServiceImpl service(EmbeddingProvider embeddings) {

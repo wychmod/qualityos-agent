@@ -67,6 +67,14 @@ class MigrationV29QaKnowledgeTest {
         .isEqualTo("{}");
     assertThat(
             jdbc.queryForObject(
+                "select tags_json from knowledge_documents where id = 'doc_old'", String.class))
+        .isEqualTo("[]");
+    assertThat(
+            jdbc.queryForObject(
+                "select tags_json from knowledge_chunks where id = 'chk_old'", String.class))
+        .isEqualTo("[]");
+    assertThat(
+            jdbc.queryForObject(
                 "select project_id from knowledge_chunks where id = 'chk_old'", String.class))
         .isEqualTo("default");
   }
@@ -102,13 +110,15 @@ class MigrationV29QaKnowledgeTest {
   }
 
   @Test
-  @DisplayName("PostgreSQL V29 是部分唯一索引，且没有新增 BIGINT 时间列")
+  @DisplayName("PostgreSQL V29 是部分唯一索引，tags_json 独立成列，env 与项目标识同宽")
   void postgresqlScriptMatchesContract() throws Exception {
     String sql =
         Files.readString(
             Path.of("src/main/resources/db/migration/postgresql/V29__qa_knowledge_domain_rag.sql"));
     assertThat(sql)
         .contains("ADD COLUMN IF NOT EXISTS project_id VARCHAR(64) NOT NULL DEFAULT 'default'");
+    assertThat(sql).contains("ADD COLUMN IF NOT EXISTS env VARCHAR(64) NOT NULL DEFAULT 'local'");
+    assertThat(sql).contains("ADD COLUMN IF NOT EXISTS tags_json TEXT NOT NULL DEFAULT '[]'");
     assertThat(sql).contains("WHERE source_key IS NULL");
     assertThat(sql).contains("WHERE source_key IS NOT NULL");
     assertThat(sql).contains("idx_knowledge_chunks_project_doctype");
