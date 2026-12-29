@@ -234,8 +234,13 @@ public class AgentApiController {
     String content =
         ApiConstraints.requireMessage(request == null ? null : request.content(), "消息");
     Session session = adminSession(name, SessionAction.RUN);
+    // 068：非法 Schema 在受理前拒绝（400，零模型调用）。
+    com.qualityos.core.schema.OutputSchemaSpec outputSchema =
+        com.qualityos.web.api.dto.OutputSchemaRequest.resolve(
+            request == null ? null : request.outputSchema());
     return ApiResponse.ok(
-        new ReplyView(agentCallExecutor.process(session, content, "web_admin_sync")));
+        SessionApiController.replyView(
+            agentCallExecutor.process(session, content, "web_admin_sync", outputSchema)));
   }
 
   private Session adminSession(String name, SessionAction action) {

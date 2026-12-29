@@ -14,6 +14,7 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
@@ -812,7 +813,12 @@ public final class RunCoordinator implements AutoCloseable {
     }
   }
 
-  /** 给已经终态的运行补一条当前终态事件，不做历史回放。 */
+  /**
+   * 给已经终态的运行补一条当前终态事件，不做历史回放。
+   *
+   * <p>068：本方法只服务「运行已出活跃表、只能按持久化记录补发」的场景，<b>读不到</b> {@code RunContext} 里的结构化输出。需要它的一方（CLI 的 JSONL
+   * 终态）由 {@code DefaultSingleRunService.enrich} 用终态视图补齐， 因此这里刻意保持原样，不伪造一个恒为 null 的重载。
+   */
   public RunEvent terminalSnapshot(RunRecord record) {
     ActiveRun synthetic = new ActiveRun(record, this);
     return event(
@@ -834,6 +840,27 @@ public final class RunCoordinator implements AutoCloseable {
       LOG.warn("运行摘要读取失败（终态照常发布）：runId={}", safe(runId));
       return null;
     }
+  }
+
+  /**
+   * 068：本次运行已通过校验的结构化输出；{@code null} 表示不追加该键。
+   *
+   * <p>只有 {@code COMPLETED} 才带：失败运行即便曾解析出中间 JSON（例如纠偏期间某次「碰巧合法」但随后仍被判失败），也绝不
+   * 把它当成交付物透给上游系统（FR-004「绝不把坏 JSON 当成功结果返回」）。
+   */
+  private static com.fasterxml.jackson.databind.JsonNode structuredOutputOf(ActiveRun run) {
+    if (run == null || run.context == null) {
+      return null;
+    }
+    return run.context.structuredOutput();
+  }
+
+  /** 068：结构化输出最终失败的字段路径清单；没有这类失败时为空表（不追加负载键）。 */
+  private static List<String> structuredOutputErrorsOf(ActiveRun run) {
+    if (run == null || run.context == null) {
+      return List.of();
+    }
+    return run.context.structuredOutputErrors();
   }
 
   @Override
@@ -923,7 +950,15 @@ public final class RunCoordinator implements AutoCloseable {
       }
       if (won) {
         RunEvent terminal =
-            event(run, seq, RunEventType.RUN_TERMINAL, terminalPayload(record, summaryOf(runId)));
+            event(
+                run,
+                seq,
+                RunEventType.RUN_TERMINAL,
+                terminalPayload(
+                    record,
+                    summaryOf(runId),
+                    structuredOutputOf(run),
+                    structuredOutputErrorsOf(run)));
         bus.publish(terminal);
         LOG.info(
             "运行终态：runId={} status={} reason={}", safe(runId), safe(status.name()), safe(reason));
@@ -1046,6 +1081,24 @@ public final class RunCoordinator implements AutoCloseable {
   }
 
   private static Map<String, Object> terminalPayload(RunRecord record, RunSummary summary) {
+    return terminalPayload(record, summary, null, null);
+  }
+
+  /**
+   * 068：唯一 {@code RUN_TERMINAL} 负载。
+   *
+   * <p>既有 5 个键（{@code status} / {@code terminalReason} / {@code errorMessage} / {@code
+   * partialOutputIncomplete} / {@code finishedAt}）一个不改；035 的 {@code summary} 与 068 的 {@code
+   * structuredOutput} / {@code errorDetail} 都是**只在有值时才追加**，因此不指定 Schema 的运行，其负载键集合逐字节不变 （FR-007）。
+   *
+   * @param structuredOutput 已通过 Schema 校验的解析结果；{@code null} 表示不追加该键
+   * @param errorDetail 结构化输出失败的字段路径清单；{@code null} / 空表表示不追加该键
+   */
+  private static Map<String, Object> terminalPayload(
+      RunRecord record,
+      RunSummary summary,
+      com.fasterxml.jackson.databind.JsonNode structuredOutput,
+      List<String> errorDetail) {
     Map<String, Object> payload = new LinkedHashMap<>();
     payload.put("status", record.status().name());
     payload.put("terminalReason", record.terminalReason());
@@ -1055,6 +1108,14 @@ public final class RunCoordinator implements AutoCloseable {
     if (summary != null) {
       // 035：摘要只增不改既有 5 个键，消费方按需读取。
       payload.put("summary", summary);
+    }
+    if (structuredOutput != null) {
+      // 068：结构化对象（不是转义字符串）；消费方可直接 jq 取字段。
+      payload.put("structuredOutput", structuredOutput);
+    }
+    if (errorDetail != null && !errorDetail.isEmpty()) {
+      // 068：失败时给出字段路径级原因（已脱敏、条数与字符数有界）；成功运行不带该键。
+      payload.put("errorDetail", errorDetail);
     }
     return payload;
   }
@@ -1091,6 +1152,10 @@ public final class RunCoordinator implements AutoCloseable {
       if (current instanceof com.qualityos.core.context.ContextRuleFileTooLargeException) {
         // 046：规则文件超限同样零次模型调用，终态原因固定为 CONTEXT_RULE_FILE_TOO_LARGE。
         return com.qualityos.core.context.ContextRuleFileTooLargeException.ERROR_CODE;
+      }
+      if (current instanceof com.qualityos.core.schema.StructuredOutputValidationException) {
+        // 068：纠偏用尽仍不合规。绝不落 COMPLETED（FR-004）；本原因不进 RunStopReason（035 FR-003）。
+        return com.qualityos.core.schema.StructuredOutputValidationException.ERROR_CODE;
       }
       if (current instanceof ProviderRecoveryAbortException recoveryAbort) {
         // 032：恢复明确中止时沿用标准化原因码，便于重启后按终态原因对账。

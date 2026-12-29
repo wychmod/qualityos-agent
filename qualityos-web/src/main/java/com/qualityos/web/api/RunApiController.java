@@ -7,6 +7,7 @@ import com.qualityos.core.interaction.InteractionService;
 import com.qualityos.core.interaction.SessionBusyException;
 import com.qualityos.core.profile.ProfileRegistry;
 import com.qualityos.core.project.ProjectContextHolder;
+import com.qualityos.core.project.ProjectScopeViolationException;
 import com.qualityos.core.run.RunAuditReader;
 import com.qualityos.core.run.RunCoordinator;
 import com.qualityos.core.run.RunEvent;
@@ -15,6 +16,7 @@ import com.qualityos.core.run.RunEventSubscriber;
 import com.qualityos.core.run.RunEventType;
 import com.qualityos.core.run.RunMode;
 import com.qualityos.core.run.RunRecord;
+import com.qualityos.core.schema.OutputSchemaSpec;
 import com.qualityos.core.security.AccessAuthorizer;
 import com.qualityos.core.security.Principal;
 import com.qualityos.core.security.PrincipalContext;
@@ -24,11 +26,14 @@ import com.qualityos.core.session.Session;
 import com.qualityos.core.session.SessionManager;
 import com.qualityos.core.trace.TraceContext;
 import com.qualityos.web.api.dto.LlmCallAuditView;
+import com.qualityos.web.api.dto.OutputSchemaRequest;
 import com.qualityos.web.api.dto.RunAuditView;
 import com.qualityos.web.api.dto.RunCancelView;
 import com.qualityos.web.api.dto.RunStatusView;
 import com.qualityos.web.api.dto.RunSummaryView;
 import com.qualityos.web.api.dto.StartRunRequest;
+import com.qualityos.web.api.dto.SyncRunRequest;
+import com.qualityos.web.api.dto.SyncRunView;
 import com.qualityos.web.api.dto.ToolInvocationAuditView;
 import com.qualityos.web.common.ApiResponse;
 import com.qualityos.web.error.ResourceNotFoundException;
@@ -89,6 +94,9 @@ public class RunApiController {
    */
   private final com.qualityos.core.checkpoint.ResumePreflight resumePreflight;
 
+  /** 068：同步入口复用的 60 秒调用出口（可空：轻量装配下同步端点返回 404，而不是装配失败）。 */
+  private final AgentCallExecutor agentCallExecutor;
+
   public RunApiController(
       SessionManager sessionManager,
       ProfileRegistry profileRegistry,
@@ -117,6 +125,7 @@ public class RunApiController {
         objectMapper,
         securityProperties,
         interactionPolicy,
+        null,
         null,
         null,
         null);
@@ -167,13 +176,57 @@ public class RunApiController {
         interactionPolicy,
         contextDiagnosticsStore,
         checkpointService,
+        null,
         null);
   }
 
   /**
-   * 058 完整装配：额外注入恢复前校验端口（可空）。
+   * 058 装配（不含 068 同步入口）：保留旧签名，避免既有调用方与单测被迫改写。
+   *
+   * @param resumePreflight 恢复前校验端口（可空）
+   */
+  public RunApiController(
+      SessionManager sessionManager,
+      ProfileRegistry profileRegistry,
+      AgentService agentService,
+      RunCoordinator coordinator,
+      RunEventBus bus,
+      RunAuditReader auditReader,
+      com.qualityos.core.run.RunSummaryReader summaryReader,
+      AccessAuthorizer authorizer,
+      InteractionService interactionService,
+      @Qualifier("agentCallTaskExecutor") AsyncTaskExecutor executor,
+      ObjectMapper objectMapper,
+      SecurityProperties securityProperties,
+      InteractionPolicy interactionPolicy,
+      com.qualityos.core.prompt.ContextDiagnosticsStore contextDiagnosticsStore,
+      com.qualityos.core.checkpoint.RunCheckpointService checkpointService,
+      com.qualityos.core.checkpoint.ResumePreflight resumePreflight) {
+    this(
+        sessionManager,
+        profileRegistry,
+        agentService,
+        coordinator,
+        bus,
+        auditReader,
+        summaryReader,
+        authorizer,
+        interactionService,
+        executor,
+        objectMapper,
+        securityProperties,
+        interactionPolicy,
+        contextDiagnosticsStore,
+        checkpointService,
+        resumePreflight,
+        null);
+  }
+
+  /**
+   * 058 / 068 完整装配：额外注入恢复前校验端口与同步调用出口（均可空）。
    *
    * @param resumePreflight 恢复前校验端口；null 表示本部署未装配恢复能力（核对端点如实回报 {@code RESUME_UNAVAILABLE}）
+   * @param agentCallExecutor 同步调用出口；null 表示本部署未启用同步端点（404）
    */
   @SuppressFBWarnings(
       value = "EI_EXPOSE_REP2",
@@ -197,7 +250,8 @@ public class RunApiController {
       InteractionPolicy interactionPolicy,
       com.qualityos.core.prompt.ContextDiagnosticsStore contextDiagnosticsStore,
       com.qualityos.core.checkpoint.RunCheckpointService checkpointService,
-      com.qualityos.core.checkpoint.ResumePreflight resumePreflight) {
+      com.qualityos.core.checkpoint.ResumePreflight resumePreflight,
+      AgentCallExecutor agentCallExecutor) {
     this.sessionManager = sessionManager;
     this.profileRegistry = profileRegistry;
     this.agentService = agentService;
@@ -218,6 +272,7 @@ public class RunApiController {
     this.contextDiagnosticsStore = contextDiagnosticsStore;
     this.checkpointService = checkpointService;
     this.resumePreflight = resumePreflight;
+    this.agentCallExecutor = agentCallExecutor;
   }
 
   /**
@@ -569,6 +624,53 @@ public class RunApiController {
     }
   }
 
+  /**
+   * 068：同步运行入口 —— 拿完整结果再返回，结构化输出直接作为 JSON 节点消费。
+   *
+   * <p>鉴权与作用域口径与流式入口完全一致：未认证 401（{@code requireAuthenticated}），请求头与请求体作用域冲突 400、 越权 403（{@code
+   * ProjectScopeRequestSupport.reconcile}），Agent 不存在 404。Schema 非法同样 400，且发生在任何
+   * <b>运行受理与模型调用之前</b>（SC-002）。
+   *
+   * <p>结构化输出用尽纠偏时**不抛 500**：响应信封本身要能说明「这次运行失败且原因是 STRUCTURED_OUTPUT_INVALID」， 否则 CI
+   * 得再解析一次错误响应才能拿到字段路径。
+   */
+  @PostMapping("/api/v1/runs")
+  public ApiResponse<SyncRunView> runSync(
+      @RequestBody SyncRunRequest request, HttpServletRequest httpRequest) {
+    Principal principal = authorizer.requireAuthenticated(PrincipalContext.current());
+    if (agentCallExecutor == null) {
+      throw new ResourceNotFoundException("本部署未启用同步运行入口");
+    }
+    String profileName =
+        request == null || request.profile() == null ? "" : request.profile().strip();
+    if (profileName.isEmpty()) {
+      throw ProjectScopeViolationException.badRequest("INVALID_ARGUMENT", "profile 不能为空");
+    }
+    if (!profileRegistry.exists(profileName)) {
+      throw new ResourceNotFoundException("Agent 不存在: " + profileName);
+    }
+    String content = ApiConstraints.requireMessage(request.message(), "消息");
+    // 068：Schema 先于作用域与受理校验——非法声明零模型调用、零运行行。
+    OutputSchemaSpec outputSchema = OutputSchemaRequest.resolve(request.outputSchema());
+    try (ProjectContextHolder.Scope ignored =
+        ProjectScopeRequestSupport.reconcile(
+            httpRequest, request.projectId(), request.env(), principal, enforced)) {
+      Session session = AdminConsoleSession.open(sessionManager, profileName, enforced);
+      authorizer.requireSessionAccess(principal, session, SessionAction.RUN);
+      AgentCallExecutor.SyncResult result =
+          agentCallExecutor.runSync(session, content, "web_sync", outputSchema);
+      return ApiResponse.ok(
+          new SyncRunView(
+              result.status(),
+              result.terminalReason(),
+              result.reply(),
+              result.runId(),
+              result.sessionId(),
+              result.structuredOutput(),
+              result.errorDetail().isEmpty() ? null : result.errorDetail()));
+    }
+  }
+
   @GetMapping(path = "/api/v1/runs/{runId}/events", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
   public SseEmitter events(@PathVariable String runId, HttpServletResponse response) {
     Principal principal = authorizer.requireAuthenticated(PrincipalContext.current());
@@ -691,6 +793,9 @@ public class RunApiController {
     if (interactive && !enforced) {
       throw new com.qualityos.core.security.ForbiddenException("本地模式不支持交互运行");
     }
+    // 068：Schema 必须先校验再受理——非法声明不允许留下 ACCEPTED 行，更不允许发生任何模型调用。
+    OutputSchemaSpec outputSchema =
+        OutputSchemaRequest.resolve(request == null ? null : request.outputSchema());
     var waiting = coordinator.waitingForSession(session.id());
     if (waiting.isPresent()) {
       RunCoordinator.WaitingRun run = waiting.get();
@@ -724,6 +829,9 @@ public class RunApiController {
     com.qualityos.core.run.RunContext runContext = coordinator.context(runId);
     try (com.qualityos.core.run.RunContext.Scope ignored =
         com.qualityos.core.run.RunContext.open(runContext)) {
+      if (outputSchema != null) {
+        runContext.outputSchema(outputSchema);
+      }
       executor.submit(
           () -> {
             try {

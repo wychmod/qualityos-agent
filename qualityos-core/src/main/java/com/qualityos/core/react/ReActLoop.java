@@ -14,6 +14,11 @@ import com.qualityos.core.provider.Usage;
 import com.qualityos.core.run.RunContext;
 import com.qualityos.core.run.RunEventType;
 import com.qualityos.core.run.RunStopReason;
+import com.qualityos.core.schema.OutputSchemaSpec;
+import com.qualityos.core.schema.StructuredOutputRepair;
+import com.qualityos.core.schema.StructuredOutputValidationException;
+import com.qualityos.core.schema.StructuredOutputValidationResult;
+import com.qualityos.core.schema.StructuredOutputValidator;
 import com.qualityos.core.session.Session;
 import com.qualityos.core.tool.ParallelToolDispatcher;
 import com.qualityos.core.tool.ToolExecutor;
@@ -147,6 +152,13 @@ public final class ReActLoop {
    * @param recoveryCoordinator 步骤级恢复协调器（可空）
    * @param sanitizer 失败摘要脱敏器（可空则用无已配置密钥的实例）
    */
+  @edu.umd.cs.findbugs.annotations.SuppressFBWarnings(
+      value = "EI_EXPOSE_REP2",
+      justification =
+          "确认误报：六个参数都是注入的只读协作者（ProviderService / PromptBuilder / ToolExecutor / "
+              + "ParallelToolDispatcher / ProviderRecoveryCoordinator / SensitiveDataSanitizer），"
+              + "本类不返回它们，也不暴露其内部集合。SpotBugs 只因 PromptBuilder 在 068 新增了一个注入字段"
+              + "（ModelCapabilityRegistry）就把它整体判为可变类型。撤销条件：本类新增暴露上述字段的 getter 或 public 字段。")
   public ReActLoop(
       ProviderService providerService,
       PromptBuilder promptBuilder,
@@ -194,19 +206,34 @@ public final class ReActLoop {
     session.appendUserMessage(userMessage);
     int maxIterations = profile.settings().maxIterations();
     RepeatedFailureState repeatedFailures = newState(profile);
+    StructuredOutputRepair pendingRepair = null;
+    int repairsUsed = 0;
     for (int i = 0; i < maxIterations; i++) {
       checkpoint();
       int turn = i + 1;
-      ModelStep step = modelStep(turn, session, profile);
+      ModelStep step = modelStep(turn, session, profile, pendingRepair != null);
+      pendingRepair = null;
+      clearPendingRepair();
       PromptBuildResult built = step.build();
       ProviderResponse response = step.response();
       recordUsage(profile, built, response);
-      session.appendAssistantMessage(response);
       if (response.toolCalls().isEmpty()) {
-        LOG.info("ReAct 收尾：profile={} 第 {} 轮无工具调用", safe(profile.name()), turn);
-        String reply = (response.content() == null) ? "" : response.content();
-        return new ReActOutcome.Finished(reply, RunStopReason.NATURAL);
+        String reply = textOf(response.content());
+        OutputDecision decision = inspectFinalOutput(profile, reply, repairsUsed, turn);
+        if (decision.accepted()) {
+          // 068：校验通过才把缓冲的正文放出去，再落盘「通过校验的最终答复」；非法草稿从不进 sessions.messages_json。
+          return finishWithReply(session, profile, step, response, reply, turn);
+        }
+        // 068：非法草稿整段丢弃——既不对外发，也不进会话历史。
+        RepairTurn repairTurn =
+            planRepair(profile, step, decision, turn, maxIterations, repairsUsed);
+        repairsUsed = repairTurn.repairsUsed();
+        pendingRepair = repairTurn.repair();
+        continue;
       }
+      // 本轮是工具轮：正文只是过程旁白，不是交付物，照既有行为原样发出。
+      flushDeltas(step.buffer(), turn);
+      session.appendAssistantMessage(response);
       LOG.info(
           "ReAct 轮次：profile={} 第 {} 轮请求 {} 个工具",
           safe(profile.name()),
@@ -229,6 +256,8 @@ public final class ReActLoop {
       }
     }
     LOG.warn("ReAct 转满最大轮数强制收尾：profile={} 上限={}", safe(profile.name()), maxIterations);
+    // 068：整段运行都没交出合规 JSON（一直调工具直到轮数用尽），同样按结构化输出失败收尾，绝不返回「已完成」假象。
+    failIfSchemaUnsatisfied(profile);
     return new ReActOutcome.Finished(MAX_ITERATIONS_REPLY, RunStopReason.MAX_ITERATIONS);
   }
 
@@ -355,26 +384,25 @@ public final class ReActLoop {
     List<SuspendedRunState.CompletedToolCallResult> done = new ArrayList<>(completed);
     boolean pending = hasPendingTurn;
     int threshold = repeatedFailures == null ? 0 : profile.repeatedFailure().threshold();
+    com.qualityos.core.schema.StructuredOutputRepair pendingRepair = null;
+    int repairsUsed = 0;
     while (iteration <= maxIterations) {
       checkpoint();
       if (!pending) {
-        int turn = iteration;
-        ModelStep step = modelStep(turn, session, profile);
-        PromptBuildResult built = step.build();
-        ProviderResponse response = step.response();
-        recordUsage(profile, built, response);
-        session.appendAssistantMessage(response);
-        if (response.toolCalls().isEmpty()) {
-          LOG.info("ReAct 收尾：profile={} 第 {} 轮无工具调用", safe(profile.name()), iteration);
-          // 035：最后一轮恰好无工具请求也算自然收尾——本分支先于迭代递增与上限判定，故不会误判成 MAX_ITERATIONS。
-          return new ReActLoop.ReActOutcome.Finished(
-              response.content() == null ? "" : response.content(), RunStopReason.NATURAL);
+        IterationStep step =
+            advanceIteration(
+                session, profile, iteration, pendingRepair, repairsUsed, maxIterations);
+        if (step.finished() != null) {
+          return step.finished();
         }
-        RunContext turnContext = RunContext.current();
-        if (turnContext != null) {
-          turnContext.turn(iteration);
+        if (step.repairTurn() != null) {
+          repairsUsed = step.repairTurn().repairsUsed();
+          pendingRepair = step.repairTurn().repair();
+          // 068：不写会话、不重跑工具，直接进入下一次模型调用。
+          iteration++;
+          continue;
         }
-        calls = identifyAll(response.toolCalls(), iteration);
+        calls = step.calls();
         index = 0;
         done = new ArrayList<>();
         pending = true;
@@ -407,8 +435,121 @@ public final class ReActLoop {
       iteration++;
     }
     LOG.warn("ReAct 转满最大轮数强制收尾：profile={} 上限={}", safe(profile.name()), maxIterations);
+    // 068：与 runWithReason 同口径——指定了 Schema 却始终没交出合规 JSON，绝不返回「已完成」假象。
+    failIfSchemaUnsatisfied(profile);
     return new ReActLoop.ReActOutcome.Finished(MAX_ITERATIONS_REPLY, RunStopReason.MAX_ITERATIONS);
   }
+
+  /**
+   * 022 循环的一次「无待执行工具」推进：跑一次模型步骤，并把它归一成三种结果之一。
+   *
+   * <p>抽出来是为了让 {@link #runIterations} 保持可读（P3C 单方法 80 行上限）——挂起恢复、工具重放与结构化输出纠偏
+   * 三套状态机混在一个循环体里，任何一处新增分支都会让「哪条路径落盘、哪条路径重跑工具」难以复核。
+   *
+   * @return 收尾结果、纠偏安排，或本轮待执行工具
+   */
+  private IterationStep advanceIteration(
+      Session session,
+      Profile profile,
+      int iteration,
+      StructuredOutputRepair pendingRepair,
+      int repairsUsed,
+      int maxIterations) {
+    ModelStep step = modelStep(iteration, session, profile, pendingRepair != null);
+    clearPendingRepair();
+    recordUsage(profile, step.build(), step.response());
+    ProviderResponse response = step.response();
+    if (!response.toolCalls().isEmpty()) {
+      // 本轮是工具轮：正文只是过程旁白，不是交付物，照既有行为原样发出。
+      flushDeltas(step.buffer(), iteration);
+      session.appendAssistantMessage(response);
+      RunContext turnContext = RunContext.current();
+      if (turnContext != null) {
+        turnContext.turn(iteration);
+      }
+      return IterationStep.tools(identifyAll(response.toolCalls(), iteration));
+    }
+    String reply = textOf(response.content());
+    OutputDecision decision = inspectFinalOutput(profile, reply, repairsUsed, iteration);
+    if (decision.accepted()) {
+      return IterationStep.finished(
+          finishWithReply(session, profile, step, response, reply, iteration));
+    }
+    return IterationStep.repair(
+        planRepair(profile, step, decision, iteration, maxIterations, repairsUsed));
+  }
+
+  /**
+   * 一次迭代推进的结果（三者互斥）。
+   *
+   * @param finished 已自然收尾时的终态；否则 null
+   * @param repairTurn 需要再跑一次纠偏轮时的安排；否则 null
+   * @param calls 本轮待执行的工具调用；前两者为 null 时使用
+   */
+  private record IterationStep(
+      ReActOutcome.Finished finished, RepairTurn repairTurn, List<ToolCallRequest> calls) {
+
+    private static IterationStep finished(ReActOutcome.Finished outcome) {
+      return new IterationStep(outcome, null, List.of());
+    }
+
+    private static IterationStep repair(RepairTurn repairTurn) {
+      return new IterationStep(null, repairTurn, List.of());
+    }
+
+    private static IterationStep tools(List<ToolCallRequest> calls) {
+      return new IterationStep(null, null, calls);
+    }
+  }
+
+  /** 068：无工具调用的合规答复——原先的增量放行、落盘与收尾（两处循环共用同一口径）。 */
+  private ReActOutcome.Finished finishWithReply(
+      Session session,
+      Profile profile,
+      ModelStep step,
+      ProviderResponse response,
+      String reply,
+      int iteration) {
+    LOG.info("ReAct 收尾：profile={} 第 {} 轮无工具调用", safe(profile.name()), iteration);
+    // 035：最后一轮恰好无工具请求也算自然收尾——本分支先于迭代递增与上限判定，故不会误判成 MAX_ITERATIONS。
+    flushDeltas(step.buffer(), iteration);
+    session.appendAssistantMessage(response);
+    return new ReActOutcome.Finished(reply, RunStopReason.NATURAL);
+  }
+
+  /**
+   * 068：为一次未通过的最终答复安排纠偏轮。
+   *
+   * <p>三件事必须同进同退：非法草稿整段丢弃（不对外发、不入历史）、纠偏计数 +1、反馈挂到上下文等下一轮注入。轮数用尽时在这里 直接抛 {@link
+   * StructuredOutputValidationException}，绝不让调用方多跑一次「碰运气」的模型调用。
+   *
+   * @return 下一次纠偏的反馈与累计次数
+   */
+  private RepairTurn planRepair(
+      Profile profile,
+      ModelStep step,
+      OutputDecision decision,
+      int iteration,
+      int maxIterations,
+      int repairsUsed) {
+    if (iteration >= maxIterations) {
+      throw maxIterationsOverflow(profile, decision);
+    }
+    if (step.buffer() != null) {
+      step.buffer().take();
+    }
+    int used = repairsUsed + 1;
+    LOG.info(
+        "ReAct 结构化输出纠偏：profile={} 第 {} 轮第 {} 次纠偏，错误 {} 项",
+        safe(profile.name()),
+        iteration,
+        used,
+        decision.repair().errors().size());
+    return new RepairTurn(decision.repair(), used);
+  }
+
+  /** 一次纠偏安排：本轮的反馈与已用次数。 */
+  private record RepairTurn(StructuredOutputRepair repair, int repairsUsed) {}
 
   private static SuspendedRunState snapshotState(
       Session session,
@@ -540,30 +681,226 @@ public final class ReActLoop {
     return state.observe(call, result, toolExecutor.isReadOnlyTool(call.name()), threshold);
   }
 
-  /** 执行一次模型步骤；装配了 032 协调器时由其负责分类、恢复与逐次审计。 */
-  private ModelStep modelStep(int turn, Session session, Profile profile) {
+  /**
+   * 执行一次模型步骤；装配了 032 协调器时由其负责分类、恢复与逐次审计。
+   *
+   * @param repairTurn 本轮是否为结构化输出纠偏轮（068）：是则把首次物理尝试的 {@code recovery_action} 记为 {@link
+   *     RecoveryAction#STRUCTURED_OUTPUT_REPAIR}，让 {@code llm_calls} 能区分「模型故障恢复」与「输出纠偏」
+   */
+  private ModelStep modelStep(int turn, Session session, Profile profile, boolean repairTurn) {
+    // 068：指定了 Schema 的运行先缓冲正文增量，等校验结论出来再决定是否对外发（见 DeltaBuffer）。
+    // 是否要缓冲不能靠「是不是纠偏轮」判断：一轮是否收尾只有拿到完整响应才知道。
+    DeltaBuffer buffer = buffersStreaming(profile) ? new DeltaBuffer() : null;
     if (recoveryCoordinator != null) {
       com.qualityos.core.recovery.ProviderRecoveryCoordinator.StepExecutionResult step =
           recoveryCoordinator.executeModelStep(
               turn,
               session,
               profile,
-              (text, streaming) -> emitText(turn, text, streaming),
-              () -> emitModelRequested(turn));
-      return new ModelStep(step.finalPromptBuild(), step.response());
+              (text, streaming) -> onDelta(buffer, turn, text, streaming),
+              () -> emitModelRequested(turn),
+              repairTurn
+                  ? com.qualityos.core.recovery.RecoveryAction.STRUCTURED_OUTPUT_REPAIR
+                  : null);
+      return new ModelStep(step.finalPromptBuild(), step.response(), buffer);
     }
     // 041：预算组装放在事件之前——组装失败（BudgetExceededException）意味着零次模型调用，
     // 先宣告「正在请求模型」再失败会误导用户。
     PromptBuildResult built = promptBuilder.buildWithBudget(session, profile);
     emitModelRequested(turn);
-    ProviderResponse response =
-        providerService.chatStream(
-            session.id(),
-            profile,
-            built.request(),
-            (text, streaming) -> emitText(turn, text, streaming),
-            token());
-    return new ModelStep(built, response);
+    // 未装配协调器时也保留审计归因：没有 ProviderAttemptContext 时纠偏轮会被误读成普通请求
+    // （单测与轻量装配都会走这条路径）。非纠偏轮不打开作用域，既有行为逐字节不变。
+    ProviderResponse response;
+    if (repairTurn) {
+      try (com.qualityos.core.recovery.ProviderAttemptContext.Scope ignored =
+          com.qualityos.core.recovery.ProviderAttemptContext.open(
+              1, com.qualityos.core.recovery.RecoveryAction.STRUCTURED_OUTPUT_REPAIR)) {
+        response = callProvider(buffer, turn, session, profile, built);
+      }
+    } else {
+      response = callProvider(buffer, turn, session, profile, built);
+    }
+    return new ModelStep(built, response, buffer);
+  }
+
+  private ProviderResponse callProvider(
+      DeltaBuffer buffer, int turn, Session session, Profile profile, PromptBuildResult built) {
+    return providerService.chatStream(
+        session.id(),
+        profile,
+        built.request(),
+        (text, streaming) -> onDelta(buffer, turn, text, streaming),
+        token());
+  }
+
+  /** 068：本次运行是否要求结构化输出（只有这种运行才需要缓冲正文，普通运行的流式行为逐字节不变）。 */
+  private static boolean buffersStreaming(Profile profile) {
+    return PromptBuilder.effectiveOutputSchema(profile) != null;
+  }
+
+  private static void onDelta(DeltaBuffer buffer, int turn, String text, boolean streaming) {
+    if (buffer == null) {
+      emitText(turn, text, streaming);
+    } else {
+      buffer.append(text);
+    }
+  }
+
+  /** 校验通过或该轮本就要执行工具：把缓冲的正文作为一整段发出去。 */
+  private static void flushDeltas(DeltaBuffer buffer, int turn) {
+    if (buffer == null) {
+      return;
+    }
+    String text = buffer.take();
+    if (!text.isEmpty()) {
+      emitText(turn, text, false);
+    }
+  }
+
+  /**
+   * 068：一次模型步骤的正文增量缓冲。
+   *
+   * <p><b>为什么需要</b>：结构化输出的合法性只能在完整正文到齐之后判定。边收边发会把一段最终可能被判为非法的 JSON
+   * 提前送到用户界面与审计里——用户先看到「结果」，再看运行失败，等于把坏数据当交付物。因此指定 Schema 的运行把增量攒在这里：
+   * 校验通过（或该轮本来就要执行工具）才一次性发出，校验失败则整段丢弃，只把错误路径交给纠偏轮。
+   *
+   * <p>只在单次模型步骤内使用，且始终在同一个执行线程上追加（provider 的流式回调是同步的），因此不需要加锁。
+   */
+  private static final class DeltaBuffer {
+
+    private final StringBuilder text = new StringBuilder();
+
+    private void append(String delta) {
+      if (delta == null || delta.isEmpty()) {
+        return;
+      }
+      text.append(delta);
+    }
+
+    /** 取走全部缓冲正文并清空。 */
+    private String take() {
+      String taken = text.toString();
+      text.setLength(0);
+      return taken;
+    }
+  }
+
+  /**
+   * 一次最终答复的判定结果：要么通过（可收尾），要么需要纠偏（携带下一轮反馈）。
+   *
+   * @param accepted 是否通过 Schema 校验（未声明 Schema 时恒 true）
+   * @param repair 未通过时的纠偏反馈；{@code accepted == true} 时为 null
+   */
+  private record OutputDecision(boolean accepted, StructuredOutputRepair repair) {
+
+    private static final OutputDecision ACCEPTED = new OutputDecision(true, null);
+  }
+
+  /**
+   * 068：校验一次「无工具调用」的最终答复。
+   *
+   * <p><b>为什么非法草稿不落盘</b>：会话历史必须只记录真实发生过的对话（用户说了什么、调了哪些工具、最终交付了什么）。 把模型写错的 JSON
+   * 追加进去会让下一轮的模型看到自己的错误示范，也会让审计与回放出现「交付物」假象——FR-004 明确要求失败草稿只存在 本次运行内。
+   *
+   * <p>纠偏次数用尽或无法再纠偏时直接抛 {@link StructuredOutputValidationException}：{@code RunCoordinator} 据此落
+   * {@code FAILED / STRUCTURED_OUTPUT_INVALID}，绝不会先发一个 {@code COMPLETED} 再报错。
+   *
+   * @param repairsUsed 本运行已用掉的纠偏轮数
+   * @param turn 当前轮次（用于纠偏提示词与日志）
+   * @return 通过或需纠偏
+   * @throws StructuredOutputValidationException 纠偏次数已用尽
+   */
+  private OutputDecision inspectFinalOutput(
+      Profile profile, String reply, int repairsUsed, int turn) {
+    OutputSchemaSpec spec = PromptBuilder.effectiveOutputSchema(profile);
+    if (spec == null) {
+      return OutputDecision.ACCEPTED;
+    }
+    StructuredOutputValidationResult result =
+        StructuredOutputValidator.shared().validate(spec, reply);
+    if (result.valid()) {
+      RunContext context = RunContext.current();
+      if (context != null) {
+        context.structuredOutput(result.parsedJson());
+        context.pendingRepair(null);
+      }
+      LOG.info(
+          "结构化输出校验通过：profile={} schema={} 第 {} 轮 strippedFence={}",
+          safe(profile.name()),
+          spec.safeLabel(),
+          turn,
+          result.strippedFence());
+      return OutputDecision.ACCEPTED;
+    }
+    if (repairsUsed >= spec.maxRepairAttempts()) {
+      LOG.warn(
+          "结构化输出纠偏用尽：profile={} schema={} 已纠偏 {} 次，错误 {} 项",
+          safe(profile.name()),
+          spec.safeLabel(),
+          repairsUsed,
+          result.errors().size());
+      recordStructuredOutputErrors(result.errors());
+      throw new StructuredOutputValidationException(result.errors());
+    }
+    StructuredOutputRepair repair =
+        new StructuredOutputRepair(
+            reply, result.errors(), repairsUsed + 1, spec.maxRepairAttempts());
+    RunContext context = RunContext.current();
+    if (context != null) {
+      // 提前挂到运行上下文：即便本轮的提示词组装发生在下一轮循环开头，纠偏段也已经在场。
+      context.pendingRepair(repair);
+    }
+    return new OutputDecision(false, repair);
+  }
+
+  /**
+   * 068：指定了 Schema、却在轮数用尽时仍没拿到合规输出。
+   *
+   * <p>与纠偏用尽同一条终止路径（{@code FAILED / STRUCTURED_OUTPUT_INVALID}）：此时「转满轮数」并不是一个可交付的停止原因， 返回 {@link
+   * RunStopReason#MAX_ITERATIONS} 会让上游把一次没有交付物的运行当成成功。
+   */
+  private static StructuredOutputValidationException maxIterationsOverflow(
+      Profile profile, OutputDecision decision) {
+    List<String> errors = decision.repair() == null ? List.of() : decision.repair().errors();
+    LOG.warn("结构化输出因轮数用尽失败：profile={} 错误 {} 项", safe(profile.name()), errors.size());
+    List<String> reported =
+        errors.isEmpty() ? List.of("$: 达到最大轮数仍未给出符合 JSON Schema 的最终输出") : errors;
+    recordStructuredOutputErrors(reported);
+    return new StructuredOutputValidationException(reported);
+  }
+
+  /** 068：把最终失败原因挂到运行上下文，供 REST / CLI 在终态视图里给出 {@code errorDetail}。 */
+  private static void recordStructuredOutputErrors(List<String> errors) {
+    RunContext context = RunContext.current();
+    if (context != null) {
+      context.structuredOutputErrors(errors);
+    }
+  }
+
+  private static String textOf(String content) {
+    return content == null ? "" : content;
+  }
+
+  /**
+   * 068：整段运行都没交出合规 JSON（一直调工具直到轮数用尽）。
+   *
+   * <p>同样按结构化输出失败收尾：返回 {@link RunStopReason#MAX_ITERATIONS} 会让上游把一次没有交付物的运行当成成功。
+   */
+  private static void failIfSchemaUnsatisfied(Profile profile) {
+    if (PromptBuilder.effectiveOutputSchema(profile) == null) {
+      return;
+    }
+    List<String> errors = List.of("$: 达到最大轮数仍未给出符合 JSON Schema 的最终输出");
+    recordStructuredOutputErrors(errors);
+    throw new StructuredOutputValidationException(errors);
+  }
+
+  /** 068：本轮提示词已经带上纠偏段，清空运行上下文里的待注入反馈，避免下一次普通请求重复看到上一次的错误。 */
+  private static void clearPendingRepair() {
+    RunContext context = RunContext.current();
+    if (context != null) {
+      context.pendingRepair(null);
+    }
   }
 
   /** 041：本轮即将发起模型调用；非终态事件，无运行上下文时静默跳过。 */
@@ -577,7 +914,8 @@ public final class ReActLoop {
     context.eventSink().emit(RunEventType.MODEL_REQUESTED, payload);
   }
 
-  private record ModelStep(PromptBuildResult build, ProviderResponse response) {}
+  private record ModelStep(
+      PromptBuildResult build, ProviderResponse response, DeltaBuffer buffer) {}
 
   /**
    * 把上游真实 {@code promptTokens} 回传给估算器做在线校准。

@@ -20,6 +20,7 @@ import java.util.List;
  * @param resumeRunId 057：恢复目标（被中断的原运行标识）；{@code resume} 为假时忽略
  * @param exitOnPartial 056：v2 格式下是否把 {@code PARTIAL} 映射为退出码 3；{@code null} / {@code false} 保持 0。
  *     与旧格式同用属非法组合，由 CLI 阶段 A 拒绝
+ * @param outputSchema 068：本次运行期望的结构化输出规格（CLI {@code --schema} 解析结果）；{@code null} = 自由文本
  */
 public record SingleRunRequest(
     String agentName,
@@ -34,7 +35,8 @@ public record SingleRunRequest(
     String resumeRunId,
     Boolean exitOnPartial,
     String projectId,
-    String env) {
+    String env,
+    com.qualityos.core.schema.OutputSchemaSpec outputSchema) {
 
   /** 消息长度上限，与 API 约束一致。 */
   public static final int MAX_MESSAGE_CHARS = 32768;
@@ -52,6 +54,57 @@ public record SingleRunRequest(
     outputFormat = outputFormat == null ? SingleRunOutputFormat.TEXT : outputFormat;
     timeout = timeout == null ? DEFAULT_TIMEOUT : timeout;
     skills = (skills == null) ? List.of() : List.copyOf(skills);
+  }
+
+  /** 068 前既有 13 参兼容构造（PRD-Q02）：未声明结构化输出，等价于自由文本。 */
+  public SingleRunRequest(
+      String agentName,
+      String message,
+      SingleRunOutputFormat outputFormat,
+      Duration timeout,
+      String sessionId,
+      String operatorId,
+      Boolean cost,
+      List<String> skills,
+      boolean resume,
+      String resumeRunId,
+      Boolean exitOnPartial,
+      String projectId,
+      String env) {
+    this(
+        agentName,
+        message,
+        outputFormat,
+        timeout,
+        sessionId,
+        operatorId,
+        cost,
+        skills,
+        resume,
+        resumeRunId,
+        exitOnPartial,
+        projectId,
+        env,
+        null);
+  }
+
+  /** 068：返回附带结构化输出规格的副本（其余字段原样保留）。 */
+  public SingleRunRequest withOutputSchema(com.qualityos.core.schema.OutputSchemaSpec schema) {
+    return new SingleRunRequest(
+        agentName,
+        message,
+        outputFormat,
+        timeout,
+        sessionId,
+        operatorId,
+        cost,
+        skills,
+        resume,
+        resumeRunId,
+        exitOnPartial,
+        projectId,
+        env,
+        schema);
   }
 
   /** 067 前既有 11 参兼容构造：未显式指定项目/环境。 */

@@ -12,6 +12,13 @@ public enum RecoveryAction {
   SUMMARY_COMPRESSION,
   /** 因 OUTPUT_TRUNCATED（仅纯文本无残缺工具调用）发起的续写尝试。 */
   CONTINUE_TRUNCATED,
+  /**
+   * 068：结构化输出终态未通过 JSON Schema 校验，回传精确字段路径后发起的纠偏尝试。
+   *
+   * <p>每次纠偏都是一次独立的物理模型调用，因此单独记一条 {@code llm_calls}（独立 token 与耗时）， {@code attempt_index} 与 {@code
+   * recovery_action = STRUCTURED_OUTPUT_REPAIR} 一起落库（V19 的列，零新增迁移）。
+   */
+  STRUCTURED_OUTPUT_REPAIR,
   /** 仅用于决策与事件：明确终止恢复，不发起追加模型调用。 */
   ABORT
 }

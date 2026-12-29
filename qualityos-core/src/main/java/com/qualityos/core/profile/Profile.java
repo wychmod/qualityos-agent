@@ -1,6 +1,7 @@
 package com.qualityos.core.profile;
 
 import com.qualityos.core.memory.MemoryExtractionConfig;
+import com.qualityos.core.schema.OutputSchemaSpec;
 import java.util.List;
 import java.util.Set;
 
@@ -25,6 +26,9 @@ import java.util.Set;
  * @param memoryExtraction 自动记忆候选提取配置（027，缺省 DISABLED，既有行为不变）
  * @param repeatedFailure 只读工具连续重复失败提前收尾配置（035，缺省 DISABLED，既有行为不变）
  * @param knowledgeBases 可选的知识库绑定 ID 列表（063，缺省空集；仅允许引用已存在知识库）
+ * @param mode 运行模式（067，缺省 GENERAL）
+ * @param allowMemoryInQa 067：QA 模式下是否仍允许隐式记忆工具（缺省 false）
+ * @param defaultOutputSchema 068：Agent 级默认结构化输出规格；{@code null} = 自由文本（既有行为）
  */
 public record Profile(
     String name,
@@ -43,7 +47,8 @@ public record Profile(
     RepeatedFailureConfig repeatedFailure,
     List<String> knowledgeBases,
     AgentMode mode,
-    boolean allowMemoryInQa) {
+    boolean allowMemoryInQa,
+    OutputSchemaSpec defaultOutputSchema) {
 
   /** PRD-Q02：QA 模式下默认禁用的隐式记忆工具名集合。 */
   public static final Set<String> QA_RESTRICTED_MEMORY_TOOLS =
@@ -69,6 +74,69 @@ public record Profile(
   /** PRD-Q02：当前 Agent 是否处于 QA 记忆禁入模式（mode == QA 且未显式覆写 allowMemoryInQa=true）。 */
   public boolean isQaMemoryRestricted() {
     return mode == AgentMode.QA && !allowMemoryInQa;
+  }
+
+  /** 068 前既有 17 参构造（PRD-Q02）：未声明 Agent 级默认 Schema，等价于自由文本。 */
+  public Profile(
+      String name,
+      String description,
+      Identity identity,
+      ProviderRef provider,
+      List<String> tools,
+      List<String> mcpServers,
+      List<String> channels,
+      List<ScheduleConfig> schedules,
+      List<String> bootstrap,
+      Settings settings,
+      ToolDiscoveryConfig toolDiscovery,
+      DelegationConfig delegation,
+      MemoryExtractionConfig memoryExtraction,
+      RepeatedFailureConfig repeatedFailure,
+      List<String> knowledgeBases,
+      AgentMode mode,
+      boolean allowMemoryInQa) {
+    this(
+        name,
+        description,
+        identity,
+        provider,
+        tools,
+        mcpServers,
+        channels,
+        schedules,
+        bootstrap,
+        settings,
+        toolDiscovery,
+        delegation,
+        memoryExtraction,
+        repeatedFailure,
+        knowledgeBases,
+        mode,
+        allowMemoryInQa,
+        null);
+  }
+
+  /** 068：返回替换 {@code defaultOutputSchema} 的副本（其余字段相同）。 */
+  public Profile withDefaultOutputSchema(OutputSchemaSpec schema) {
+    return new Profile(
+        name,
+        description,
+        identity,
+        provider,
+        tools,
+        mcpServers,
+        channels,
+        schedules,
+        bootstrap,
+        settings,
+        toolDiscovery,
+        delegation,
+        memoryExtraction,
+        repeatedFailure,
+        knowledgeBases,
+        mode,
+        allowMemoryInQa,
+        schema);
   }
 
   /** 067 前既有 15 参构造：默认 GENERAL 模式、allowMemoryInQa=false。 */

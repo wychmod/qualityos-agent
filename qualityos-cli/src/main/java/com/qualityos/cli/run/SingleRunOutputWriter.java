@@ -229,6 +229,15 @@ public final class SingleRunOutputWriter {
       putNullable(node, "projectId", output.projectId());
       putNullable(node, "env", output.env());
     }
+    // 068：只在真的交付了合规 JSON 时追加该键——未声明 Schema 的运行字段集合与顺序逐字节不变（13/14 字段契约）。
+    if (output.structuredOutput() != null) {
+      node.set("structuredOutput", output.structuredOutput());
+    }
+    // 068：结构化输出失败是「可辨识的终态原因」，脚本要能不等错误码就区分它与一般执行失败；
+    // 其余原因不追加该键（034 之前 / 035 的既有形状逐字节不变）。
+    if (SingleRunError.STRUCTURED_OUTPUT_INVALID.equals(output.terminalReason())) {
+      node.put("terminalReason", output.terminalReason());
+    }
     return node;
   }
 

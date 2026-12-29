@@ -163,11 +163,41 @@ public record ProvidersProperties(List<Provider> providers) {
    * @param supportsStreamingText 是否支持正文增量
    * @param supportsNativeToolCalling 是否支持原生结构化工具往返
    * @param supportsCacheUsage 是否可能回传缓存用量
+   * @param supportsStructuredOutput 068：是否支持原生 {@code response_format: json_schema}（null 继承内置基线）
    */
   public record ModelConfig(
       Integer contextWindowTokens,
       Integer maxOutputTokens,
       Boolean supportsStreamingText,
       Boolean supportsNativeToolCalling,
-      Boolean supportsCacheUsage) {}
+      Boolean supportsCacheUsage,
+      Boolean supportsStructuredOutput) {
+
+    /**
+     * <b>必须显式 {@code @ConstructorBinding}</b>：本 record 有第二个构造器后，Spring Boot 无法自行判断该用哪个， 启动期会报
+     * {@code No default constructor found} / {@code left unbound}（同 {@link Provider} 的踩坑记录）。
+     */
+    @ConstructorBinding
+    public ModelConfig {}
+
+    /**
+     * 068 前既有 5 参构造：未声明原生结构化输出，继承内置基线的判断。
+     *
+     * <p>必须保留：既有 {@code application.yml} 的 {@code models.*} 段与 020/031 的单测都按这 5 个键书写。
+     */
+    public ModelConfig(
+        Integer contextWindowTokens,
+        Integer maxOutputTokens,
+        Boolean supportsStreamingText,
+        Boolean supportsNativeToolCalling,
+        Boolean supportsCacheUsage) {
+      this(
+          contextWindowTokens,
+          maxOutputTokens,
+          supportsStreamingText,
+          supportsNativeToolCalling,
+          supportsCacheUsage,
+          null);
+    }
+  }
 }

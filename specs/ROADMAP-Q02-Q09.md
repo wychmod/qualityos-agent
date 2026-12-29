@@ -9,7 +9,7 @@
 | 顺序 | PRD | Spec-Kit 目录 | Flyway 双轨迁移 | 前置依赖 | 涉及模块 | 状态 |
 | --- | --- | --- | --- | --- | --- | --- |
 | 1 | **Q02** | `specs/067-dual-mode-project-isolation/` | **V25** | `066` | core, storage, tool, memory, web(+Vue), cli, boot | ✅ 已验收 (`54a060a1`) |
-| 2 | **Q03** | `specs/068-structured-output-contract/` | 无 | `067` | core, provider, web, cli, boot | ⏳ 下一项 |
+| 2 | **Q03** | `specs/068-structured-output-contract/` | 无 | `067` | core, provider, web, cli, boot | ✅ 已验收 |
 | 3 | **Q04** | `specs/069-multimodal-vision-runtime/` | **V26** | `067` | core, storage, provider, tool, web(+Vue), cli, boot | ⏳ 待执行 |
 | 4 | **Q05** | `specs/070-async-long-run-webhook/` | **V27** | `067`（可选 `068`） | core, storage, tool, web, boot | ⏳ 待执行 |
 | 5 | **Q06** | `specs/071-container-sandbox-delegation/` | **V28** | `067` | core, storage, tool, web, boot | ⏳ 待执行 |

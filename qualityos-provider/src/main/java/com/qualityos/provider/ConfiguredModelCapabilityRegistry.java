@@ -47,7 +47,8 @@ public class ConfiguredModelCapabilityRegistry implements ModelCapabilityRegistr
             config.maxOutputTokens(),
             config.supportsStreamingText(),
             config.supportsNativeToolCalling(),
-            config.supportsCacheUsage()));
+            config.supportsCacheUsage(),
+            config.supportsStructuredOutput()));
   }
 
   private ModelCapability resolveBuiltinOrFallback(String providerName, String modelName) {

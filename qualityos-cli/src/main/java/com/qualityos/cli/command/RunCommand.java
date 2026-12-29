@@ -15,6 +15,10 @@ import com.qualityos.core.run.SingleRunOutput;
 import com.qualityos.core.run.SingleRunOutputFormat;
 import com.qualityos.core.run.SingleRunRequest;
 import com.qualityos.core.run.SingleRunService;
+import com.qualityos.core.schema.InvalidSchemaException;
+import com.qualityos.core.schema.OutputSchemaSpec;
+import com.qualityos.core.schema.QaSchemaCatalog;
+import com.qualityos.core.schema.StructuredOutputValidator;
 import com.qualityos.core.security.SensitiveDataSanitizer;
 import com.qualityos.core.skill.SkillSelection;
 import java.io.IOException;
@@ -23,6 +27,8 @@ import java.io.InputStreamReader;
 import java.io.PrintStream;
 import java.io.Reader;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
@@ -45,6 +51,9 @@ public class RunCommand implements Callable<Integer> {
 
   /** 035：撞满轮数的终态原因，与 {@code RunStopReason.MAX_ITERATIONS} 同值。 */
   static final String MAX_ITERATIONS_REASON = "MAX_ITERATIONS";
+
+  /** 文件 Schema 派生名长度上限，与 {@code OutputSchemaSpec} 的名字规约一致。 */
+  private static final int OUTPUT_SCHEMA_NAME_MAX_LENGTH = 128;
 
   private static final SensitiveDataSanitizer SANITIZER = new SensitiveDataSanitizer(List.of());
 
@@ -115,6 +124,18 @@ public class RunCommand implements Callable<Integer> {
   @Option(names = "--env", description = "目标环境标识（仅允许 [a-z0-9][a-z0-9_-]{0,63}）")
   String env;
 
+  /**
+   * 068：要求模型输出符合指定 JSON Schema。
+   *
+   * <p>取值可以是内置目录名（{@code qa.quality_gate.v1}），也可以是 {@code .json} 自定义 Schema 文件（≤ 64 KiB）。 与 {@code
+   * --resume} 互斥：恢复沿用原运行的契约，中途换 Schema 等于换任务。
+   */
+  @Option(
+      names = "--schema",
+      paramLabel = "<name|file>",
+      description = "结构化输出 Schema：内置名（qa.*.v1）或 .json 文件（≤ 64 KiB），与 --resume 互斥")
+  String schema;
+
   private final Duration defaultTimeout;
   private final Duration maxTimeout;
   private final Duration shutdownGrace;
@@ -158,7 +179,8 @@ public class RunCommand implements Callable<Integer> {
             System.in,
             defaultTimeout,
             maxTimeout,
-            skills);
+            skills,
+            schema);
     PrintStream machineOut = new PrintStream(System.out, true, StandardCharsets.UTF_8);
     if (stage.error() != null) {
       return reject(machineOut, stage, stage.error());
@@ -251,7 +273,8 @@ public class RunCommand implements Callable<Integer> {
         null,
         exitOnPartial ? Boolean.TRUE : null,
         projectId,
-        env);
+        env,
+        stage.outputSchema());
   }
 
   /** PRD-Q02：阶段 A（零 Spring）校验 --project 与 --env 格式及多项目强制模式。 */
@@ -365,7 +388,8 @@ public class RunCommand implements Callable<Integer> {
         input,
         defaultTimeout,
         maxTimeout,
-        List.of());
+        List.of(),
+        null);
   }
 
   /**
@@ -395,6 +419,44 @@ public class RunCommand implements Callable<Integer> {
       Duration defaultTimeout,
       Duration maxTimeout,
       List<String> skills) {
+    return validateStageA(
+        agent,
+        message,
+        stdin,
+        resumeRunId,
+        sessionId,
+        exitOnPartial,
+        timeoutSeconds,
+        output,
+        input,
+        defaultTimeout,
+        maxTimeout,
+        skills,
+        null);
+  }
+
+  /**
+   * 068 扩展：在上一版基础上解析 {@code --schema}（内置名或 {@code .json} 文件，≤ 64 KiB）。
+   *
+   * <p>Schema 在这里完成「读文件 + 强校验」，因此非法 Schema 与 {@code --resume} 冲突都在 Spring 启动前以退出码 2 结束
+   * （零模型调用、零运行行）。解析失败只回传脱敏后的原因，绝不把 Schema 原文回显到 stderr 或 stdout。
+   *
+   * @param schema {@code --schema} 取值；null 表示自由文本
+   */
+  static StageA validateStageA(
+      String agent,
+      String message,
+      boolean stdin,
+      String resumeRunId,
+      String sessionId,
+      boolean exitOnPartial,
+      Integer timeoutSeconds,
+      String output,
+      InputStream input,
+      Duration defaultTimeout,
+      Duration maxTimeout,
+      List<String> skills,
+      String schema) {
     SingleRunOutputFormat format = SingleRunOutputFormat.fromCli(output);
     if (format == null) {
       return StageA.error(
@@ -430,10 +492,146 @@ public class RunCommand implements Callable<Integer> {
             new SingleRunError(
                 SingleRunError.INVALID_ARGUMENT, "--resume 与 --skill 互斥：恢复沿用原运行的提示"));
       }
-      return validateResumeStageA(agent, message, stdin, resumeRunId, sessionId, timeout, format);
+      if (schema != null && !schema.isBlank()) {
+        return StageA.error(
+            format,
+            agent,
+            new SingleRunError(
+                SingleRunError.INVALID_ARGUMENT, "--resume 与 --schema 互斥：恢复沿用原运行的结构化输出契约"));
+      }
+      StageA resumed =
+          validateResumeStageA(agent, message, stdin, resumeRunId, sessionId, timeout, format);
+      return resumed;
+    }
+    OutputSchemaSpec outputSchema;
+    try {
+      outputSchema = resolveSchema(schema);
+    } catch (InvalidSchemaException invalid) {
+      return StageA.error(
+          format,
+          agent,
+          new SingleRunError(SingleRunError.INVALID_ARGUMENT, safe(invalid.getMessage())));
     }
     return validateNewTaskStageA(
-        agent, message, stdin, input, format, timeout, exitOnPartial, skills);
+        agent, message, stdin, input, format, timeout, exitOnPartial, skills, outputSchema);
+  }
+
+  /**
+   * 068：把 {@code --schema} 解析为可执行规格（零 Spring，只在阶段 A 调用）。
+   *
+   * <p>三种取值：空 → null（自由文本）；以 {@code .json} 结尾或指向已存在的普通文件 → 读取该文件（≤ 64 KiB）作为自定义 Schema；
+   * 其余一律当内置目录名。文件不存在时明确报「找不到 Schema 文件」，而不是把它当成未知内置名——两种错的修复动作完全不同。
+   *
+   * @param raw {@code --schema} 原始取值
+   * @return 规格或 null
+   * @throws InvalidSchemaException 文件不可读、超限或 Schema 本身非法
+   */
+  static OutputSchemaSpec resolveSchema(String raw) {
+    if (raw == null || raw.isBlank()) {
+      return null;
+    }
+    String value = raw.strip();
+    Path path = looksLikeFile(value) ? Path.of(value) : null;
+    if (path == null) {
+      return QaSchemaCatalog.shared().resolve(value);
+    }
+    if (!Files.isRegularFile(path)) {
+      throw new InvalidSchemaException("找不到 Schema 文件: " + clampPath(value));
+    }
+    byte[] bytes;
+    try {
+      // 先看大小再读：直接 readAllBytes 一个超大文件会先把内存撑爆，再谈「超限」就晚了。
+      if (Files.size(path) > StructuredOutputValidator.MAX_SCHEMA_BYTES) {
+        throw new InvalidSchemaException(
+            "Schema 文件超过 "
+                + StructuredOutputValidator.MAX_SCHEMA_BYTES
+                + " 字节上限: "
+                + clampPath(value));
+      }
+      bytes = Files.readAllBytes(path);
+    } catch (IOException failure) {
+      throw new InvalidSchemaException("读取 Schema 文件失败: " + clampPath(value));
+    }
+    if (bytes.length > StructuredOutputValidator.MAX_SCHEMA_BYTES) {
+      throw new InvalidSchemaException(
+          "Schema 文件超过 "
+              + StructuredOutputValidator.MAX_SCHEMA_BYTES
+              + " 字节上限: "
+              + clampPath(value));
+    }
+    String json = new String(bytes, StandardCharsets.UTF_8);
+    String name = schemaNameOf(path);
+    return new OutputSchemaSpec(
+        name,
+        OutputSchemaSpec.DEFAULT_VERSION,
+        json,
+        false,
+        OutputSchemaSpec.DEFAULT_MAX_REPAIR_ATTEMPTS);
+  }
+
+  /** 判定 {@code --schema} 是否按文件处理：{@code .json} 后缀或已存在的普通文件。 */
+  private static boolean looksLikeFile(String value) {
+    if (endsWithJson(value)) {
+      return true;
+    }
+    try {
+      return Files.isRegularFile(Path.of(value));
+    } catch (java.nio.file.InvalidPathException invalidPath) {
+      return false;
+    }
+  }
+
+  /** ASCII 大小写无关的 {@code .json} 后缀判定（不用 {@code toLowerCase()}，避免 Locale 依赖）。 */
+  private static boolean endsWithJson(String value) {
+    String suffix = ".json";
+    if (value.length() < suffix.length()) {
+      return false;
+    }
+    int offset = value.length() - suffix.length();
+    for (int index = 0; index < suffix.length(); index++) {
+      char actual = value.charAt(offset + index);
+      char expected = suffix.charAt(index);
+      if (actual >= 'A' && actual <= 'Z') {
+        actual = (char) (actual + ('a' - 'A'));
+      }
+      if (actual != expected) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  /** 文件 Schema 的名字取文件名主干，去掉非 {@code [a-zA-Z0-9._-]} 字符后仍为空则用 {@code custom}。 */
+  private static String schemaNameOf(Path path) {
+    Path fileName = path.getFileName();
+    String base = fileName == null ? "" : fileName.toString();
+    int dot = base.lastIndexOf('.');
+    if (dot > 0) {
+      base = base.substring(0, dot);
+    }
+    StringBuilder safeName = new StringBuilder();
+    for (int index = 0;
+        index < base.length() && safeName.length() < OUTPUT_SCHEMA_NAME_MAX_LENGTH;
+        index++) {
+      char ch = base.charAt(index);
+      boolean allowed =
+          (ch >= 'a' && ch <= 'z')
+              || (ch >= 'A' && ch <= 'Z')
+              || (ch >= '0' && ch <= '9')
+              || ch == '.'
+              || ch == '_'
+              || ch == '-';
+      if (allowed) {
+        safeName.append(ch);
+      }
+    }
+    return safeName.length() == 0 ? "custom" : safeName.toString();
+  }
+
+  /** 错误消息里的路径回显上限：避免超长路径撑爆 stderr。 */
+  private static String clampPath(String value) {
+    String text = value.replaceAll("[\r\n]", "_");
+    return text.length() > 160 ? text.substring(0, 160) + "…" : text;
   }
 
   /**
@@ -449,7 +647,8 @@ public class RunCommand implements Callable<Integer> {
       SingleRunOutputFormat format,
       Duration timeout,
       boolean exitOnPartial,
-      List<String> skills) {
+      List<String> skills,
+      OutputSchemaSpec outputSchema) {
     if (agent == null || agent.isBlank()) {
       return StageA.error(
           format, agent, new SingleRunError(SingleRunError.INVALID_ARGUMENT, "必须指定 --agent"));
@@ -487,7 +686,15 @@ public class RunCommand implements Callable<Integer> {
       return StageA.error(format, agent, inputError);
     }
     return new StageA(
-        format, agent, text, timeout, null, false, null, SkillSelection.normalize(skills).skills());
+        format,
+        agent,
+        text,
+        timeout,
+        null,
+        false,
+        null,
+        SkillSelection.normalize(skills).skills(),
+        outputSchema);
   }
 
   /** 恢复分支的阶段 A 校验：只拦参数组合错误，不去碰存储（拒绝留给阶段 B）。 */
@@ -524,7 +731,7 @@ public class RunCommand implements Callable<Integer> {
     if (inputError != null) {
       return StageA.error(format, agent, inputError);
     }
-    return new StageA(format, agent, null, timeout, null, true, resumeRunId, List.of());
+    return new StageA(format, agent, null, timeout, null, true, resumeRunId, List.of(), null);
   }
 
   private static boolean invalidTimeout(
@@ -573,6 +780,7 @@ public class RunCommand implements Callable<Integer> {
    *
    * @param resume 057：是否为断点恢复（恢复时 {@code message} 恒为 null）
    * @param resumeRunId 057：恢复目标
+   * @param outputSchema 068：已通过阶段 A 强校验的结构化输出规格；null = 自由文本
    */
   record StageA(
       SingleRunOutputFormat format,
@@ -582,10 +790,11 @@ public class RunCommand implements Callable<Integer> {
       SingleRunError error,
       boolean resume,
       String resumeRunId,
-      List<String> skills) {
+      List<String> skills,
+      OutputSchemaSpec outputSchema) {
 
     private static StageA error(SingleRunOutputFormat format, String agent, SingleRunError error) {
-      return new StageA(format, agent, null, null, error, false, null, List.of());
+      return new StageA(format, agent, null, null, error, false, null, List.of(), null);
     }
   }
 

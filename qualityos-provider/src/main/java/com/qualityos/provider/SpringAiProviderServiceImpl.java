@@ -139,7 +139,7 @@ public class SpringAiProviderServiceImpl implements ProviderService {
     requireCapability(ref, request);
     long startedAtNanos = System.nanoTime();
     List<ToolCallback> tools = toolSchemaAdapter.toSpringAiTools(request.availableTools());
-    ChatOptions options = buildOptions(ref, tools);
+    ChatOptions options = buildOptions(ref, tools, false, request.outputSchema());
 
     ChatResponse response;
     try {
@@ -537,6 +537,20 @@ public class SpringAiProviderServiceImpl implements ProviderService {
     }
     ArrayNode messages = root.putArray("messages");
     appendWireMessages(messages, request);
+    // 068：流式路径绕过了 OpenAiChatOptions，必须在 wire JSON 里自行带 response_format。
+    if (nativeStructuredOutput(ref, request.outputSchema())) {
+      ObjectNode format = root.putObject("response_format");
+      format.put("type", "json_schema");
+      ObjectNode jsonSchema = format.putObject("json_schema");
+      jsonSchema.put("name", structuredOutputName(request.outputSchema()));
+      jsonSchema.put("strict", request.outputSchema().strict());
+      try {
+        jsonSchema.set("schema", JSON.readTree(request.outputSchema().jsonSchema()));
+      } catch (java.io.IOException ignored) {
+        // 构造期已校验过 Schema 可解析；这里兜底为「不带 response_format」，让 PromptBuilder + 本地校验接手。
+        root.remove("response_format");
+      }
+    }
     if (!tools.isEmpty()) {
       ArrayNode toolNodes = root.putArray("tools");
       for (ToolCallback tool : tools) {
@@ -774,12 +788,19 @@ public class SpringAiProviderServiceImpl implements ProviderService {
     return new RunCancelledException("运行已取消");
   }
 
-  private ChatOptions buildOptions(Profile.ProviderRef ref, List<ToolCallback> tools) {
-    return buildOptions(ref, tools, false);
-  }
-
+  /**
+   * 组装 Spring AI 选项；068 起在模型原生支持时附带 {@code response_format: json_schema}。
+   *
+   * <p><b>为什么只有原生支持才发</b>：不支持 {@code json_schema} 的上游会直接 400；此时由 {@code PromptBuilder} 追加确定性指令、由
+   * {@code ReActLoop} 本地校验兜底，请求体里一个字段都不改。
+   *
+   * @param outputSchema 本次运行期望的结构化输出规格；{@code null} 表示自由文本
+   */
   private ChatOptions buildOptions(
-      Profile.ProviderRef ref, List<ToolCallback> tools, boolean stream) {
+      Profile.ProviderRef ref,
+      List<ToolCallback> tools,
+      boolean stream,
+      com.qualityos.core.schema.OutputSchemaSpec outputSchema) {
     if (ProvidersProperties.TYPE_DASHSCOPE.equals(providerType(ref.name()))) {
       DashScopeChatOptions.DashScopeChatOptionsBuilder builder =
           DashScopeChatOptions.builder()
@@ -790,6 +811,19 @@ public class SpringAiProviderServiceImpl implements ProviderService {
       }
       if (!tools.isEmpty()) {
         builder.withToolCallbacks(tools);
+      }
+      if (nativeStructuredOutput(ref, outputSchema)) {
+        builder.withResponseFormat(
+            com.alibaba.cloud.ai.dashscope.api.DashScopeResponseFormat.builder()
+                .type(com.alibaba.cloud.ai.dashscope.api.DashScopeResponseFormat.Type.JSON_SCHEMA)
+                .jsonScheme(
+                    com.alibaba.cloud.ai.dashscope.api.DashScopeResponseFormat.JsonSchemaConfig
+                        .builder()
+                        .name(structuredOutputName(outputSchema))
+                        .schema(outputSchema.jsonSchema())
+                        .strict(outputSchema.strict())
+                        .build())
+                .build());
       }
       return builder.build();
     }
@@ -804,7 +838,44 @@ public class SpringAiProviderServiceImpl implements ProviderService {
     if (!tools.isEmpty()) {
       builder.toolCallbacks(tools);
     }
+    if (nativeStructuredOutput(ref, outputSchema)) {
+      builder.responseFormat(openAiResponseFormat(outputSchema));
+    }
     return builder.build();
+  }
+
+  /** 068：只有「本次确实要求结构化输出」且「该模型声明支持原生 json_schema」时才透传。 */
+  private boolean nativeStructuredOutput(
+      Profile.ProviderRef ref, com.qualityos.core.schema.OutputSchemaSpec outputSchema) {
+    if (outputSchema == null) {
+      return false;
+    }
+    ModelCapability capability = capabilityRegistry.resolve(ref.name(), ref.model());
+    return capability != null && capability.supportsStructuredOutput();
+  }
+
+  /** OpenAI 方言的 {@code response_format}（同步与流式共用同一份组装）。 */
+  private static org.springframework.ai.openai.api.ResponseFormat openAiResponseFormat(
+      com.qualityos.core.schema.OutputSchemaSpec outputSchema) {
+    return org.springframework.ai.openai.api.ResponseFormat.builder()
+        .type(org.springframework.ai.openai.api.ResponseFormat.Type.JSON_SCHEMA)
+        .jsonSchema(
+            org.springframework.ai.openai.api.ResponseFormat.JsonSchema.builder()
+                .name(structuredOutputName(outputSchema))
+                .schema(outputSchema.jsonSchema())
+                .strict(outputSchema.strict())
+                .build())
+        .build();
+  }
+
+  /** {@code response_format.name}：上游只接受 {@code [a-zA-Z0-9_-]}，Schema 名已受同一字符集约束，这里再兜一层长度。 */
+  private static String structuredOutputName(
+      com.qualityos.core.schema.OutputSchemaSpec outputSchema) {
+    String name = outputSchema.name();
+    if (name == null || name.isBlank()) {
+      return "structured_output";
+    }
+    return name.length() > 64 ? name.substring(0, 64) : name;
   }
 
   private String providerType(String providerName) {

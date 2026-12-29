@@ -18,6 +18,7 @@ import com.qualityos.core.session.SessionQuery;
 import com.qualityos.core.tool.SessionToolDiscoveryState;
 import com.qualityos.web.api.dto.CreateSessionRequest;
 import com.qualityos.web.api.dto.MessageView;
+import com.qualityos.web.api.dto.OutputSchemaRequest;
 import com.qualityos.web.api.dto.ReplyView;
 import com.qualityos.web.api.dto.SendMessageRequest;
 import com.qualityos.web.api.dto.SessionPageView;
@@ -178,7 +179,11 @@ public class SessionApiController {
     String content =
         ApiConstraints.requireMessage(request == null ? null : request.content(), "消息");
     Session session = requireSession(id, SessionAction.RUN);
-    return ApiResponse.ok(new ReplyView(agentCallExecutor.process(session, content)));
+    // 068：Schema 在会话访问校验之后、真正处理之前校验——非法声明 400 且零模型调用。
+    com.qualityos.core.schema.OutputSchemaSpec outputSchema =
+        OutputSchemaRequest.resolve(request == null ? null : request.outputSchema());
+    return ApiResponse.ok(
+        replyView(agentCallExecutor.process(session, content, "web_sync", outputSchema)));
   }
 
   /** 列出会话（27 节）：按最后活跃时间倒序，默认最近 100 条摘要；{@code ?status=active} 可选过滤（过滤在存储侧完成）。 */
@@ -320,5 +325,10 @@ public class SessionApiController {
   private static MessageView toView(SessionMessage message) {
     return new MessageView(
         message.role().name(), message.content(), message.toolName(), message.success());
+  }
+
+  /** 068：把同步调用结果折成响应视图；未声明 Schema 时不追加 {@code structuredOutput} 键。 */
+  static ReplyView replyView(AgentCallExecutor.CallResult result) {
+    return ReplyView.withStructuredOutput(result.reply(), result.structuredOutput());
   }
 }

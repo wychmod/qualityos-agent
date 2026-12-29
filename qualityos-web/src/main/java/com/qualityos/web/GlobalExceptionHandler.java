@@ -100,6 +100,19 @@ public class GlobalExceptionHandler {
     return badRequest(ex.getMessage());
   }
 
+  /**
+   * 400 — 调用方给出的 JSON Schema 非法（068）：未知内置名、语法错误、外部 {@code $ref}、超 64 KiB、 非 Draft 2020-12
+   * 方言，全部在受理阶段拒绝，{@code llm_calls} 增量为 0。
+   *
+   * <p>异常文本只含固定原因与（受长度上限保护的）Schema 名，不回显 Schema 原文，也不含调用方自由输入。
+   */
+  @ExceptionHandler(com.qualityos.core.schema.InvalidSchemaException.class)
+  public ResponseEntity<ApiResponse<Void>> handleInvalidSchema(
+      com.qualityos.core.schema.InvalidSchemaException ex) {
+    LOG.warn("Invalid output schema: {}", sanitize(ex.getMessage()));
+    return badRequest(ex.getMessage());
+  }
+
   /** 400 — 所选模型不支持本次调用必需能力（020）：在发往上游前拦截，message 点名 provider / model / 能力。 */
   @ExceptionHandler(com.qualityos.core.provider.ModelCapabilityViolationException.class)
   public ResponseEntity<ApiResponse<Void>> handleCapabilityViolation(

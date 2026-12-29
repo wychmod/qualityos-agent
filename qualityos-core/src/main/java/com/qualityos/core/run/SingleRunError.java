@@ -41,4 +41,12 @@ public record SingleRunError(String code, String message) {
 
   /** 057：原运行的剩余预算已耗尽，恢复不得重新给满默认预算。 */
   public static final String RESUME_BUDGET_EXHAUSTED = "RESUME_BUDGET_EXHAUSTED";
+
+  /**
+   * 068：指定了 JSON Schema，但模型在纠偏上限内始终没交出合规 JSON（终态 {@code FAILED}）。
+   *
+   * <p>取值与 {@code StructuredOutputValidationException.ERROR_CODE}、{@code runs.terminal_reason}
+   * 完全一致： 三处写同一个字符串，脚本才能用同一个值分别读 stdout 与审计。
+   */
+  public static final String STRUCTURED_OUTPUT_INVALID = "STRUCTURED_OUTPUT_INVALID";
 }

@@ -1,10 +1,15 @@
 package com.qualityos.core.agent;
 
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.qualityos.core.memory.MemoryExtractionConfig;
 import com.qualityos.core.memory.SensitiveExtractionPolicy;
 import com.qualityos.core.profile.AgentMode;
 import com.qualityos.core.profile.Profile;
 import com.qualityos.core.profile.ProfileRegistry;
+import com.qualityos.core.schema.InvalidSchemaException;
+import com.qualityos.core.schema.OutputSchemaSpec;
+import com.qualityos.core.schema.QaSchemaCatalog;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -34,6 +39,9 @@ public class AgentLoader {
   private static final String FRONTMATTER_FENCE = "---";
   private static final String CRLF = "\r\n";
   private static final String LINE_BREAK = "\n";
+
+  /** 只在「内联 Schema 被 YAML 读成结构」时用一次，不参与业务序列化，故取默认配置。 */
+  private static final ObjectMapper JSON_MAPPER = new ObjectMapper();
 
   private final Path agentsDir;
   private final Set<String> knownProviders;
@@ -213,6 +221,8 @@ public class AgentLoader {
     AgentMode mode = parseAgentMode(frontmatter.get("mode"), name);
     boolean allowMemoryInQa =
         parseBooleanFlag(frontmatter.get("allow_memory_in_qa"), "allow_memory_in_qa", name);
+    OutputSchemaSpec defaultOutputSchema =
+        parseOutputSchema(frontmatter.get("output_schema"), name);
 
     return new Profile(
         name,
@@ -231,7 +241,86 @@ public class AgentLoader {
         repeatedFailure,
         asTextList(frontmatter.get("knowledge_bases")),
         mode,
-        allowMemoryInQa);
+        allowMemoryInQa,
+        defaultOutputSchema);
+  }
+
+  /** {@code output_schema} 段键名（PMD 常量规则；全类只此一处拼写）。 */
+  private static final String KEY_OUTPUT_SCHEMA_NAME = "name";
+
+  private static final String KEY_OUTPUT_SCHEMA_STRICT = "strict";
+  private static final String KEY_OUTPUT_SCHEMA_MAX_REPAIR = "max_repair_attempts";
+  private static final String KEY_OUTPUT_SCHEMA_INLINE = "json_schema";
+
+  /**
+   * 068：解析可选 {@code output_schema} 段。
+   *
+   * <p>缺失即 {@code null}（自由文本），对既有 {@code AGENT.md} 100% 向后兼容（FR-007）。结构违规一律抛 {@link
+   * IllegalArgumentException}，与解析其它段的口径一致：静默回落会让「声明了 Schema」的 Agent 悄悄退回自由文本，运维看到的
+   * 行为与文件内容不符。解析与强校验复用 {@link QaSchemaCatalog}，因此内联 Schema 的体积 / 方言 / 外部 {@code $ref}
+   * 检查在加载期就完成（坏定义不会拖到第一次运行）。
+   */
+  /** 纠偏次数是否越界；{@code null} 表示未声明（取默认值），不算越界。 */
+  private static boolean isRepairAttemptsOutOfRange(Integer maxRepair) {
+    if (maxRepair == null) {
+      return false;
+    }
+    if (maxRepair.intValue() < OutputSchemaSpec.MIN_REPAIR_ATTEMPTS) {
+      return true;
+    }
+    return maxRepair.intValue() > OutputSchemaSpec.MAX_REPAIR_ATTEMPTS;
+  }
+
+  private static OutputSchemaSpec parseOutputSchema(Object value, String agentName) {
+    Map<String, Object> section = asMap(value);
+    if (section == null) {
+      return null;
+    }
+    String schemaName = asText(section.get(KEY_OUTPUT_SCHEMA_NAME));
+    String inline = textBlock(section.get(KEY_OUTPUT_SCHEMA_INLINE));
+    boolean strict =
+        parseBooleanFlag(
+            section.get(KEY_OUTPUT_SCHEMA_STRICT), KEY_OUTPUT_SCHEMA_STRICT, agentName);
+    Integer maxRepair = intValue(section.get(KEY_OUTPUT_SCHEMA_MAX_REPAIR));
+    if (isRepairAttemptsOutOfRange(maxRepair)) {
+      throw new IllegalArgumentException(
+          "Agent "
+              + agentName
+              + " 的 output_schema.max_repair_attempts 必须在 "
+              + OutputSchemaSpec.MIN_REPAIR_ATTEMPTS
+              + ".."
+              + OutputSchemaSpec.MAX_REPAIR_ATTEMPTS
+              + " 之间");
+    }
+    try {
+      return QaSchemaCatalog.shared()
+          .resolve(
+              schemaName,
+              inline,
+              strict,
+              maxRepair == null ? OutputSchemaSpec.DEFAULT_MAX_REPAIR_ATTEMPTS : maxRepair);
+    } catch (InvalidSchemaException invalid) {
+      throw new IllegalArgumentException(
+          "Agent " + agentName + " 的 output_schema 非法：" + invalid.getMessage(), invalid);
+    }
+  }
+
+  /** 多行块标量在 YAML 里可能被读成 Map/List（例如直接写 JSON 对象）；此时按 JSON 原文交给 Schema 校验器判定。 */
+  private static String textBlock(Object value) {
+    if (value == null) {
+      return null;
+    }
+    if (value instanceof String text) {
+      String trimmed = text.strip();
+      return trimmed.isEmpty() ? null : trimmed;
+    }
+    try {
+      return JSON_MAPPER.writeValueAsString(value);
+    } catch (JsonProcessingException serialization) {
+      throw new IllegalArgumentException(
+          "output_schema.json_schema 不是可序列化的 JSON 结构：" + serialization.getOriginalMessage(),
+          serialization);
+    }
   }
 
   private static AgentMode parseAgentMode(Object value, String agentName) {
