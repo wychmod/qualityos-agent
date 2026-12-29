@@ -3,14 +3,18 @@ package com.qualityos.boot.media;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.lenient;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.qualityos.core.media.ImagePart;
 import com.qualityos.core.media.MediaAttachment;
 import com.qualityos.core.media.MediaSecurityValidator;
 import com.qualityos.core.media.MediaStore;
 import com.qualityos.core.profile.Profile;
-import com.qualityos.core.prompt.PromptBuildResult;
+import com.qualityos.core.prompt.CalibratingTokenEstimator;
+import com.qualityos.core.prompt.ContextBudgetPolicy;
+import com.qualityos.core.prompt.ImageTokenBudget;
 import com.qualityos.core.prompt.PromptBuilder;
 import com.qualityos.core.provider.ChatMessage;
 import com.qualityos.core.provider.FinishReason;
@@ -27,12 +31,16 @@ import com.qualityos.core.session.MessageRole;
 import com.qualityos.core.session.Session;
 import com.qualityos.core.session.SessionMessage;
 import com.qualityos.core.tool.QualityTool;
+import com.qualityos.core.tool.ToolCatalog;
 import com.qualityos.core.tool.ToolExecutor;
 import com.qualityos.core.tool.ToolResult;
+import com.qualityos.storage.media.MediaAttachmentRepository;
 import com.qualityos.tool.mcp.McpToolAdapter;
+import java.io.IOException;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Instant;
-import java.util.ArrayList;
+import java.time.ZoneOffset;
 import java.util.Base64;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -40,57 +48,83 @@ import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.extension.ExtendWith;
-import org.junit.jupiter.api.io.TempDir;
-import org.mockito.Mock;
-import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
 
 /**
- * PRD-Q04 / TC-Q04-03：MCP 截图附件回填闭环。
+ * PRD-Q04 / TC-Q04-03：MCP 截图附件回填闭环（真实链路集成测试）。
  *
- * <p>链路全程真实（只有 MCP 传输与模型是替身）：
+ * <p>只有 MCP 传输、模型与工具执行器是替身；受管媒体存储（真 SQLite V1–V26 + 真落盘）、{@link McpToolAdapter}、 {@link
+ * PromptBuilder} 与 {@link ReActLoop} 全部使用生产实现：
  *
  * <pre>
- * MCP ImageContent ──► McpToolAdapter（体积预判 + Magic Bytes 校验 + MediaStore 落库）
+ * MCP ImageContent ──► McpToolAdapter（体积预判 + Magic Bytes 校验 + 真实 MediaStore 落库）
  *                   ──► ToolResult.attachments（轻量元数据 + 占位文本）
  *                   ──► SessionMessage.tool(...) 保留附件
- *                   ──► PromptBuilder 在同一 HistoryUnit 内发出视觉观察
+ *                   ──► 真实 PromptBuilder 在同一 HistoryUnit 内发出视觉观察
  *                   ──► 下一轮 ProviderRequest 携带 ImagePart（视模型收到截图）
  * </pre>
  *
  * <p>同时钉住 TC-Q04-02 的负例：{@code tool_invocations.result_json} 的等价文本（{@link ToolResult#content()}）里
  * <b>没有</b> Base64，只有 {@code media_attachments} 行与 {@code mediaId}。
  */
-@ExtendWith(MockitoExtension.class)
+@SpringBootTest(classes = q04support.Q04MediaTestApplication.class)
 class McpScreenshotLoopTest {
 
   private static final String SESSION_ID = "s-q0403";
   private static final String PROFILE = "qa-ui";
   private static final String TOOL_NAME = "browser_take_screenshot";
+  private static final String OWNER = "alice";
   private static final byte[] PNG =
       concat(
           new byte[] {(byte) 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A},
           "playwright-screenshot".getBytes(java.nio.charset.StandardCharsets.US_ASCII));
 
-  @Mock MediaStore mediaStore;
-  @Mock PromptBuilder promptBuilder;
-  @Mock ToolExecutor toolExecutor;
+  private static final Path WORKSPACE = tempWorkspace();
+  private static final String DB_URL = "jdbc:sqlite:" + tempDb("qualityos-q04-mcp-");
 
+  private static final ToolCatalog EMPTY_CATALOG =
+      new ToolCatalog() {
+        @Override
+        public List<QualityTool> toolsFor(Profile profile) {
+          return List.of();
+        }
+
+        @Override
+        public QualityTool find(String name) {
+          return null;
+        }
+      };
+
+  @DynamicPropertySource
+  static void overrideProperties(DynamicPropertyRegistry registry) {
+    registry.add("workspace.root", () -> WORKSPACE.toString());
+    registry.add("spring.datasource.url", () -> DB_URL);
+    registry.add("spring.flyway.locations", () -> "classpath:db/migration/{vendor}");
+    registry.add("spring.jpa.hibernate.ddl-auto", () -> "none");
+    registry.add(
+        "spring.jpa.database-platform", () -> "org.hibernate.community.dialect.SQLiteDialect");
+  }
+
+  @Autowired private MediaStore mediaStore;
+  @Autowired private MediaSecurityValidator validator;
+  @Autowired private MediaAttachmentRepository repository;
+
+  private PromptBuilder promptBuilder;
+  private ToolExecutor toolExecutor;
   private final ObjectMapper mapper = new ObjectMapper();
   private final List<ProviderRequest> capturedRequests = new CopyOnWriteArrayList<>();
-  private final List<MediaStore.SaveCommand> saveCommands = new CopyOnWriteArrayList<>();
-
-  @TempDir Path workspace;
 
   @BeforeEach
   void setUp() {
-    lenient()
-        .when(promptBuilder.buildWithBudget(any(), any()))
-        .thenAnswer(invocation -> assembled((Session) invocation.getArgument(0)));
+    promptBuilder = newPromptBuilder();
+    toolExecutor = mock(ToolExecutor.class);
   }
 
   @Test
-  @DisplayName("TC-Q04-03：MCP 截图登记为 media_attachments，下一轮 ReAct 请求携带该截图，最终给出视觉结论")
+  @DisplayName("TC-Q04-03：真实存储 + 真实 PromptBuilder，MCP 截图进入下一轮 ReAct 请求")
   void mcpScreenshotFeedsNextVisionTurn() {
     // ① MCP 端：一张真实 PNG 以 ImageContent(image/png) 返回。
     String base64 = Base64.getEncoder().encodeToString(PNG);
@@ -139,7 +173,15 @@ class McpScreenshotLoopTest {
         .doesNotContain(base64);
     assertThat(toolResult.content()).doesNotContain("data:image/png;base64,");
 
-    // ⑤ 会话历史：TOOL 条目保留附件元数据，且正文里没有 Base64。
+    // ⑤ 真实落库：media_attachments 行存在、绑定运行会话与属主、字节可原样回读。
+    MediaAttachment stored = mediaStore.find(attachment.mediaId()).orElseThrow();
+    assertThat(stored.sessionId()).isEqualTo(SESSION_ID);
+    assertThat(stored.ownerPrincipalId()).isEqualTo(OWNER);
+    assertThat(stored.runId()).isEqualTo("r-q0403");
+    assertThat(mediaStore.readBytes(stored)).isEqualTo(PNG);
+    assertThat(repository.findById(attachment.mediaId())).isPresent();
+
+    // ⑥ 会话历史：TOOL 条目保留附件元数据，且正文里没有 Base64。
     SessionMessage toolMessage =
         session.messages().stream()
             .filter(message -> message.role() == MessageRole.TOOL)
@@ -149,29 +191,40 @@ class McpScreenshotLoopTest {
     assertThat(toolMessage.attachments().get(0).mediaId()).isEqualTo(attachment.mediaId());
     assertThat(toolMessage.content()).doesNotContain(base64);
 
-    // ⑥ 下一轮请求：ProviderRequest 携带该截图（作为 ImagePart），仍无 Base64。
+    // ⑦ 下一轮真实 PromptBuilder 产出的 ProviderRequest：TOOL_RESULT 之后带配对视觉观察 ImagePart。
     ProviderRequest second = capturedRequests.get(1);
-    boolean carriesImage =
-        second.messages().stream()
-            .flatMap(message -> message.parts().stream())
-            .anyMatch(
-                part ->
-                    part instanceof com.qualityos.core.media.ImagePart image
-                        && image.mediaId().equals(attachment.mediaId()));
-    assertThat(carriesImage).as("下一轮 ReAct 请求必须携带 MCP 截图").isTrue();
+    assertThat(second.hasImages()).as("下一轮 ReAct 请求必须被判定为含图请求").isTrue();
+    int toolResultIndex = -1;
+    int observationIndex = -1;
+    for (int index = 0; index < second.messages().size(); index++) {
+      ChatMessage message = second.messages().get(index);
+      if (message.role() == ChatMessage.Role.TOOL_RESULT) {
+        toolResultIndex = index;
+      }
+      if (message.role() == ChatMessage.Role.USER
+          && message.parts().stream()
+              .anyMatch(
+                  part ->
+                      part instanceof ImagePart image
+                          && image.mediaId().equals(attachment.mediaId()))) {
+        observationIndex = index;
+      }
+    }
+    assertThat(observationIndex)
+        .as("下一轮 ReAct 请求必须携带 MCP 截图对应的 ImagePart 视觉观察")
+        .isGreaterThanOrEqualTo(0);
+    assertThat(toolResultIndex).isGreaterThanOrEqualTo(0);
+    assertThat(observationIndex).as("视觉观察必须位于工具结果之后，保持工具配对连续").isGreaterThan(toolResultIndex);
     String wireLike =
         second.messages().stream().map(ChatMessage::content).reduce("", (a, b) -> a + "\n" + b);
     assertThat(wireLike).doesNotContain(base64);
-
-    // ⑦ 落库调用：只写字节与元数据，MIME 已由 Magic Bytes 核对。
-    assertThat(saveCommands).hasSize(1);
-    assertThat(saveCommands.get(0).mimeType()).isEqualTo("image/png");
-    assertThat(saveCommands.get(0).bytes()).isEqualTo(PNG);
+    assertThat(second.content() == null ? "" : second.content()).doesNotContain(base64);
   }
 
   @Test
   @DisplayName("TC-Q04-03 负例：伪造 PNG（脚本头）的 ImageContent 被拒，工具结果只留拒绝占位、零附件")
   void spoofedMcpImageIsRejectedWithoutAttachment() {
+    long rowsBefore = repository.count();
     String spoofedBase64 =
         Base64.getEncoder().encodeToString("<script>alert(1)</script>".getBytes());
     QualityTool mcpTool = mcpToolReturningScreenshot(spoofedBase64);
@@ -205,15 +258,37 @@ class McpScreenshotLoopTest {
     assertThat(toolResult.attachments()).isEmpty();
     assertThat(toolResult.content()).contains("MAGIC_BYTES_MISMATCH");
     assertThat(toolResult.content()).doesNotContain(spoofedBase64);
-    assertThat(saveCommands).isEmpty();
+    assertThat(repository.count()).isEqualTo(rowsBefore);
   }
 
   // ---------------------------------------------------------------- fixtures
 
-  /** 真正的 {@link McpToolAdapter}：MCP 客户端用最小替身，只覆盖 {@code callTool}。 */
+  private PromptBuilder newPromptBuilder() {
+    ContextBudgetPolicy policy = ContextBudgetPolicy.defaults();
+    return new PromptBuilder(
+        q04support.Q04MediaTestApplication.contextLoader(),
+        EMPTY_CATALOG,
+        null,
+        ZoneOffset.UTC,
+        policy,
+        new CalibratingTokenEstimator(policy),
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        false,
+        null,
+        ImageTokenBudget.DEFAULT,
+        2);
+  }
+
+  /** 真正的 {@link McpToolAdapter}：MCP 客户端用最小替身，只覆盖 {@code callTool}；媒体存储为真实 Bean。 */
   private QualityTool mcpToolReturningScreenshot(String base64) {
     io.modelcontextprotocol.client.McpSyncClient client =
-        org.mockito.Mockito.mock(io.modelcontextprotocol.client.McpSyncClient.class);
+        mock(io.modelcontextprotocol.client.McpSyncClient.class);
     io.modelcontextprotocol.spec.McpSchema.Tool descriptor =
         new io.modelcontextprotocol.spec.McpSchema.Tool(
             TOOL_NAME,
@@ -232,34 +307,8 @@ class McpScreenshotLoopTest {
             null,
             null);
     lenient().when(client.callTool(any())).thenReturn(result);
-    // 存储替身：把 SaveCommand 记下来并返回一条真实形态的元数据（避免依赖 JPA 事务）。
-    lenient()
-        .when(mediaStore.save(any()))
-        .thenAnswer(
-            invocation -> {
-              MediaStore.SaveCommand command = invocation.getArgument(0);
-              saveCommands.add(command);
-              String mime =
-                  MediaSecurityValidator.validateContent(command.mimeType(), command.bytes());
-              return new MediaAttachment(
-                  "med_" + "ab".repeat(16),
-                  command.projectId(),
-                  command.env(),
-                  command.sessionId(),
-                  command.runId(),
-                  command.ownerPrincipalId(),
-                  mime,
-                  command.bytes().length,
-                  "f".repeat(64),
-                  command.projectId() + "/" + command.env() + "/med.png",
-                  Instant.parse("2026-12-29T00:00:00Z"));
-            });
     return new McpToolAdapter(
-        client,
-        descriptor,
-        new SensitiveDataSanitizer(List.of()),
-        mediaStore,
-        new MediaSecurityValidator());
+        client, descriptor, new SensitiveDataSanitizer(List.of()), mediaStore, validator);
   }
 
   private ToolResult lastToolResult(Session session) {
@@ -277,27 +326,8 @@ class McpScreenshotLoopTest {
         .orElseThrow();
   }
 
-  /** PromptBuilder 的替身产物：把会话里已产生的工具附件翻成结构化消息（模拟生产的同一 HistoryUnit 视觉观察）。 */
-  private PromptBuildResult assembled(Session session) {
-    List<ChatMessage> messages = new ArrayList<>();
-    for (SessionMessage message : session.messages()) {
-      if (message.role() == MessageRole.TOOL && !message.attachments().isEmpty()) {
-        // 生产口径：工具截图在同一历史单元内以用户侧视觉观察补齐。
-        messages.add(
-            ChatMessage.user(
-                "[image observation from tool " + message.toolName() + "]",
-                message.attachments().stream()
-                    .<com.qualityos.core.media.ContentPart>map(
-                        attachment -> attachment.toImagePart("auto", ""))
-                    .toList()));
-      }
-    }
-    return new PromptBuildResult(
-        ProviderRequest.structured(List.copyOf(messages), List.of()), null, 42, List.of(), null);
-  }
-
   private static RunContext.Scope runContext() {
-    return RunContext.open(
+    RunContext context =
         new RunContext(
             "r-q0403",
             null,
@@ -306,11 +336,13 @@ class McpScreenshotLoopTest {
             RunMode.NORMAL,
             Instant.parse("2026-12-29T00:10:00Z"),
             new CancellationToken(),
-            (type, payload) -> null));
+            (type, payload) -> null);
+    context.ownerPrincipalId(OWNER);
+    return RunContext.open(context);
   }
 
   private static Session session() {
-    return new Session(SESSION_ID, PROFILE, "cli", "u-1");
+    return new Session(SESSION_ID, PROFILE, "cli", OWNER);
   }
 
   private static Profile profile(int maxIterations) {
@@ -332,6 +364,24 @@ class McpScreenshotLoopTest {
     System.arraycopy(first, 0, joined, 0, first.length);
     System.arraycopy(second, 0, joined, first.length, second.length);
     return joined;
+  }
+
+  private static Path tempWorkspace() {
+    try {
+      return Files.createTempDirectory("qualityos-q04-mcp-ws-");
+    } catch (IOException error) {
+      throw new java.io.UncheckedIOException(error);
+    }
+  }
+
+  private static String tempDb(String prefix) {
+    try {
+      Path file = Files.createTempFile(prefix, ".db");
+      file.toFile().deleteOnExit();
+      return file.toAbsolutePath().toString();
+    } catch (IOException error) {
+      throw new java.io.UncheckedIOException(error);
+    }
   }
 
   /** 记录每次请求的脚本化 provider（视觉模型）。 */

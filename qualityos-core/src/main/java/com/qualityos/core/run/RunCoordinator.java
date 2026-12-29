@@ -1595,6 +1595,7 @@ public final class RunCoordinator implements AutoCloseable {
               (type, payload) ->
                   coordinator.emit(this, type, payload, type == RunEventType.TEXT_DELTA));
       this.context.activeBudgetMs(activeBudgetMs);
+      this.context.ownerPrincipalId(record.ownerPrincipalId());
       if (record.acceptedAt() != null) {
         this.context.segmentStartedAtEpochMs(record.acceptedAt().toEpochMilli());
       }

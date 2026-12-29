@@ -74,7 +74,12 @@ public interface MediaStore {
    */
   boolean delete(String mediaId);
 
-  /** 保存命令。 */
+  /**
+   * 保存命令。
+   *
+   * <p>PRD-Q04：{@code detailLevel} / {@code altText} 随元数据持久化（Flyway V26），供后续引用时 按档位计算图片 token
+   * 预算并保留替代文本。
+   */
   record SaveCommand(
       byte[] bytes,
       String mimeType,
@@ -82,11 +87,36 @@ public interface MediaStore {
       String env,
       String sessionId,
       String runId,
-      String ownerPrincipalId) {
+      String ownerPrincipalId,
+      String detailLevel,
+      String altText) {
 
     public SaveCommand {
       bytes = bytes == null ? new byte[0] : bytes.clone();
       mimeType = mimeType == null ? "" : mimeType.trim();
+      detailLevel = ImagePart.normalizeDetail(detailLevel);
+      altText = altText == null ? "" : altText;
+    }
+
+    /** 兼容构造：未指定精细化 / 替代文本时按默认值补齐。 */
+    public SaveCommand(
+        byte[] bytes,
+        String mimeType,
+        String projectId,
+        String env,
+        String sessionId,
+        String runId,
+        String ownerPrincipalId) {
+      this(
+          bytes,
+          mimeType,
+          projectId,
+          env,
+          sessionId,
+          runId,
+          ownerPrincipalId,
+          ImagePart.DETAIL_AUTO,
+          "");
     }
 
     @Override

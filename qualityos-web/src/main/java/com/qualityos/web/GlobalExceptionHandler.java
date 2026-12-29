@@ -120,16 +120,21 @@ public class GlobalExceptionHandler {
   }
 
   /**
-   * 400 — PRD-Q04 媒体校验失败：MIME 非白名单 / Magic Bytes 不符 / 超体积 / 超张数 / 标识非法 / 读不到。
+   * 400 / 404 — PRD-Q04 媒体校验失败：MIME 非白名单 / Magic Bytes 不符 / 超体积 / 超张数 / 标识非法 / 读不到 → 400；
+   * 附件不存在（{@code NOT_FOUND}）按契约 §2 返回 404。
    *
    * <p>消息由 {@code MediaValidationException} 构造，只含受控标识与上限数字，不含调用方原文或二进制片段。
    */
   @ExceptionHandler(com.qualityos.core.media.MediaValidationException.class)
   public ResponseEntity<ApiResponse<Void>> handleMediaValidation(
       com.qualityos.core.media.MediaValidationException ex) {
-    // 与 068 反序列化 / Schema 错误同口径：净化换行并截断，绝不把超长或带换行的内容反射进 400 响应体。
+    // 与 068 反序列化 / Schema 错误同口径：净化换行并截断，绝不把超长或带换行的内容反射进响应体。
     String message =
         sanitize(truncate(ex.reason() + " - " + ex.getMessage(), SCHEMA_ERROR_MAX_CHARS));
+    if (ex.reason() == com.qualityos.core.media.MediaValidationException.Reason.NOT_FOUND) {
+      LOG.warn("Media not found: {}", message);
+      return error(HttpStatus.NOT_FOUND, message);
+    }
     LOG.warn("Media rejected: {}", message);
     return badRequest(message);
   }

@@ -6,6 +6,9 @@ import com.qualityos.core.media.MediaStore;
 import com.qualityos.core.media.MediaValidationException;
 import com.qualityos.core.project.ProjectContext;
 import com.qualityos.core.project.ProjectContextHolder;
+import com.qualityos.core.run.RunContext;
+import com.qualityos.core.security.Principal;
+import com.qualityos.core.security.PrincipalContext;
 import io.modelcontextprotocol.spec.McpSchema;
 import java.util.ArrayList;
 import java.util.Base64;
@@ -105,6 +108,7 @@ final class McpImageIngestor {
     try {
       String validatedMime = validator.validate(mime, bytes);
       ProjectContext scope = ProjectContextHolder.current();
+      RunContext run = RunContext.current();
       MediaAttachment attachment =
           mediaStore.save(
               new MediaStore.SaveCommand(
@@ -112,9 +116,9 @@ final class McpImageIngestor {
                   validatedMime,
                   scope.projectId(),
                   scope.env(),
-                  null,
-                  com.qualityos.core.run.RunContext.currentRunId(),
-                  null));
+                  sessionIdOf(run),
+                  run == null ? null : run.runId(),
+                  ownerPrincipalIdOf(run)));
       attachments.add(attachment);
       return placeholder(
           "attached", attachment.mimeType(), attachment.sizeBytes(), attachment, null);
@@ -142,6 +146,30 @@ final class McpImageIngestor {
       line.append(", reason=").append(safe(reason));
     }
     return line.append(']').toString();
+  }
+
+  /** PRD-Q04：从运行上下文绑定归属会话，避免工具截图成为「同项目任何人可下载」的无主附件。 */
+  private static String sessionIdOf(RunContext run) {
+    if (run == null || run.sessionId() == null || run.sessionId().isBlank()) {
+      return null;
+    }
+    return run.sessionId();
+  }
+
+  /**
+   * PRD-Q04：从运行上下文绑定属主；运行记录未带属主时回落当前已认证主体。
+   *
+   * <p>本地无认证模式两者都为空时保持 {@code null}（与无认证工作区口径一致）；enforced 模式下引用解析器会对 无主附件 fail-closed 拒绝。
+   */
+  private static String ownerPrincipalIdOf(RunContext run) {
+    if (run != null && run.ownerPrincipalId() != null && !run.ownerPrincipalId().isBlank()) {
+      return run.ownerPrincipalId();
+    }
+    Principal principal = PrincipalContext.currentOrNull();
+    if (principal != null && principal.isAuthenticated()) {
+      return principal.id();
+    }
+    return null;
   }
 
   private static String safe(String value) {
