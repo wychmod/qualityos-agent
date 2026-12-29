@@ -684,7 +684,10 @@ async function streamInteractiveRun(
     }
     pushToast(t('当前模式不支持交互运行，已回退为普通运行'), 'info')
     resetLiveProgress()
-    await streamSessionRun(sessionId, content, applyLiveEvent, undefined, { interactive: false })
+    await streamSessionRun(sessionId, content, applyLiveEvent, undefined, {
+      interactive: false,
+      mediaIds,
+    })
   }
 }
 

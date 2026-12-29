@@ -1,1 +1,0 @@
-import{H as s}from"./index-BjuJdIG9.js";const t=()=>s("/hooks"),r=(o,e)=>s(e?"/hooks/"+encodeURIComponent(e):"/hooks",{method:e?"PUT":"POST",body:o}),a=o=>s("/hooks/"+encodeURIComponent(o),{method:"DELETE"});function c(o,e){return s("/runs/"+encodeURIComponent(o)+"/"+e)}export{a as d,t as l,c as r,r as s};
