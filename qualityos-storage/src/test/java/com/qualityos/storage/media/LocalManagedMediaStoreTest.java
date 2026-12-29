@@ -15,6 +15,7 @@ import java.io.InputStream;
 import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.sql.Connection;
 import java.sql.ResultSet;
@@ -35,7 +36,7 @@ import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 
 /**
- * PRD-Q04 / T005：V26 + V27 双轨迁移与 {@link LocalManagedMediaStore} 的存储契约。
+ * PRD-Q04 / T005：V26 双轨迁移与 {@link LocalManagedMediaStore} 的存储契约。
  *
  * <p>钉住四件事：
  *
@@ -129,9 +130,8 @@ class LocalManagedMediaStoreTest {
         .contains("idx_media_attachments_run");
     // 铁律：时间列禁止用 BIGINT 存时间戳。
     assertThat(sql).doesNotContain("created_at         BIGINT");
-
-    String v27 = readMigration("/db/migration/postgresql/V27__media_attachment_detail_alt.sql");
-    assertThat(v27)
+    // detail_level / alt_text 就地建在 V26 内（不拆 V27：V27 留给 Q05 的异步长任务迁移）。
+    assertThat(sql)
         .contains("detail_level")
         .contains("alt_text")
         .contains("VARCHAR(16)")
@@ -139,7 +139,7 @@ class LocalManagedMediaStoreTest {
   }
 
   @Test
-  @DisplayName("V27：detailLevel / altText 随附件持久化并在引用时回填")
+  @DisplayName("V26：detailLevel / altText 随附件持久化并在引用时回填")
   void detailLevelAndAltTextRoundTrip() {
     MediaAttachment saved =
         store.save(
@@ -217,6 +217,61 @@ class LocalManagedMediaStoreTest {
         .isInstanceOf(MediaValidationException.class)
         .extracting(error -> ((MediaValidationException) error).reason())
         .isEqualTo(MediaValidationException.Reason.UNSUPPORTED_MIME);
+  }
+
+  @Test
+  @DisplayName("写入侧符号链接防护：env 目录被替换成软链时拒绝写盘，绝不把文件写到媒体根之外")
+  void writeRefusesSymlinkedParentDirectory() throws IOException {
+    // 先正常落一张图，确保 media/<project>/ 已建好。
+    MediaAttachment first = store.save(command(VALID_PNG, "image/png"));
+    assertThat(first.mediaId()).isNotBlank();
+
+    Path projectDir = workspace.resolve("media").resolve("order");
+    Path envDir = projectDir.resolve("fat");
+    // 把 env 目录换成一个指向系统临时目录的符号链接（模拟本地改写者/被授权的工具造出的 junction）。
+    deleteRecursively(envDir);
+    Path outside = Files.createTempDirectory("q04-outside-");
+    boolean linked = true;
+    try {
+      Files.createSymbolicLink(envDir, outside);
+    } catch (IOException | UnsupportedOperationException notPermitted) {
+      // Windows 上无创建软链权限时跳过（不把环境限制当成代码缺陷）。
+      linked = false;
+    }
+    if (!linked) {
+      return;
+    }
+    try {
+      long rowsBefore = countRows();
+      assertThatThrownBy(() -> store.save(command(VALID_PNG, "image/png")))
+          .isInstanceOf(MediaValidationException.class)
+          .extracting(error -> ((MediaValidationException) error).reason())
+          .isIn(
+              MediaValidationException.Reason.INVALID_MEDIA_ID,
+              MediaValidationException.Reason.UNREADABLE);
+      // 关键断言：媒体根之外一个文件都没多出来。
+      try (var files = Files.list(outside)) {
+        assertThat(files.count()).isZero();
+      }
+      assertThat(countRows()).isEqualTo(rowsBefore);
+    } finally {
+      deleteRecursively(envDir);
+      deleteRecursively(outside);
+    }
+  }
+
+  private static void deleteRecursively(Path path) throws IOException {
+    if (path == null || !Files.exists(path, LinkOption.NOFOLLOW_LINKS)) {
+      return;
+    }
+    if (Files.isDirectory(path, LinkOption.NOFOLLOW_LINKS)) {
+      try (var children = Files.list(path)) {
+        for (Path child : children.toList()) {
+          deleteRecursively(child);
+        }
+      }
+    }
+    Files.deleteIfExists(path);
   }
 
   @Test

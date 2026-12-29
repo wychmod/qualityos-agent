@@ -64,7 +64,7 @@ import org.springframework.test.context.DynamicPropertySource;
  *       {@code CONTEXT_BUDGET_EXCEEDED}。
  * </ul>
  *
- * <p>用真 SQLite（V1–V27 全量迁移）与本地 {@link HttpServer} 协议桩：断言的是「上游实际收到的 JSON」与「库里实际写下的 JSON」，不是 mock
+ * <p>用真 SQLite（V1–V26 全量迁移）与本地 {@link HttpServer} 协议桩：断言的是「上游实际收到的 JSON」与「库里实际写下的 JSON」，不是 mock
  * 的调用参数。
  */
 @SpringBootTest(classes = q04support.Q04MediaTestApplication.class)

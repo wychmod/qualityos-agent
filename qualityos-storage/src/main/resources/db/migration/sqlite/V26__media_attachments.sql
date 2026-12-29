@@ -3,6 +3,10 @@
 -- sessions.messages_json / tool_invocations.result_json 只出现 media_id，绝不出现 Base64 原文。
 -- 时间列按本档既有口径用 INTEGER（epoch 毫秒），由 JPA 的 Instant 映射读写；
 -- 时间戳严禁用 BIGINT 存文本或以 TEXT 存 ISO 串，否则读写两侧格式必然不一致。
+--
+-- detail_level / alt_text 就地建在 V26 内，不再拆 V27：Q04 尚未合并时两列与建表属同一次交付，
+-- 拆版本只会白占一个号——而 V27 已被 Q05（070-async-long-run-webhook）预留为
+-- V27__async_runs_webhooks_and_evidence.sql，重复占用会让 Q05 实施时 Flyway 校验直接失败。
 
 CREATE TABLE IF NOT EXISTS media_attachments (
     media_id           TEXT    PRIMARY KEY,
@@ -15,6 +19,9 @@ CREATE TABLE IF NOT EXISTS media_attachments (
     size_bytes         INTEGER NOT NULL,
     sha256             TEXT    NOT NULL,
     storage_key        TEXT    NOT NULL,
+    -- 上传时指定的精细化档位（low | auto | high）与替代文本；缺省 auto / 空串。
+    detail_level       TEXT    NOT NULL DEFAULT 'auto',
+    alt_text           TEXT    NOT NULL DEFAULT '',
     created_at         INTEGER NOT NULL
 );
 

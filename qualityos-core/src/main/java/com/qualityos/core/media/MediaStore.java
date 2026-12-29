@@ -77,7 +77,7 @@ public interface MediaStore {
   /**
    * 保存命令。
    *
-   * <p>PRD-Q04：{@code detailLevel} / {@code altText} 随元数据持久化（Flyway V27），供后续引用时 按档位计算图片 token
+   * <p>PRD-Q04：{@code detailLevel} / {@code altText} 随元数据持久化（Flyway V26），供后续引用时 按档位计算图片 token
    * 预算并保留替代文本。
    */
   record SaveCommand(

@@ -10,7 +10,7 @@ import org.springframework.boot.autoconfigure.domain.EntityScan;
 import org.springframework.data.jpa.repository.config.EnableJpaRepositories;
 
 /**
- * Q04 媒体运行时测试引导类：真 SQLite（V1–V27 全量迁移）+ 真 JPA + 真受管媒体存储。
+ * Q04 媒体运行时测试引导类：真 SQLite（V1–V26 全量迁移）+ 真 JPA + 真受管媒体存储。
  *
  * <p>刻意放在 {@code com.qualityos} 之外的 {@code q04support} 包：本仓库的整机测试用
  * {@code @SpringBootApplication(scanBasePackages = "com.qualityos")} 启动 {@code QualityOsRuntime}，

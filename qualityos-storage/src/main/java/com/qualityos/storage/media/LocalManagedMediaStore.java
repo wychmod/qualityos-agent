@@ -124,6 +124,8 @@ public final class LocalManagedMediaStore implements MediaStore {
     }
     try {
       Files.createDirectories(parent);
+      // 目录已落盘，此刻两侧都能 toRealPath：中间任何一段是链接都会让实路径跑出媒体根，立即拒绝。
+      verifyRealTargetInsideRoot(parent, storageKey);
       Path temp = Files.createTempFile(parent, TEMP_PREFIX, ".part");
       try {
         Files.write(temp, bytes);
@@ -237,14 +239,71 @@ public final class LocalManagedMediaStore implements MediaStore {
 
   // ---------- 路径解析与校验 ----------
 
-  /** 写入目标：只接受系统生成的相对存储键（非绝对、无 {@code ..}），并强制落在媒体根内。 */
+  /**
+   * 写入目标：只接受系统生成的相对存储键（非绝对、无 {@code ..}），并强制落在媒体根内。
+   *
+   * <p>词法校验之外还要拒绝符号链接：{@code <root>/<projectId>} 或 {@code <root>/<projectId>/<env>}
+   * 一旦被替换成目录符号链接／junction，{@code createDirectories} + 临时文件改名会顺着链接把文件写到媒体根之外， 而相对路径本身完全合法（不含 {@code
+   * ..}），词法断言拦不住。读取侧既然做了实路径校验，写入侧不做就是半扇门。
+   *
+   * <p>父目录此时可能尚不存在（首次上传），因此校验分两段：先拒绝「已存在祖先里有符号链接」，再由 {@link #verifyRealTargetInsideRoot(Path,
+   * String)} 在目录建好之后做实路径前缀复核。
+   */
   private Path resolveForWrite(String storageKey) {
     Path relative = validatedRelative(storageKey);
     Path target = mediaRoot.resolve(relative).normalize();
     if (!target.startsWith(mediaRoot)) {
       throw MediaValidationException.invalidMediaId(storageKey);
     }
+    requireNoSymlinkAncestors(storageKey, target);
     return target;
+  }
+
+  /**
+   * 从目标向上逐段检查：已存在的祖先不得是符号链接，目标自身也不得是符号链接。
+   *
+   * <p>这里<b>不做</b>实路径前缀比较——媒体根可能尚未创建（首次上传），{@code toRealPath()} 会失败或两侧口径不一致。 前缀复核交给建目录之后的 {@link
+   * #verifyRealTargetInsideRoot(Path, String)}，那时两侧都是实路径，比较才有意义。
+   *
+   * @param storageKey 原始存储键（仅用于异常信息）
+   * @param target 已归一化的绝对目标路径
+   */
+  private void requireNoSymlinkAncestors(String storageKey, Path target) {
+    if (Files.isSymbolicLink(target)) {
+      // 目标已存在且是符号链接时，改名会覆盖链接指向的文件而不是链接本身，直接拒绝。
+      throw MediaValidationException.invalidMediaId(storageKey);
+    }
+    Path existingAncestor = target.getParent();
+    while (existingAncestor != null && !Files.exists(existingAncestor, LinkOption.NOFOLLOW_LINKS)) {
+      existingAncestor = existingAncestor.getParent();
+    }
+    if (existingAncestor == null) {
+      // 理论上不可达：mediaRoot 是绝对路径，其祖先（盘符 / 根）必然存在。
+      throw MediaValidationException.invalidMediaId(storageKey);
+    }
+    if (Files.isSymbolicLink(existingAncestor)) {
+      throw MediaValidationException.invalidMediaId(storageKey);
+    }
+  }
+
+  /**
+   * 目录建好后复核：目标父目录的实路径必须在媒体根实路径之内。
+   *
+   * <p>这是写入侧真正生效的实路径门——{@code createDirectories} 已经落盘，此时 {@code toRealPath()} 两侧都成立，
+   * 若中间任何一段是链接，解析结果必然跑到媒体根外面。
+   *
+   * @param parent 已创建的父目录
+   * @param storageKey 原始存储键（仅用于异常信息）
+   */
+  private void verifyRealTargetInsideRoot(Path parent, String storageKey) {
+    try {
+      Path realParent = parent.toRealPath();
+      if (!realParent.startsWith(realRoot())) {
+        throw MediaValidationException.invalidMediaId(storageKey);
+      }
+    } catch (IOException failure) {
+      throw MediaValidationException.unreadable();
+    }
   }
 
   /**

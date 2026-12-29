@@ -227,6 +227,9 @@ public class MediaApiController {
       // 未绑定会话的上传：enforced 下只允许属主与管理员读取（无主附件 fail-closed）。
       throw new ForbiddenException("Access denied");
     }
+    // 先解析 Content-Type 再开流：parseMediaType 对非法值抛 InvalidMediaTypeException，
+    // 若放在 openStream 之后，异常会让已打开的句柄永远关不掉（无 finally 承接）。
+    MediaType contentType = resolveContentType(attachment);
     // 打开失败在此处抛（不在 StreamingResponseBody 里抛），才能保证错误码走统一信封而不是"响应已提交"。
     InputStream stream;
     try {
@@ -241,7 +244,7 @@ public class MediaApiController {
           }
         };
     return ResponseEntity.ok()
-        .contentType(MediaType.parseMediaType(attachment.mimeType()))
+        .contentType(contentType)
         .contentLength(attachment.sizeBytes())
         .header("X-Content-Type-Options", "nosniff")
         .header(HttpHeaders.CACHE_CONTROL, "no-store")
@@ -249,6 +252,25 @@ public class MediaApiController {
             HttpHeaders.CONTENT_DISPOSITION,
             "inline; filename=\"" + encodedFileName(attachment.mediaId()) + "\"")
         .body(body);
+  }
+
+  /**
+   * 下载响应的 Content-Type。
+   *
+   * <p>只信受控白名单：{@code media_attachments.mime_type} 理论上必然是上传时经校验的三种之一，但读取侧不复核就等于
+   * 把「数据库一列」当成可信输入——脏值（历史行、人工改库、迁移 bug）会让响应 Content-Type 变成调用方指定的任意值。 白名单外一律按 {@code
+   * application/octet-stream} 回，配合 {@code nosniff} 让浏览器只当字节流下载、绝不渲染。
+   */
+  private static MediaType resolveContentType(MediaAttachment attachment) {
+    String mimeType = MediaSecurityValidator.normalizeMime(attachment.mimeType());
+    if (!MediaSecurityValidator.isSupportedMime(mimeType)) {
+      return MediaType.APPLICATION_OCTET_STREAM;
+    }
+    try {
+      return MediaType.parseMediaType(mimeType);
+    } catch (RuntimeException invalid) {
+      return MediaType.APPLICATION_OCTET_STREAM;
+    }
   }
 
   /** 未绑定会话附件的读取授权：管理员放行；其余必须已认证且为属主本人（无主附件 fail-closed）。 */

@@ -56,7 +56,7 @@ import org.springframework.test.context.DynamicPropertySource;
 /**
  * PRD-Q04 / TC-Q04-03：MCP 截图附件回填闭环（真实链路集成测试）。
  *
- * <p>只有 MCP 传输、模型与工具执行器是替身；受管媒体存储（真 SQLite V1–V27 + 真落盘）、{@link McpToolAdapter}、 {@link
+ * <p>只有 MCP 传输、模型与工具执行器是替身；受管媒体存储（真 SQLite V1–V26 + 真落盘）、{@link McpToolAdapter}、 {@link
  * PromptBuilder} 与 {@link ReActLoop} 全部使用生产实现：
  *
  * <pre>

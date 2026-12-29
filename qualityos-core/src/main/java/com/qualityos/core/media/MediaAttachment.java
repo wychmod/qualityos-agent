@@ -1,5 +1,7 @@
 package com.qualityos.core.media;
 
+import com.fasterxml.jackson.databind.annotation.JsonDeserialize;
+import com.fasterxml.jackson.databind.annotation.JsonSerialize;
 import java.time.Instant;
 
 /**
@@ -35,7 +37,9 @@ public record MediaAttachment(
     String storageKey,
     String detailLevel,
     String altText,
-    Instant createdAt) {
+    @JsonSerialize(using = InstantJson.Serializer.class)
+        @JsonDeserialize(using = InstantJson.Deserializer.class)
+        Instant createdAt) {
 
   public MediaAttachment {
     mediaId = mediaId == null ? "" : mediaId.trim();

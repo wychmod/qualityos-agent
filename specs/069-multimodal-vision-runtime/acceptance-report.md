@@ -3,7 +3,8 @@
 - **验收日期**：2026-12-29
 - **对应 PRD**：`docs/requirements/qualityos/Q04-multimodal-vision-runtime.md`
 - **验收状态**：✅ 全量门禁通过，6 条 Harness 用例全部落成真实 JUnit 5 测试
-- **Flyway 迁移**：**V26**（`media_attachments`）+ **V27**（`detail_level` / `alt_text`），SQLite / PostgreSQL 双轨
+- **Flyway 迁移**：**V26**（`media_attachments`，含 `detail_level` / `alt_text`），SQLite / PostgreSQL 双轨。
+  **本 Feature 不占用 V27**：两列就地建在 V26 内，V27 留给 Q05 的 `V27__async_runs_webhooks_and_evidence.sql`——重复占号会让 Q05 实施时 Flyway 校验失败。
 - **分支**：`wychmod/orchestrate-specs-068-070`
 
 ---
@@ -52,10 +53,10 @@ Failsafe（`qualityos-*/target/failsafe-reports/TEST-*.xml`）：`Tests run: 15,
 
 拆分口径：
 
-- **Surefire**：`2,544` 项（0 失败 / 0 错误 / skipped 2 —— PG 实库 `assumeTrue`）
-- **Failsafe**：`15` 项（0 失败 / 0 错误 / skipped 1 —— PG 实库 `assumeTrue`）
-- **合计 `2,559` 项**，**0 失败 / 0 错误 / skipped 3**（3 项均为本地无 PostgreSQL 实库时的 `assumeTrue`）
-- 基线演进：本分支起点 `18ba628c` 为 **2,505**；Q03 加固提交 `a90273b9`（+15）合并后为 **2,520**；本 Feature 初版验收 **2,551**；评审修复补齐真实链路 / 属主授权 / V27 持久化测试后 **2,559**
+- **Surefire**：`2,548` 项（0 失败 / 0 错误 / skipped 2 —— PG 实库缺失时按 `@EnabledIfEnvironmentVariable` 条件跳过）
+- **Failsafe**：`15` 项（0 失败 / 0 错误 / skipped 1 —— 同上，`KnowledgePostgresIT` 在 failsafe 里再记一次）
+- **合计 `2,563` 项**，**0 失败 / 0 错误 / skipped 3**（3 个 skipped 来自 2 个 PostgreSQL IT 类经 `@EnabledIfEnvironmentVariable` 条件跳过；`KnowledgePostgresIT` 被 surefire 与 failsafe 各计一次）
+- 基线演进：本分支起点 `18ba628c` 为 **2,505**；Q03 加固提交 `a90273b9`（+15）合并后为 **2,520**；本 Feature 初版验收 **2,551**；评审修复补齐真实链路 / 属主授权 / V26 持久化测试后 **2,563**
 
 静态与安全门禁：Spotless、Checkstyle、阿里 P3C（PMD 6.55）、SpotBugs + Find Security Bugs、ArchUnit 全部通过。
 
@@ -83,7 +84,7 @@ Failsafe（`qualityos-*/target/failsafe-reports/TEST-*.xml`）：`Tests run: 15,
   带 1 个 `Media`（MIME 与字节逐项相等）；② OpenAI **流式** wire JSON 的 `content` 是
   `[{"type":"text"},{"type":"image_url","image_url":{"url":"data:image/png;base64,..."}}]`；③ 序列化后的会话历史含
   `mediaId`、**不含** Base64 串与 `data:image/png;base64,`，且总长 < 4096 字符。
-- **TC-Q04-03**：真实 `McpToolAdapter` + 真实 `LocalManagedMediaStore`（真 SQLite V1–V27）+ 真实 `PromptBuilder`
+- **TC-Q04-03**：真实 `McpToolAdapter` + 真实 `LocalManagedMediaStore`（真 SQLite V1–V26）+ 真实 `PromptBuilder`
   装配，`ImageContent(image/png)` → `media_attachments` 行（绑定 `sessionId` 与 `ownerPrincipalId`）→
   `ToolResult.attachments` → `SessionMessage.attachments` → 真实 `PromptBuilder` 在同一 `HistoryUnit` 的
   `TOOL_RESULT` 之后生成视觉观察 `ImagePart` → 下一轮 `ProviderRequest` 确实携带该图；工具结果正文只有
@@ -96,7 +97,7 @@ Failsafe（`qualityos-*/target/failsafe-reports/TEST-*.xml`）：`Tests run: 15,
   目标 `sessionId=null` 引用已绑定会话的附件 403；⑥ 路径穿越形态 → 400/404 且 `mediaStore.find` 零调用（Spring 6
   PathPattern 在路由层即拒绝 `..` 段，故编码为单段的 `..%2F..%2Fetc%2Fpasswd` 单独断言 400）。另断言上传
   `detailLevel`/`altText` 归一后持久化并回显、`application/octet-stream` 按魔数识别合法 PNG。存储侧 8 项另覆盖：SQLite
-  列/索引与 `created_at INTEGER`、PG 脚本 `TIMESTAMPTZ` + `VARCHAR(255)` 且无 BIGINT 时间列、V27 双轨
+  列/索引与 `created_at INTEGER`、PG 脚本 `TIMESTAMPTZ` + `VARCHAR(255)` 且无 BIGINT 时间列、V26 双轨
   `detail_level` / `alt_text` 持久化、`storageKey` 越界拒绝、DB 保存失败删孤儿文件。
 - **TC-Q04-05**：3 轮带图历史 + `retainRecentImageTurns=1`，较早轮次的图降级为
   `[image omitted: mediaId=med_...]`（**同时出现在拍平文本与真正发出的结构化消息里**），当前轮仍以 `ImagePart` 保留，
@@ -111,9 +112,9 @@ Failsafe（`qualityos-*/target/failsafe-reports/TEST-*.xml`）：`Tests run: 15,
 
 | 轨道 | 验证内容 | 结果 |
 | --- | --- | --- |
-| SQLite | `LocalManagedMediaStoreTest#sqliteSchemaHasExpectedColumnsAndIndexes`：V1→V27 全量迁移后表存在、13 列齐全（含 `detail_level` / `alt_text`）、`created_at` 为 `INTEGER`、三个索引齐备 | ✅ |
+| SQLite | `LocalManagedMediaStoreTest#sqliteSchemaHasExpectedColumnsAndIndexes`：V1→V26 全量迁移后表存在、13 列齐全（含 `detail_level` / `alt_text`）、`created_at` 为 `INTEGER`、三个索引齐备 | ✅ |
 | SQLite 读写 | `#validPngRoundTrip`：真实 PNG 落盘 + JPA 行往返，`findScoped` 跨项目/跨环境查不到 | ✅ |
-| PostgreSQL | `LocalManagedMediaStoreTest#postgresqlV26SqlParity`：V26 脚本含 `CREATE TABLE IF NOT EXISTS media_attachments`、`session_id VARCHAR(255)`、`TIMESTAMPTZ`、三个索引，且**不含** `created_at BIGINT`；V27 脚本含 `detail_level VARCHAR(16)` / `alt_text VARCHAR(512)` | ✅（脚本同构断言；本地无 PG 实库，与既有 3 条 PG IT 一样走 `assumeTrue`） |
+| PostgreSQL | `LocalManagedMediaStoreTest#postgresqlV26SqlParity`：V26 脚本含 `CREATE TABLE IF NOT EXISTS media_attachments`、`session_id VARCHAR(255)`、`TIMESTAMPTZ`、三个索引，且**不含** `created_at BIGINT`，且 `detail_level VARCHAR(16)` / `alt_text VARCHAR(512)` 就地建在本脚本内 | ✅（脚本同构断言；本地无 PG 实库，与既有 PG IT 一样按 `@EnabledIfEnvironmentVariable` 条件跳过） |
 
 ---
 
@@ -144,8 +145,6 @@ Failsafe（`qualityos-*/target/failsafe-reports/TEST-*.xml`）：`Tests run: 15,
 
 - `src/main/resources/db/migration/sqlite/V26__media_attachments.sql`
 - `src/main/resources/db/migration/postgresql/V26__media_attachments.sql`
-- `src/main/resources/db/migration/sqlite/V27__media_attachment_detail_alt.sql`
-- `src/main/resources/db/migration/postgresql/V27__media_attachment_detail_alt.sql`
 - `src/main/java/com/qualityos/storage/media/`：`MediaAttachmentEntity`、`MediaAttachmentRepository`、
   `LocalManagedMediaStore`
 - `src/test/java/com/qualityos/storage/media/LocalManagedMediaStoreTest.java`
@@ -192,13 +191,13 @@ Failsafe（`qualityos-*/target/failsafe-reports/TEST-*.xml`）：`Tests run: 15,
 
 同批移植的非重叠加固：`AgentLoader` 的 `max_repair_attempts` 类型校验、`ProviderRecoveryCoordinator` 续写保留
 `OutputSchemaSpec`、`RunCoordinator` 只在 `COMPLETED` 透出 `structuredOutput`、`OutputSchemaSpec` /
-`StructuredOutputValidator` 的 `$ref` 与围栏修正。**`AGENTS.md` 已纳入本次提交并同步至 2,559 / Flyway V27 基线**。
+`StructuredOutputValidator` 的 `$ref` 与围栏修正。**`AGENTS.md` 已纳入本次提交并同步至 2,563 / Flyway V26 基线**。
 
 ---
 
 ## 7. 遗留项与说明
 
-1. **PostgreSQL 未做实库回放**：本地无 PG 实库，V26 只做脚本同构断言（与既有 3 条 PG IT 一致，`assumeTrue` skipped）。
+1. **PostgreSQL 未做实库回放**：本地无 PG 实库，V26 只做脚本同构断言（与既有 PG IT 一致，`@EnabledIfEnvironmentVariable` 条件跳过）；CI 的 PostgreSQL 16 service 已真实回放 V1→V26。
    上线前请在 CI 的 PG service 上跑一次完整 `V1→V26`。
 2. **非视觉模型 + 图片在 Web 层的 400 时机**：门禁在 provider 层，因此「运行已受理、`llm_calls` 尚未写入」时才 400。
    这是 020 既有口径（工具能力门禁同样如此），本 Feature 未改变；如需「受理前拒绝」，需要把能力注册表下沉到 Web 入口，属后续优化。
