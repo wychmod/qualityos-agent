@@ -1,8 +1,17 @@
 package com.qualityos.boot.workflow;
 
 import com.qualityos.core.agent.AgentService;
+import com.qualityos.core.project.ProjectContext;
+import com.qualityos.core.project.ProjectContextHolder;
+import com.qualityos.core.run.DefaultSingleRunService;
+import com.qualityos.core.run.RunAuditReader;
+import com.qualityos.core.run.RunContext;
 import com.qualityos.core.run.RunCoordinator;
 import com.qualityos.core.run.RunMode;
+import com.qualityos.core.run.RunRecord;
+import com.qualityos.core.run.RunStatus;
+import com.qualityos.core.schema.OutputSchemaSpec;
+import com.qualityos.core.schema.QaSchemaCatalog;
 import com.qualityos.core.security.Principal;
 import com.qualityos.core.security.PrincipalContext;
 import com.qualityos.core.session.Session;
@@ -13,10 +22,12 @@ import edu.umd.cs.findbugs.annotations.SuppressFBWarnings;
 import java.util.UUID;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnBean;
 import org.springframework.stereotype.Component;
 
-/** 把工作流 Agent 节点接到既有运行协调器和 {@link AgentService}。令牌由引擎侧记 0。 */
+/** 把工作流 Agent 节点接到既有运行协调器和 {@link AgentService}。 */
 @Component
 @ConditionalOnBean({AgentService.class, RunCoordinator.class})
 public final class AgentNodeInvoker implements WorkflowAgentInvoker {
@@ -25,21 +36,36 @@ public final class AgentNodeInvoker implements WorkflowAgentInvoker {
 
   private final AgentService agents;
   private final RunCoordinator runs;
+  private final RunAuditReader auditReader;
+
+  /** Spring 装配：审计读取口可选，缺失时令牌记 0。 */
+  @Autowired
+  public AgentNodeInvoker(
+      AgentService agents, RunCoordinator runs, ObjectProvider<RunAuditReader> auditReader) {
+    this(agents, runs, auditReader == null ? null : auditReader.getIfAvailable());
+  }
+
+  /** 轻量装配：无审计读取口。 */
+  public AgentNodeInvoker(AgentService agents, RunCoordinator runs) {
+    this(agents, runs, (RunAuditReader) null);
+  }
 
   @SuppressFBWarnings(
       value = "EI_EXPOSE_REP2",
       justification =
-          "确认误报：AgentService 与 RunCoordinator 是注入的共享协作者，本类不返回它们。" + "撤销条件：新增暴露这些字段的 getter。")
-  public AgentNodeInvoker(AgentService agents, RunCoordinator runs) {
+          "确认误报：AgentService、RunCoordinator 与 RunAuditReader 是注入的共享协作者，本类不返回它们。"
+              + "撤销条件：新增暴露这些字段的 getter。")
+  public AgentNodeInvoker(AgentService agents, RunCoordinator runs, RunAuditReader auditReader) {
     this.agents = agents;
     this.runs = runs;
+    this.auditReader = auditReader;
   }
 
   @Override
   public WorkflowAgentOutcome invoke(WorkflowAgentCall call) {
     String childId = "wfc" + UUID.randomUUID().toString().replace("-", "");
     call.bindChildRun().accept(childId);
-    if (call.cancelled() != null && call.cancelled().getAsBoolean()) {
+    if (cancelled(call)) {
       return new WorkflowAgentOutcome(false, true, null, "cancelled", childId, 0, 0, 0);
     }
     try {
@@ -49,12 +75,96 @@ public final class AgentNodeInvoker implements WorkflowAgentInvoker {
       return new WorkflowAgentOutcome(
           false, false, null, safe(failure.getMessage()), childId, 0, 0, 0);
     }
-    String text =
-        agents.process(new Session(childId, call.agentName(), "workflow", userId()), call.prompt());
-    if (text == null || text.isBlank()) {
-      return new WorkflowAgentOutcome(false, false, null, "Agent 没有返回文本", childId, 0, 0, 0);
+    runs.publishAccepted(childId);
+    String text = null;
+    String error = null;
+    ProjectContext scope = ProjectContext.ofOrDefault(call.projectId(), call.env());
+    try (ProjectContextHolder.Scope ignoredProject = ProjectContextHolder.open(scope);
+        RunContext.Scope ignoredRun = RunContext.open(runs.context(childId))) {
+      applyOutputSchema(call.outputSchema());
+      try {
+        text =
+            agents.process(
+                new Session(childId, call.agentName(), "workflow", userId()), call.prompt());
+      } catch (RuntimeException failure) {
+        failUnfinishedChild(childId, failure);
+        LOG.debug("workflow child run failed: {}", safe(failure.getMessage()));
+        error = safe(failure.getMessage());
+      }
+      if (error == null && (text == null || text.isBlank())) {
+        error = "Agent 没有返回文本";
+      }
     }
-    return new WorkflowAgentOutcome(true, false, text, null, childId, 0, 0, 0);
+    long[] usage = usageOf(childId);
+    boolean stopped = cancelled(call) || childStopped(childId);
+    if (stopped) {
+      return new WorkflowAgentOutcome(
+          false, true, null, "cancelled", childId, (int) usage[0], (int) usage[1], (int) usage[2]);
+    }
+    if (error != null) {
+      return new WorkflowAgentOutcome(
+          false, false, null, error, childId, (int) usage[0], (int) usage[1], (int) usage[2]);
+    }
+    return new WorkflowAgentOutcome(
+        true, false, text, null, childId, (int) usage[0], (int) usage[1], (int) usage[2]);
+  }
+
+  private static void applyOutputSchema(String schemaName) {
+    RunContext context = RunContext.current();
+    if (context == null || schemaName == null || schemaName.isBlank()) {
+      return;
+    }
+    OutputSchemaSpec spec = QaSchemaCatalog.shared().resolve(schemaName);
+    context.outputSchema(spec);
+  }
+
+  private void failUnfinishedChild(String childId, RuntimeException failure) {
+    RunRecord record = runs.find(childId).orElse(null);
+    if (record == null || record.status().isTerminal()) {
+      return;
+    }
+    try {
+      runs.fail(childId, failure);
+    } catch (RuntimeException ignored) {
+      LOG.debug("workflow child fail convergence failed: {}", safe(ignored.getMessage()));
+    }
+  }
+
+  private boolean childStopped(String childId) {
+    RunRecord record = runs.find(childId).orElse(null);
+    if (record == null) {
+      return false;
+    }
+    return record.status() == RunStatus.CANCELLED || record.status() == RunStatus.TIMED_OUT;
+  }
+
+  private long[] usageOf(String childId) {
+    if (auditReader == null) {
+      return new long[3];
+    }
+    try {
+      RunAuditReader.RunAuditSnapshot snapshot = auditReader.readByRunId(childId);
+      if (snapshot == null) {
+        return new long[3];
+      }
+      var usage = DefaultSingleRunService.aggregateUsage(snapshot.llmCalls());
+      return new long[] {
+        zeroIfNull(usage.promptTokens()),
+        zeroIfNull(usage.completionTokens()),
+        zeroIfNull(usage.cacheReadTokens())
+      };
+    } catch (RuntimeException failure) {
+      LOG.debug("workflow child usage read failed: {}", safe(failure.getMessage()));
+      return new long[3];
+    }
+  }
+
+  private static long zeroIfNull(Integer value) {
+    return value == null || value < 0 ? 0L : value.longValue();
+  }
+
+  private static boolean cancelled(WorkflowAgentCall call) {
+    return call.cancelled() != null && call.cancelled().getAsBoolean();
   }
 
   private static RunCoordinator.Request request(WorkflowAgentCall call, String childId) {

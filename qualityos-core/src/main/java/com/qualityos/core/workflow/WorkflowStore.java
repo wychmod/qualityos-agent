@@ -19,6 +19,9 @@ public interface WorkflowStore {
   List<WorkflowRun> listRuns(
       String projectId, String env, String status, String workflowName, int limit);
 
+  /** 列出所有尚未终态的 Run（PENDING/RUNNING），供启动对账与看门狗收敛进程重启遗留的运行。 */
+  List<WorkflowRun> listNonTerminalRuns();
+
   void saveNodeExecution(WorkflowNodeExecution execution);
 
   List<WorkflowNodeExecution> listNodeExecutions(String workflowRunId);
