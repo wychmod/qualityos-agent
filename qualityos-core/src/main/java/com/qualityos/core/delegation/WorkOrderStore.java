@@ -43,6 +43,9 @@ public interface WorkOrderStore {
    */
   List<WorkOrder> findByChildSessionId(String childSessionId);
 
+  /** 071：按 traceId 列出工单，创建时间正序。空白 traceId 返回空列表。 */
+  List<WorkOrder> findByTraceId(String traceId);
+
   boolean markRunning(String workOrderId, Instant startedAt, Instant updatedAt);
 
   boolean markWaitingInput(String workOrderId, long activeDurationMs, Instant updatedAt);

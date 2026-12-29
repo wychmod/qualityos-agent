@@ -21,6 +21,9 @@ public interface WorkOrderRepository extends JpaRepository<WorkOrderEntity, Stri
 
   Optional<WorkOrderEntity> findByChildRunId(String childRunId);
 
+  /** 071：同一 trace 下的工单，按创建时间正序。 */
+  List<WorkOrderEntity> findByTraceIdOrderByCreatedAtAsc(String traceId);
+
   Optional<WorkOrderEntity> findByParentRunIdAndIdempotencyKey(
       String parentRunId, String idempotencyKey);
 

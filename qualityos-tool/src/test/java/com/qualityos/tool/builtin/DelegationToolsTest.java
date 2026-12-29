@@ -45,13 +45,14 @@ class DelegationToolsTest {
   }
 
   @Test
-  @DisplayName("子运行内再委派：首版深度 1，直接拒绝")
-  void childRunCannotDelegate() {
+  @DisplayName("子运行内再委派：工具层不再拦截，深度由委派服务判定")
+  void childRunReachesDelegationService() throws Exception {
+    when(service.dispatch(any()))
+        .thenReturn(new WorkOrderOutcome(order(WorkOrderStatus.COMPLETED), false, "子任务完成"));
     try (RunContext.Scope ignored = RunContext.open(runContext("run-child", "run-parent"))) {
-      assertThatThrownBy(() -> tools.delegateTask("t", "p", null, null, null, null))
-          .isInstanceOf(IllegalStateException.class)
-          .hasMessageContaining("1 层子工单");
-      verify(service, never()).dispatch(any());
+      String json = tools.delegateTask("t", "p", null, null, null, null);
+      assertThat(MAPPER.readTree(json).path("status").asText()).isEqualTo("COMPLETED");
+      verify(service).dispatch(any());
     }
   }
 
@@ -107,7 +108,9 @@ class DelegationToolsTest {
                 String.class,
                 String.class,
                 List.class,
-                String.class)
+                String.class,
+                String.class,
+                Long.class)
             .getAnnotation(org.springframework.ai.tool.annotation.Tool.class);
     assertThat(annotation).isNotNull();
     assertThat(annotation.description())
@@ -145,7 +148,9 @@ class DelegationToolsTest {
                 String.class,
                 String.class,
                 List.class,
-                String.class)
+                String.class,
+                String.class,
+                Long.class)
             .getAnnotation(org.springframework.ai.tool.annotation.Tool.class);
     assertThat(annotation).isNotNull();
     assertThat(annotation.description())

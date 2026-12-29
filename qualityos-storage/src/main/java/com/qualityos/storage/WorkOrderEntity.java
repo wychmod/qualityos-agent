@@ -35,6 +35,14 @@ public class WorkOrderEntity implements Persistable<String> {
   @Column(name = "source_work_order_id", length = 64)
   private String sourceWorkOrderId;
 
+  /** 071：委派链 JSON，缺省空数组。 */
+  @Column(name = "delegation_chain_json", nullable = false)
+  private String delegationChainJson = "[]";
+
+  /** 071：命令执行后端，缺省 local。 */
+  @Column(name = "execution_backend", length = 32, nullable = false)
+  private String executionBackend = "local";
+
   @Column(name = "idempotency_key", length = 128, nullable = false)
   private String idempotencyKey;
 
@@ -180,6 +188,22 @@ public class WorkOrderEntity implements Persistable<String> {
 
   public void setSourceWorkOrderId(String sourceWorkOrderId) {
     this.sourceWorkOrderId = sourceWorkOrderId;
+  }
+
+  public String getDelegationChainJson() {
+    return delegationChainJson;
+  }
+
+  public void setDelegationChainJson(String delegationChainJson) {
+    this.delegationChainJson = delegationChainJson;
+  }
+
+  public String getExecutionBackend() {
+    return executionBackend;
+  }
+
+  public void setExecutionBackend(String executionBackend) {
+    this.executionBackend = executionBackend;
   }
 
   public String getIdempotencyKey() {

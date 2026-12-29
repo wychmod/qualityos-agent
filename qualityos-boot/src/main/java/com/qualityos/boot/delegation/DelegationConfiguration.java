@@ -1,5 +1,6 @@
 package com.qualityos.boot.delegation;
 
+import com.qualityos.boot.filechange.FileChangeProperties;
 import com.qualityos.core.agent.AgentService;
 import com.qualityos.core.delegation.DefaultDelegationServiceImpl;
 import com.qualityos.core.delegation.DelegationQuotaManager;
@@ -15,7 +16,9 @@ import com.qualityos.core.security.AccessAuthorizer;
 import com.qualityos.core.security.SensitiveDataSanitizer;
 import com.qualityos.core.session.SessionManager;
 import com.qualityos.core.tool.ToolCatalog;
+import java.nio.file.Path;
 import java.time.Clock;
+import java.util.List;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Bean;
@@ -70,21 +73,42 @@ public class DelegationConfiguration {
       ObjectProvider<InteractionService> interactionServiceProvider,
       ObjectProvider<TaskWorkspaceService> taskWorkspaceServiceProvider,
       SensitiveDataSanitizer sanitizer,
-      Clock clock) {
-    return new DefaultDelegationServiceImpl(
-        profileRegistry,
-        sessionManager,
-        agentService,
-        runCoordinator,
-        workOrderStore,
-        toolCatalog,
-        settings,
-        quotaManager,
-        auditReader,
-        authorizer,
-        interactionServiceProvider.getIfAvailable(),
-        sanitizer,
-        clock,
-        taskWorkspaceServiceProvider.getIfAvailable());
+      Clock clock,
+      ObjectProvider<FileChangeProperties> fileChangeProperties) {
+    DefaultDelegationServiceImpl service =
+        new DefaultDelegationServiceImpl(
+            profileRegistry,
+            sessionManager,
+            agentService,
+            runCoordinator,
+            workOrderStore,
+            toolCatalog,
+            settings,
+            quotaManager,
+            auditReader,
+            authorizer,
+            interactionServiceProvider.getIfAvailable(),
+            sanitizer,
+            clock,
+            taskWorkspaceServiceProvider.getIfAvailable());
+    bindCrossAgentGitSource(service, fileChangeProperties.getIfAvailable());
+    return service;
+  }
+
+  /** Git worktree 已启用且白名单首项非空时，把它作为跨 Agent 写工单的源仓库。 */
+  private static void bindCrossAgentGitSource(
+      DefaultDelegationServiceImpl service, FileChangeProperties properties) {
+    if (properties == null || properties.getGitWorktree() == null) {
+      return;
+    }
+    FileChangeProperties.GitWorktree git = properties.getGitWorktree();
+    if (!git.isEnabled()) {
+      return;
+    }
+    List<String> roots = git.getAllowedRepoRoots();
+    if (roots.isEmpty() || roots.get(0) == null || roots.get(0).isBlank()) {
+      return;
+    }
+    service.crossAgentGitSource(Path.of(roots.get(0)));
   }
 }

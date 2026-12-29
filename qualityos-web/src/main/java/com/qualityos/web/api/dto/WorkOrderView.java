@@ -31,7 +31,9 @@ public record WorkOrderView(
     String createdAt,
     String startedAt,
     String finishedAt,
-    String updatedAt) {
+    String updatedAt,
+    List<String> delegationChain,
+    String executionBackend) {
 
   /** 由领域对象映射（时间统一 ISO-8601 字符串）。 */
   public static WorkOrderView from(WorkOrder order) {
@@ -60,7 +62,9 @@ public record WorkOrderView(
         text(order.createdAt()),
         text(order.startedAt()),
         text(order.finishedAt()),
-        text(order.updatedAt()));
+        text(order.updatedAt()),
+        order.delegationChain(),
+        order.executionBackend());
   }
 
   private static String text(java.time.Instant instant) {

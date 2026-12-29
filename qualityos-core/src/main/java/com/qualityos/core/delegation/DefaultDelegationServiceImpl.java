@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.qualityos.core.agent.AgentService;
 import com.qualityos.core.filechange.CreateTaskWorkspaceCommand;
 import com.qualityos.core.filechange.TaskWorkspace;
+import com.qualityos.core.filechange.TaskWorkspaceContext;
 import com.qualityos.core.filechange.TaskWorkspaceService;
 import com.qualityos.core.filechange.TaskWorkspaceType;
 import com.qualityos.core.interaction.InteractionService;
@@ -40,6 +41,7 @@ import com.qualityos.core.tool.ToolGrant;
 import com.qualityos.core.trace.TraceContext;
 import edu.umd.cs.findbugs.annotations.SuppressFBWarnings;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.time.Clock;
@@ -115,6 +117,14 @@ public final class DefaultDelegationServiceImpl
   private final SensitiveDataSanitizer sanitizer;
   private final Clock clock;
   private final TaskWorkspaceService taskWorkspaceService;
+
+  /** 071：跨 Agent 写工单的 Git 源仓库。未配置时不回落到宿主目录。 */
+  private volatile Path crossAgentGitSource;
+
+  /** 装配期注入跨 Agent 写工单使用的源仓库。空白路径忽略。 */
+  public void crossAgentGitSource(Path source) {
+    this.crossAgentGitSource = source;
+  }
 
   /**
    * 054：续派候选的运行期内存索引（父会话 → 最近一次可续派的工单）。
@@ -213,12 +223,17 @@ public final class DefaultDelegationServiceImpl
     Profile parent = ProfileContext.current();
     DelegationPolicy.requireEnabled(parent, settings);
     String parentRunId = parentContext.runId();
+    int maxDepth = DelegationPolicy.effectiveMaxDepth(parent, settings);
     List<String> ancestors =
-        DelegationPolicy.ancestorChain(workOrderStore, parentRunId, settings.maxDepth() + 1);
-    DelegationPolicy.requireDepth(ancestors.size(), settings);
+        DelegationPolicy.ancestorChain(workOrderStore, parentRunId, maxDepth + 1);
+    DelegationPolicy.requireEffectiveDepth(ancestors.size(), maxDepth);
     DelegationPolicy.requireMode(request, settings);
+    if (request.mode() == DelegationMode.ASYNC && !parent.delegation().allowAsync()) {
+      throw new DelegationConflictException(
+          DelegationRejectionReason.ASYNC_MODE_DISABLED, "当前 Agent 未开启 delegation.allow_async");
+    }
 
-    DispatchPlan plan = plan(request, parent, parentContext);
+    DispatchPlan plan = plan(request, parent, parentContext, ancestors.size() + 1, maxDepth);
     Optional<WorkOrder> existing = findByKey(parentRunId, plan.idempotencyKey());
     if (existing.isPresent()) {
       // 重放必须零副作用：命中既有工单时不再查父会话、不再分配新的任务工作区。
@@ -231,6 +246,10 @@ public final class DefaultDelegationServiceImpl
             .orElseThrow(() -> new IllegalStateException("父会话不存在：" + parentContext.sessionId()));
     DelegationQuotaManager.requireWorkOrderQuota(workOrderStore, parent, parentRunId, settings);
     long remainingBudgetMs = runCoordinator.remainingActiveBudgetMs(parentRunId);
+    if (request.mode() == DelegationMode.ASYNC && remainingBudgetMs <= 0L) {
+      throw new DelegationConflictException(
+          DelegationRejectionReason.BUDGET_EXHAUSTED, "父运行剩余预算不足，无法派发异步工单");
+    }
     String workOrderId = WorkOrderIds.newWorkOrderId();
     String childRunId = RunIds.newRunId();
     // 054：续派沿用来源工单的子会话，不新派生、也不分配新的任务工作区（来源工单必须只读）。
@@ -288,26 +307,54 @@ public final class DefaultDelegationServiceImpl
    *
    * <p>「工作区能力是否可用」只看服务装配（不查父会话），这样幂等重放路径不必先查会话就能算出同一个指纹；真正的属主在 {@link #allocateWorkspace} 落单前解析一次。
    */
-  private DispatchPlan plan(WorkOrderRequest request, Profile parent, RunContext parentContext) {
+  private DispatchPlan plan(
+      WorkOrderRequest request,
+      Profile parent,
+      RunContext parentContext,
+      int nextDepth,
+      int effectiveMaxDepth) {
     String targetName =
         (request.targetProfileName() == null || request.targetProfileName().isBlank())
             ? parent.name()
             : request.targetProfileName().trim();
+    List<String> existingChain = parentContext.delegationChain();
+    if (!targetName.equals(parent.name()) && existingChain.contains(targetName)) {
+      throw new DelegationConflictException(
+          DelegationRejectionReason.CYCLE_DETECTED, "委派链出现回环，已拒绝派发");
+    }
     Profile target = profileRegistry.get(targetName);
     Profile.DelegationTargetRule rule =
         DelegationPolicy.requireTarget(parent, request.targetProfileName(), target, settings);
     boolean interactive =
         parentContext.interactiveEnabled() && parent.delegation().allowInteraction();
     boolean workspaceAvailable = taskWorkspaceService != null;
+    ToolGrant parentGrant = parentContext.toolGrant();
+    Set<String> callerTools =
+        parentGrant == null ? Set.copyOf(parent.allDeclaredTools()) : parentGrant.directTools();
     DelegationGrant grant =
         DelegationPolicy.resolveGrant(
-            parent, target, rule, request, toolCatalog, interactive, settings, workspaceAvailable);
+            parent,
+            target,
+            rule,
+            request,
+            toolCatalog,
+            interactive,
+            settings,
+            workspaceAvailable,
+            callerTools,
+            nextDepth,
+            effectiveMaxDepth);
     String fingerprint = fingerprint(request, targetName);
     String idempotencyKey =
         (request.idempotencyKey() == null || request.idempotencyKey().isBlank())
             ? "auto-" + fingerprint
             : request.idempotencyKey().trim();
-    return new DispatchPlan(target, grant, interactive, fingerprint, idempotencyKey, null);
+    List<String> chain = new ArrayList<>(existingChain.size() + 2);
+    chain.addAll(existingChain);
+    chain.add(parent.name());
+    chain.add(targetName);
+    return new DispatchPlan(
+        target, grant, interactive, fingerprint, idempotencyKey, null, List.copyOf(chain));
   }
 
   /** 申请并发槽位并执行；槽位不足时把已落库工单收敛为失败终态（零子运行、零额外执行）。 */
@@ -318,6 +365,9 @@ public final class DefaultDelegationServiceImpl
       RunContext parentContext,
       WorkOrderRequest request,
       long remainingBudgetMs) {
+    if (workOrder.mode() == DelegationMode.ASYNC) {
+      return runAsync(workOrder, parentSession, plan, parentContext, request, remainingBudgetMs);
+    }
     try (DelegationQuotaManager.Permit permit =
         quotaManager.acquire(workOrder.parentRunId(), Math.max(0L, remainingBudgetMs))) {
       return execute(
@@ -344,14 +394,110 @@ public final class DefaultDelegationServiceImpl
     }
   }
 
-  /** 派发计划：目标、授权快照、交互能力、幂等标识与（可选）任务工作区。 */
+  /** 异步工单：父线程拿到槽位后立刻返回 RUNNING。槽位与级联关闭都留在子虚拟线程的 finally，不能用 try-with-resources。 */
+  private WorkOrderOutcome runAsync(
+      WorkOrder workOrder,
+      Session parentSession,
+      DispatchPlan plan,
+      RunContext parentContext,
+      WorkOrderRequest request,
+      long remainingBudgetMs) {
+    DelegationQuotaManager.Permit permit =
+        quotaManager.acquire(workOrder.parentRunId(), Math.max(0L, remainingBudgetMs));
+    try {
+      Instant startedAt = clock.instant();
+      ToolGrant childGrant =
+          new ToolGrant(Set.copyOf(plan.grant().effectiveTools()), Set.of(), Set.of(), Set.of());
+      Session childSession =
+          openChildRun(
+              workOrder,
+              parentSession,
+              plan.target(),
+              plan.interactive(),
+              parentContext,
+              childGrant);
+      RunContext childContext = runCoordinator.context(workOrder.childRunId());
+      workOrderStore.markRunning(workOrder.workOrderId(), startedAt, startedAt);
+      AutoCloseable cascade = registerCascade(parentContext, childContext, workOrder);
+      ChildLink link =
+          new ChildLink(workOrder.parentRunId(), workOrder.workOrderId(), plan.interactive());
+      activeChildren.put(workOrder.childRunId(), link);
+      Thread.ofVirtual()
+          .name(CHILD_THREAD_PREFIX + "async-" + childSession.id())
+          .start(
+              () ->
+                  settleAsync(
+                      workOrder,
+                      childSession,
+                      plan,
+                      parentContext,
+                      request,
+                      permit,
+                      cascade,
+                      link));
+      WorkOrder running = workOrderStore.findById(workOrder.workOrderId()).orElse(workOrder);
+      return new WorkOrderOutcome(running, false, "");
+    } catch (RuntimeException error) {
+      permit.close();
+      throw error;
+    }
+  }
+
+  private void settleAsync(
+      WorkOrder workOrder,
+      Session childSession,
+      DispatchPlan plan,
+      RunContext parentContext,
+      WorkOrderRequest request,
+      DelegationQuotaManager.Permit permit,
+      AutoCloseable cascade,
+      ChildLink link) {
+    long childActiveMs = 0L;
+    try {
+      CountDownLatch done = new CountDownLatch(1);
+      AtomicReference<String> reply = new AtomicReference<>("");
+      startChild(
+          childSession,
+          plan.target(),
+          runCoordinator.context(workOrder.childRunId()),
+          childTaskPrompt(request.taskPrompt()),
+          reply,
+          done,
+          plan.workspace());
+      childActiveMs =
+          awaitChild(workOrder.parentRunId(), workOrder.childRunId(), parentContext, done, link);
+      finish(workOrder, childSession, reply.get(), childActiveMs);
+    } catch (RuntimeException error) {
+      LOG.info(
+          "异步工单收敛失败：workOrder={} reason={}",
+          safe(workOrder.workOrderId()),
+          safe(error.getMessage()));
+      workOrderStore.transitionToTerminal(
+          workOrder.workOrderId(),
+          WorkOrderStatus.FAILED,
+          null,
+          truncate(safe(error.getMessage()), ERROR_LIMIT),
+          childActiveMs,
+          null,
+          null,
+          null,
+          clock.instant());
+    } finally {
+      activeChildren.remove(workOrder.childRunId());
+      closeQuietly(cascade);
+      permit.close();
+    }
+  }
+
+  /** 派发计划：目标、授权快照、交互能力、幂等标识、任务工作区与委派链。 */
   private record DispatchPlan(
       Profile target,
       DelegationGrant grant,
       boolean interactive,
       String fingerprint,
       String idempotencyKey,
-      TaskWorkspace workspace) {}
+      TaskWorkspace workspace,
+      List<String> delegationChain) {}
 
   /** 把已分配的工作区绑进授权快照（只读工单传 null，原样返回）。 */
   private DispatchPlan withWorkspace(DispatchPlan plan, TaskWorkspace workspace) {
@@ -377,7 +523,8 @@ public final class DefaultDelegationServiceImpl
         plan.interactive(),
         plan.fingerprint(),
         plan.idempotencyKey(),
-        workspace);
+        workspace,
+        plan.delegationChain());
   }
 
   /** 组装待落库的工单行（CREATED）。子运行 / 子会话标识在此先确定，幂等冲突时零子运行、零额外执行。 */
@@ -421,7 +568,9 @@ public final class DefaultDelegationServiceImpl
         taskInputJson(request.taskPrompt(), taskData),
         List.copyOf(new TreeSet<>(grant.effectiveTools())),
         plan.workspace() == null ? null : plan.workspace().workspaceId(),
-        request.mode() == DelegationMode.ASYNC ? request.asyncBudgetMs() : remainingBudgetMs,
+        request.mode() == DelegationMode.ASYNC
+            ? Math.min(request.asyncBudgetMs(), Math.max(0L, remainingBudgetMs))
+            : remainingBudgetMs,
         WorkOrderStatus.CREATED,
         null,
         null,
@@ -433,7 +582,9 @@ public final class DefaultDelegationServiceImpl
         null,
         null,
         now,
-        continuation == null ? null : continuation.sourceWorkOrderId());
+        continuation == null ? null : continuation.sourceWorkOrderId(),
+        plan.delegationChain(),
+        ExecutionBackendBinding.current());
   }
 
   // ---------------------------------------------------------------- 054 续派
@@ -644,6 +795,10 @@ public final class DefaultDelegationServiceImpl
               parentContext.interactionPolicy()),
           workOrder.childRunId(),
           childGrant);
+      RunContext childContext = runCoordinator.context(workOrder.childRunId());
+      if (childContext != null) {
+        childContext.delegationChain(workOrder.delegationChain());
+      }
       return childSession;
     } catch (RuntimeException error) {
       workOrderStore.transitionToTerminal(
@@ -1117,6 +1272,21 @@ public final class DefaultDelegationServiceImpl
           DelegationRejectionReason.WRITE_REQUIRES_TASK_WORKSPACE,
           "写工单必须绑定 025 任务工作区，但父会话 / 父运行都没有可信属主，无法确定工作区所有权");
     }
+    boolean crossAgentWrite =
+        hasWriteTools && !plan.grant().parentProfileName().equals(plan.grant().targetProfileName());
+    TaskWorkspaceType type =
+        crossAgentWrite ? TaskWorkspaceType.GIT_WORKTREE : TaskWorkspaceType.DIRECTORY;
+    Path sourceRepo = null;
+    String baseRef = null;
+    if (crossAgentWrite) {
+      sourceRepo = crossAgentSource();
+      if (sourceRepo == null) {
+        throw new DelegationConflictException(
+            DelegationRejectionReason.WRITE_REQUIRES_TASK_WORKSPACE,
+            "跨 Agent 写工单必须绑定 Git worktree，但没有可用的源仓库");
+      }
+      baseRef = "HEAD";
+    }
     // 工作区标识直接复用工单标识（一对一）：WorkOrderIds 产出固定 35 字符的 [a-z0-9_] 串，
     // 天然满足 025 的 workspaceId 契约；不做截断——截断后的碰撞会静默指向别人的目录。
     return taskWorkspaceService.createOrBind(
@@ -1125,10 +1295,19 @@ public final class DefaultDelegationServiceImpl
             workOrderId,
             childRunId,
             parentSession.id(),
-            TaskWorkspaceType.DIRECTORY,
-            null,
-            null),
+            type,
+            sourceRepo == null ? null : sourceRepo.toString(),
+            baseRef),
         owner);
+  }
+
+  /** 跨 Agent 写工单的源仓库：活动工作区优先，否则用装配期注入的路径。没有则拒绝，不回落宿主目录。 */
+  private Path crossAgentSource() {
+    TaskWorkspace active = TaskWorkspaceContext.current();
+    if (active != null && active.sourceRepoPath() != null) {
+      return active.sourceRepoPath();
+    }
+    return crossAgentGitSource;
   }
 
   /**

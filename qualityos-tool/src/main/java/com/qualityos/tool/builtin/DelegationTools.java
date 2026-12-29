@@ -33,6 +33,14 @@ public class DelegationTools {
 
   private static final ObjectMapper MAPPER = new ObjectMapper();
 
+  private static final String MODE_SYNC = "SYNC";
+
+  private static final String MODE_SYNC_LOWER = "sync";
+
+  private static final String MODE_ASYNC = "ASYNC";
+
+  private static final String MODE_ASYNC_LOWER = "async";
+
   private final DelegationService delegationService;
 
   @SuppressFBWarnings(
@@ -42,18 +50,38 @@ public class DelegationTools {
     this.delegationService = delegationService;
   }
 
-  /** 把一项只读任务交给受控子运行并同步等待结果。 */
+  /** 既有 6 参调用点：模式与预算留空，等价于同步工单。不是 {@code @Tool}，模型只看见 8 参入口。 */
+  public String delegateTask(
+      String taskTitle,
+      String taskPrompt,
+      String idempotencyKey,
+      String targetProfileName,
+      List<String> requestedTools,
+      String sourceWorkOrderId) {
+    return delegateTask(
+        taskTitle,
+        taskPrompt,
+        idempotencyKey,
+        targetProfileName,
+        requestedTools,
+        sourceWorkOrderId,
+        null,
+        null);
+  }
+
+  /** 把一项任务交给受控子运行。{@code mode} 留空为同步；{@code ASYNC} 需要全局与 Profile 同时放行。 */
   @Tool(
       name = "delegate_task",
       description =
-          "把一项只读调查任务交给受控子运行并同步等待结果摘要；子会话与子运行独立、权限为三方交集且只读，"
+          "把一项调查任务交给受控子运行。默认同步等待结果摘要；mode=ASYNC 时在预算内异步执行并立即返回 RUNNING。"
+              + "子会话与子运行独立、权限为调用方、目标与委派白名单的交集，"
               + "重复提交同一 idempotency_key 不会产生第二个子运行。"
               + "子运行会按「## 结论 / ## 依据 / ## 未验证项」三段回传：结论是可执行的判断，"
               + "依据带 `路径:行号` 或引用片段，未验证项列出没做过或需人工复核的事项；"
               + "主 Agent 应据依据自行回查源文件后再引用结论，依据为「未提供」时应先补查而不是直接采信。"
               + "需要就同一批材料继续追问时，把上一张 COMPLETED 的只读工单编号填进 sourceWorkOrderId："
               + "新工单在同一子会话上追加，复用它的历史，天然看到上一轮的材料与结论"
-              + "（首版只允许同一主会话、同一主体、只读且已完成的来源工单）")
+              + "（只允许同一主会话、同一主体、只读且已完成的来源工单）")
   @ToolAttributes(readOnly = false, parallelizable = false, sideEffectClass = SideEffectClass.WRITE)
   public String delegateTask(
       @ToolParam(required = true, description = "工单标题（≤255 字符）") String taskTitle,
@@ -63,8 +91,10 @@ public class DelegationTools {
           String targetProfileName,
       @ToolParam(required = false, description = "本次工单请求授权的工具名；留空取父方可委派池")
           List<String> requestedTools,
-      @ToolParam(required = false, description = "续派来源工单编号；留空表示新开工单。首版仅限同一主会话的已完成只读工单")
-          String sourceWorkOrderId) {
+      @ToolParam(required = false, description = "续派来源工单编号；留空表示新开工单。仅限同一主会话的已完成只读工单")
+          String sourceWorkOrderId,
+      @ToolParam(required = false, description = "SYNC 或 ASYNC；留空为 SYNC") String mode,
+      @ToolParam(required = false, description = "异步工单预算毫秒；SYNC 忽略") Long asyncBudgetMs) {
     requireRunContext();
     if (taskPrompt == null || taskPrompt.isBlank()) {
       throw new IllegalArgumentException("taskPrompt 不能为空");
@@ -73,12 +103,12 @@ public class DelegationTools {
         new WorkOrderRequest(
             idempotencyKey,
             targetProfileName,
-            DelegationMode.SYNC,
+            parseMode(mode),
             taskTitle,
             taskPrompt,
             Map.of(),
             requestedTools == null ? Set.of() : Set.copyOf(requestedTools),
-            null,
+            asyncBudgetMs,
             sourceWorkOrderId);
     WorkOrderOutcome outcome = delegationService.dispatch(request);
     return renderOutcome(outcome);
@@ -106,9 +136,28 @@ public class DelegationTools {
     if (context == null) {
       throw new IllegalStateException("委派工具只能在运行上下文内使用");
     }
-    if (context.parentRunId() != null) {
-      throw new IllegalStateException("首版只支持 1 层子工单，子运行不得再委派");
+  }
+
+  /** 不使用 {@code toLowerCase}：只认 SYNC / sync 与 ASYNC / async。 */
+  private static DelegationMode parseMode(String mode) {
+    if (mode == null || mode.isBlank()) {
+      return DelegationMode.SYNC;
     }
+    if (isSyncMode(mode)) {
+      return DelegationMode.SYNC;
+    }
+    if (isAsyncMode(mode)) {
+      return DelegationMode.ASYNC;
+    }
+    throw new IllegalArgumentException("mode 只能是 SYNC 或 ASYNC");
+  }
+
+  private static boolean isSyncMode(String mode) {
+    return MODE_SYNC.equals(mode) || MODE_SYNC_LOWER.equals(mode);
+  }
+
+  private static boolean isAsyncMode(String mode) {
+    return MODE_ASYNC.equals(mode) || MODE_ASYNC_LOWER.equals(mode);
   }
 
   private static String renderOutcome(WorkOrderOutcome outcome) {

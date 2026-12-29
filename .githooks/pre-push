@@ -1,8 +1,10 @@
-#!/usr/bin/env bash
-# QualityOS 推送前门禁：全量质量检查（跳过测试求快；CI 会再跑带测试的完整 verify）。
-# 启用一次：git config core.hooksPath .githooks
-# 紧急跳过：SKIP_QUALITYOS_HOOKS=1 git push ...
-set -euo pipefail
+#!/bin/sh
+# QualityOS pre-push gate. Git for Windows must run this with its own sh.
+# Skip: SKIP_QUALITYOS_HOOKS=1 git push
+set -eu
+if set -o pipefail 2>/dev/null; then
+  :
+fi
 [ "${SKIP_QUALITYOS_HOOKS:-0}" = "1" ] && exit 0
 
 cd "$(git rev-parse --show-toplevel)"
