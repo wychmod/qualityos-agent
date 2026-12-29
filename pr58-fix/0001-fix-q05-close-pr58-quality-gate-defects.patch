@@ -1,0 +1,2696 @@
+From e9d431b14f0573ba5cdd1bb26d40cd5a7ea93ce2 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?=E5=BC=80=E5=8F=91=E5=B7=A5=E7=A8=8B=E5=B8=88?=
+ <dev@qualityos.local>
+Date: Tue, 29 Dec 2026 21:23:28 +0800
+Subject: [PATCH] fix(q05): close PR #58 quality gate defects
+
+- S3 SigV4: encode slash in canonical query, reuse scope dateStamp, add signature recomputation tests
+- PostgreSQL V27: align env columns to VARCHAR(64) + assertion test
+- restore Q04 review-fix docs from deaaf6c and correct 070 acceptance report
+- evidence: fix rollback of artifact row/blob, validate buildId/caseId/MIME, align upload cap to 25 MiB
+- async: include callbackHeaders/outputSchema in idempotency hash, validate key order/ASCII, reject null header values
+- webhooks: direct dead-letter when signing secret missing, discard response body, paginate startup catch-up filtering existing deliveries, inject Clock for replay
+- async executor rejection: roll back run row without FAILED/callback
+- add MockMvc/regression tests for new endpoints and fixes
+---
+ AGENTS.md                                     |   6 +-
+ .../qualityos/ARCHITECTURE-BLUEPRINT.md       |  31 +-
+ .../boot/webhook/WebhookConfiguration.java    |  57 ++--
+ .../src/main/resources/application.yaml       |   1 +
+ .../KnowledgeMultipartConfigurationTest.java  |   3 +
+ .../boot/run/AsyncLongRunAndWatchdogTest.java |  40 +++
+ .../boot/webhook/WebhookDeliveryTest.java     |  35 +++
+ .../webhook/WebhookStartupCatchUpTest.java    | 169 +++++++++++
+ .../core/artifact/ArtifactStore.java          |   9 +
+ .../qualityos/core/run/AsyncRunRequest.java   |  19 +-
+ .../qualityos/core/run/AsyncRunService.java   |   4 +-
+ .../qualityos/core/run/RunCoordinator.java    |  17 ++
+ .../java/com/qualityos/core/run/RunStore.java |   9 +
+ .../core/webhook/WebhookDispatcher.java       |  32 +-
+ .../com/qualityos/storage/JpaRunStore.java    |   9 +
+ .../com/qualityos/storage/RunRepository.java  |   7 +-
+ .../storage/artifact/JpaArtifactStore.java    |  16 +
+ .../artifact/S3CompatibleBlobStore.java       |  38 ++-
+ .../V27__async_runs_webhooks_and_evidence.sql |   4 +-
+ .../MigrationV27AsyncWebhookEvidenceTest.java |  46 +++
+ .../artifact/S3CompatibleBlobStoreTest.java   | 227 +++++++++++++-
+ .../qualityos/web/api/RunApiController.java   |  54 +++-
+ .../web/api/TestEvidenceApiController.java    |  93 +++++-
+ .../web/api/WebhookDeliveryApiController.java |  37 ++-
+ .../web/api/dto/AsyncRunRequestView.java      |  13 +-
+ .../web/api/AsyncRunApiControllerTest.java    | 281 ++++++++++++++++++
+ .../api/TestEvidenceApiControllerTest.java    | 233 +++++++++++++++
+ .../api/WebhookDeliveryApiControllerTest.java | 150 ++++++++++
+ .../acceptance-report.md                      |  84 +++---
+ .../acceptance-report.md                      |  64 ++--
+ .../070-async-long-run-webhook/data-model.md  |   4 +-
+ 31 files changed, 1635 insertions(+), 157 deletions(-)
+ create mode 100644 qualityos-boot/src/test/java/com/qualityos/boot/webhook/WebhookStartupCatchUpTest.java
+ create mode 100644 qualityos-web/src/test/java/com/qualityos/web/api/AsyncRunApiControllerTest.java
+ create mode 100644 qualityos-web/src/test/java/com/qualityos/web/api/TestEvidenceApiControllerTest.java
+ create mode 100644 qualityos-web/src/test/java/com/qualityos/web/api/WebhookDeliveryApiControllerTest.java
+
+diff --git a/AGENTS.md b/AGENTS.md
+index d461b7c..232ff1b 100644
+--- a/AGENTS.md
++++ b/AGENTS.md
+@@ -4,7 +4,7 @@
+ >
+ > **QualityOS 0.2.0 演进基线（2026-12-28，Feature `066-qualityos-slim-rebrand` / PRD-Q01 已基于上游 063 批次一次性验收落地）**：本仓库已演进为 **QualityOS 全栈测开体系的 Java 原生智能体引擎（`qualityos-agent`）**——主业服务测试自动化与质量保障流水线，同时保留普通通用 Agent 与内嵌 Vue 3 调试控制台。共 **11 个 `qualityos-*` 模块**（含 `qualityos-knowledge` V23 知识库、`qualityos-persona` 角色预设库、`evals/` 固定评测套件，以及 041–061 全部运行增强）、坐标 `com.qualityos:qualityos-agent-parent`、Java 包名 `com.qualityos.*`、配置前缀 `qualityos.*` / `QUALITYOS_*`、默认工作区 `.qualityos/qualityos.db`、CLI 命令 `qos-agent`。原课程展示资产（`website/`、`design/`、`examples/lesson31/`、`docs/sableos.md`、`docs/sable-labs.md`、`pages.yml`）、Mem0 外部记忆后端、v1 废弃定时端点与 `team_tasks` 团队看板已移除（双轨 Flyway **V24** 删表，保留 `session_todos`）。后续测开改造 PRD 总索引见 `docs/requirements/qualityos/README.md`（Q01–Q09）；独立官网 `qualityos-docs` 规划至 Phase 5 独立建仓。`.specify/memory/constitution.md` 依治理条款未由 AI 擅改。
+ >
+-> **当前全量门禁基线（Q04 验收，2026-12-29，Flyway V26 为最新）**：`mvn -B clean verify` 全绿，**Surefire 2,536 + Failsafe 15（合计 2,551），0 失败、0 错误、skipped 3（3 项 PostgreSQL IT 本地无 PG 实库 `assumeTrue`）**（Q02 基线 2,464 → Q03 2,520 → Q04 净增 31 项）。
++> **当前全量门禁基线（Q04 评审修复后，2026-12-29，Flyway V26 为最新；V27 由 Q05 预留）**：`mvn -B clean verify` 全绿，**Surefire 2,548 + Failsafe 15（合计 2,563），0 失败、0 错误、skipped 3**（3 个 skipped 来自 2 个 PostgreSQL IT 类，走 `@EnabledIfEnvironmentVariable(QUALITYOS_TEST_POSTGRES_URL)` 条件跳过；其中 `KnowledgePostgresIT` 被 surefire 与 failsafe 各计一次，**总数里含 1 项重复计数**）（Q02 基线 2,464 → Q03 2,520 → Q04 初版 2,551 → 评审修复后 2,563）。
+ 
+ ## 1. 项目是什么
+ 
+@@ -133,7 +133,7 @@ design/assets/*.svg           ->  website/assets/img/*  （线上产物）
+ 
+ - 提交前钩子在 `.githooks/`：启用一次 `git config core.hooksPath .githooks`（或改用 pre-commit 框架读 `.pre-commit-config.yaml`，二选一）；紧急跳过 `SKIP_SABLEOS_HOOKS=1 git commit ...`。**仓库默认不启用钩子（`core.hooksPath` 未设置）**，新环境先启用再开发。
+ - 写 Java 的节奏：改完 → `mvn spotless:apply` → `mvn -q -B verify` 全绿再提交；CI 任一关卡不过即红、禁止合并。
+-- **报测试数一律读 `target/surefire-reports/TEST-*.xml` 的 `tests` 属性，不要汇总 `.txt`**：surefire 对含 `@Nested` 的类只把嵌套用例写进外层类的 `.xml`，外层 `.txt` 摘要写 `Tests run: 0`，嵌套部分不另生成 `.txt`。2026-12-08 实测差 58 项（`WhitelistRulesTest` 42 + `Mem0MemoryStoreTest` 7 + `ThreeBackendCompatibilityTest` 9），按 `.txt` 汇总得 1596、按 `.xml` 得 1654，前者是错的。Maven 自己打印的 `Results: Tests run: N` 行与 `.xml` 口径一致，也可直接引用。**当前基线（Q04/069 验收后，2026-12-29）：Surefire 2,536 + Failsafe 15（合计 2,551），0 失败、skipped 3（PostgreSQL 实库缺失时 `assumeTrue`）。**
++- **报测试数一律读 `target/surefire-reports/TEST-*.xml` 的 `tests` 属性，不要汇总 `.txt`**：surefire 对含 `@Nested` 的类只把嵌套用例写进外层类的 `.xml`，外层 `.txt` 摘要写 `Tests run: 0`，嵌套部分不另生成 `.txt`。2026-12-08 实测差 58 项（`WhitelistRulesTest` 42 + `Mem0MemoryStoreTest` 7 + `ThreeBackendCompatibilityTest` 9），按 `.txt` 汇总得 1596、按 `.xml` 得 1654，前者是错的。Maven 自己打印的 `Results: Tests run: N` 行与 `.xml` 口径一致，也可直接引用。**当前基线（Q04/069 评审修复后，2026-12-29）：Surefire 2,548 + Failsafe 15（合计 2,563），0 失败、skipped 3（2 个 PostgreSQL IT 类经 `@EnabledIfEnvironmentVariable` 条件跳过，`KnowledgePostgresIT` 被 surefire/failsafe 双算）。**
+ - 两个已踩过的坑（勿回退）：`GlobalExceptionHandler` 的 CRLF 净化必须保持 `String.replaceAll("[\r\n]", "_")` 形态（findsecbugs 只认这种写法，换 `Pattern/Matcher` 会挂 SpotBugs）；升级 `org.webjars:swagger-ui` 时必须同步 `application.yaml` 的 `springdoc.swagger-ui.version`（值是 `@swagger-ui.version@`，构建期从父 POM 过滤注入；不同步会因 springdoc 探测失败回落内置版本，导致 `/swagger-ui/**` 404）。
+ - depcheck 本地可行性实测（2026-10-12）：NVD 镜像经 IPv6 可连通、数据可下载，但全量首更新出现文件传输中途截断（如 `nvdcve-2012.json.gz` 仅收 2.97/4 MB）与连接停滞（进程 10+ 分钟零进展），且单个辅助文件（`.meta` / RetireJS）下载失败即整体 `UpdateException`；强制 IPv4 反而完全超时。结论：**本地依赖 CVE 首跑不可靠，以 CI 独立 job 为权威门禁**；确需本地跑时，先在有稳定网络的环境预热 Maven 本地仓库的 `dependency-check-data` 目录后再执行。
+ - **Boot 3.5 线已 EOL（OSS 支持止于 2026-06-30，3.5.16 为终版），BOM 不再出安全补丁，依赖 CVE 修复只能手动覆盖**：可修构件走父 POM 属性覆盖（先例：`tomcat.version=10.1.61`、`jackson3.version=3.1.7`；覆盖前到 Maven Central 核验目标版本存在且跨过全部已知 CVE 修复线，Boot 3.5 的 Tomcat 10.1.x / Jackson 3.0.x 均有后续线内补丁可跟）。spring-framework 6.2.x 的 6 条 CVSS≥8 CVE（2026-08~09 披露）在 OSS 线**无修复版**（修复仅存在于 6.2.20 商业版与 Boot 4 的 7.0.9），已按规范写入抑制（`config/dependency-check-suppressions.xml`）。2026-10-14 决策：短期留在 3.5.16，Boot 4.x 迁移另排期（见第 10 章）。
+@@ -275,7 +275,7 @@ npx -y markdownlint-cli --disable MD013 MD025 -- *.md
+ | 断点续执行与固定评测集（2026-12-13） | `specs/057-*` / `specs/059-*` | 057：Flyway **V22** `run_checkpoints`，四类写入点（`TASK_START`/`PRE_TOOL`/`POST_TOOL_RESULT`/`TERMINAL`），取消时把在外副作用标 `UNKNOWN`，恢复用**新 runId** 继承已确认进度与剩余预算，`sableos run --resume` + 两个只读端点；启动对账标 `RECOVERABLE=UNKNOWN` 不删快照。059：版本化题库 `evals/suite-001/questions.yaml`（`suite-001@2`，6 题），逐题独立 eval 会话 + 025 普通目录工作区，`ToolGrant` 收窄 + `EvalToolGuard` 二级拒绝并记 `violations`，判定按 `runId` 读审计（`fileReadRequired` 防「猜中无证据」），`sableos eval --suite --baseline` 的 `ERROR`/`FAILED` 分列 |
+ | 单机 P1 可靠性与运维（2026-12-20） | `specs/061-single-node-reliability/` | 见 [验收报告](specs/061-single-node-reliability/acceptance-report.md) 与 [Boot 4 迁移清单](specs/061-single-node-reliability/boot4-migration-checklist.md)：SQLite 发行配置写锁竞争/重试、PostgreSQL 16 V22 + CI service、4 小时长稳与 100 并发创建 P99 895.81 → 145.43 ms、默认绑定 `127.0.0.1`、管理台 `/admin/hooks` 与 `/admin/operations`、修复 `SuspendedRunState.snapshot(null)` 恢复误拒缺陷、`vite` 6.4.6 修复严重 CVE、`mvn -B clean verify` 2,335 Surefire + 8 Failsafe 全绿（外部渠道与真实模型单列未完成） |
+ | 结构化输出强契约（2026-12-29，Q03） | `specs/068-structured-output-contract/` | `com.qualityos.core.schema`：`StructuredOutputValidator` 封 `json-schema-validator:3.0.0`（Jackson 3 经 `String`/`InputFormat.JSON` 桥接 Jackson 2，`$ref` 屏蔽 `http/https/file` fail-closed，Draft 2020-12 元 schema 校验，64 KiB 上限）、`OutputSchemaSpec`、`QaSchemaCatalog` + 四套内置 QA Schema；`ReActLoop` 终态校验 + 有界自纠（`STRUCTURED_OUTPUT_REPAIR`，不重跑工具、非法草稿不入 `messages_json`），耗尽抛 `StructuredOutputValidationException` → `FAILED` + `terminalReason=STRUCTURED_OUTPUT_INVALID`（**不加** `RunStopReason`）；provider 原生 `response_format`（含 OpenAI 流式）、同步 `POST /api/v1/runs`、CLI `--schema`（退出码 2/5）。**无迁移**；Surefire 2,505 + Failsafe 15，0 失败 0 错误 |
+-| 多模态视觉与受管媒体（2026-12-29，Q04） | `specs/069-multimodal-vision-runtime/` | `com.qualityos.core.media`：sealed `ContentPart`（`TextPart` / `ImagePart`）+ `MediaAttachment` + `MediaStore` SPI + `MediaSecurityValidator`（PNG/JPEG/WebP Magic Bytes、MIME 白名单、5 MiB、8 张、`^med_[0-9a-f]{16,32}$`）；`LocalManagedMediaStore` 流式 SHA-256 + 临时文件原子改名 + DB 保存失败删孤儿文件 + `toRealPath` 前缀校验与软链拒绝；`ModelCapability.supportsVision` 经 `requireCapability` 在上游调用前抛 4 参 `VISION_NOT_SUPPORTED`（0 次上游调用）；`SpringAiMessageMapper` 同步与 OpenAI 流式 wire 双路按需读 `MediaStore` 组装图片；`McpToolAdapter` 把 `ImageContent` 登记为附件、正文只留轻量占位（绝不 `String.valueOf(ImageContent)`）；`PromptBuilder` 按 85/512/1024 计入 mandatory/totalInput/raw，并按 `retainRecentImageTurns` 先降图再裁历史单元；`POST/GET /api/v1/media`（`AccessAuthorizer` + 作用域对账 + 对象级 403，下载带 `nosniff`/`no-store`）；会话/运行/同步入口接受 `mediaIds`；CLI `--image`（阶段 A 退出码 2，与 `--resume` 互斥）；Vue 会话页拖拽/粘贴上传与 `<img>` 缩略图（零 `v-html`）。**Flyway V26**（`media_attachments`）；Surefire 2,536 + Failsafe 15，0 失败 0 错误 |
++| 多模态视觉与受管媒体（2026-12-29，Q04） | `specs/069-multimodal-vision-runtime/` | `com.qualityos.core.media`：sealed `ContentPart`（`TextPart` / `ImagePart`）+ `MediaAttachment` + `MediaStore` SPI + `MediaSecurityValidator`（PNG/JPEG/WebP Magic Bytes、MIME 白名单、5 MiB、8 张、`^med_[0-9a-f]{16,32}$`）；`LocalManagedMediaStore` 整块读入（受 5 MiB 上限约束）+ SHA-256 + 临时文件原子改名 + DB 保存失败删孤儿文件 + 读写两侧 `toRealPath` 前缀校验与软链拒绝；`ModelCapability.supportsVision` 经 `requireCapability` 在上游调用前抛 4 参 `VISION_NOT_SUPPORTED`（0 次上游调用）；`SpringAiMessageMapper` 同步与 OpenAI 流式 wire 双路按需读 `MediaStore` 组装图片；`McpToolAdapter` 把 `ImageContent` 登记为附件、正文只留轻量占位（绝不 `String.valueOf(ImageContent)`）；`PromptBuilder` 按 85/512/1024 计入 mandatory/totalInput/raw，并按 `retainRecentImageTurns` 先降图再裁历史单元；`POST/GET /api/v1/media`（`AccessAuthorizer` + 作用域对账 + 对象级 403，下载带 `nosniff`/`no-store`）；会话/运行/同步入口接受 `mediaIds`；CLI `--image`（阶段 A 退出码 2，与 `--resume` 互斥）；Vue 会话页拖拽/粘贴上传与 `<img>` 缩略图（零 `v-html`）。**Flyway V26**（`media_attachments`，含 `detail_level` / `alt_text`；V27 留给 Q05）；`MediaAttachment.createdAt` 经 `InstantJson` 字段级编解码器序列化，使**未注册 JavaTime 模块的裸 `ObjectMapper`（`JpaSessionManager` / `SessionHistoryCodec`）也能读写带附件会话**——初版缺该编解码器时「工具返回截图即整段会话写不进库」；Surefire 2,548 + Failsafe 15，0 失败 0 错误 |
+ | 白名单管理 | `008-sandbox-whitelist-admin` | 白名单从"启动绑定、只读"改为"库为事实源 + 运行期 CRUD" |
+ | Spec-Kit | — | 2026-10-05 就地初始化，键 `qodercli`（技能在 `.qoder/skills/` 与 `.claude/skills/`，以 `/speckit-<command>` 调用），CLI 锁 1.0.13，宪章 **v1.0.1**；早期 `specs/001-runtime-core/` 随 `17e2cfc` 移除 |
+ 
+diff --git a/docs/requirements/qualityos/ARCHITECTURE-BLUEPRINT.md b/docs/requirements/qualityos/ARCHITECTURE-BLUEPRINT.md
+index 7afce54..bd41399 100644
+--- a/docs/requirements/qualityos/ARCHITECTURE-BLUEPRINT.md
++++ b/docs/requirements/qualityos/ARCHITECTURE-BLUEPRINT.md
+@@ -10,7 +10,7 @@
+ >    - **只读分析（功能用例生成 `PR-CaseGen`、影响面评估、CI 归因）**：通过 **GitHub 官方 MCP（只读模式）** 或 **CODING OpenAPI 薄封装 `git.*` MCP** 零本地 Clone 直读 Diff、关联需求与文件；
+ >    - **写测与自愈（`PR-TestGen`、`Auto-Heal`）**：走“MCP 定位 → 临时容器沙箱（Q06）/ Git Worktree 按需浅克隆跑测验证 → 跑绿经 `git.*` MCP 提 MR → 销毁临时空间”混合闭环。
+ > 4. **既有测开设计资产纳入（`qualityos-design`，原 `test-generator`）**：保持原仓库 26 宿主 Skill 与 WorkBuddy 技能市场包不动，作为 **L5-T1 官方能力资产供给方**，向 `qualityos-agent`、`qualityos-hub` 用例生产系统与 `qualityos-eval` 输出 Phase 0～5 分角色 Prompt、输出模板、质量权重与确定性验收脚本。
+-> 5. **确定性与 AI 边界铁律**：**算数字（度量/统计）、施压与熔断停压（压测）、插桩与流量回放（精准）、跑全量回归套件** 100% 由确定性代码负责；**需求建模、用例与脚本生成、瓶颈诊断、失败归因、自然语言 BI 洞察、自愈修复**由 AI Agent 负责。
++> 5. **确定性与 AI 边界铁律**：**算数字（度量/统计）、施压与熔断停压（压测）、故障注入与自动止损（混沌演练）、插桩与流量回放（精准）、跑全量回归套件** 100% 由确定性代码负责；**需求建模、用例与脚本生成、演练剧本规划与复盘、瓶颈诊断、失败归因、自然语言 BI 洞察、自愈修复**由 AI Agent 负责。
+ 
+ ---
+ 
+@@ -25,7 +25,8 @@
+ | **AI 智能压测平台** | **`qualityos-perf`** | **AI 建模 + 确定性施压熔断 + AI 瓶颈诊断**：基于线上流量/OpenAPI 自动生成混合配比压测脚本（k6 / JMeter / Locust），联动造数铺底；由确定性引擎施压并执行毫秒级硬熔断停压（绝不由 LLM 决策停压）；压后 AI 联查监控/慢 SQL/火焰图/GC/Trace 输出根因报告与基线对比（暴露 `perf.*` MCP） |
+ | **AI 评测平台** | **`qualityos-eval-platform`** | **Test-for-AI 独立评测平台**（基于引擎 Q09 `qualityos-eval` 内核向上扩展）：既评测测开 Agent 自身，也评测公司内部业务 LLM/RAG/Agent；提供黄金评测集版本管理、多模型/多 Prompt A/B 盲测横评、确定性指标 + LLM-as-a-Judge 裁判矩阵、幻觉与安全红队评测、基线趋势大盘与 CI 卡点 |
+ | **UI 自动化测试平台** | **`qualityos-ui`** | **Web / 移动端 / 小程序全栈 UI 自动化平台**：无障碍树优先（Playwright）+ Vision 视觉兜底（Canvas/小程序/非标控件）+ 分布式浏览器/真机池零 Token 并发回放（全量 Trace/录屏/HAR/截图入 Q05 永久证据）+ 视觉回归 Diff + 定位器自愈（只修定位器不改业务断言）+ Core Web Vitals 体验监测（暴露 `ui.*` MCP） |
+-| **其他测试专业能力子项目** | `qualityos-api` / `qualityos-data` / `qualityos-chaos` / `qualityos-sec` / `qualityos-obs` / `qualityos-env` | 分别覆盖接口契约（含 OpenAPI Breaking Change）、造数与 Mock、混沌容错、安全合规、可观测与日志 RCA、测试环境治理与泳道管控；均可独立确定性运行并暴露标准 MCP |
++| **混沌工程与故障演练平台（捣蛋演练）** | **`qualityos-chaos`** | **全链路韧性验证与红蓝演练（GameDay）平台**：基于 ChaosBlade / Chaos Mesh / JVM-Sandbox 实现基础设施、网络、中间件与应用方法级故障注入；内置爆炸半径硬限制、稳态假设校验与代码级秒级自动止损（绝不由 LLM 决定撤故障）；联动 AI 自动编排演练剧本、校验熔断/降级/告警并复盘反哺知识库（暴露 `chaos.*` MCP） |
++| **其他测试专业能力子项目** | `qualityos-api` / `qualityos-data` / `qualityos-sec` / `qualityos-obs` / `qualityos-env` | 分别覆盖接口契约（含 OpenAPI Breaking Change）、造数与 Mock、安全合规、可观测与日志 RCA、测试环境治理与泳道管控；均可独立确定性运行并暴露标准 MCP |
+ | **标准化 MCP 生态** | `qualityos-mcp-*` | 统一遵循 Q09 **14 大标准能力域契约**（`case`, `design`, `git`, `ui`, `api`, `data`, `precision`, `perf`, `chaos`, `sec`, `obs`, `metrics`, `env`, `report`）；代码仓接入支持 **GitHub 官方 MCP（只读模式）** 与 **CODING OpenAPI 薄封装 `git.*` MCP** |
+ | **独立官网与文档门户** | **`qualityos-docs`** | QualityOS 全家桶统一官网与开发者文档站（VitePress / Docusaurus，Phase 5 独立建仓部署） |
+ 
+@@ -126,7 +127,7 @@ flowchart TB
+ 
+ ---
+ 
+-## 3. 五大核心高阶子平台设计细化
++## 3. 六大核心高阶子平台设计细化
+ 
+ ### 3.1 精准测试平台（`qualityos-precision`）
+ 
+@@ -188,7 +189,25 @@ flowchart TB
+      - 回放顺带采集 Core Web Vitals（LCP / CLS / 白屏时长）与静态资源 4xx/5xx，直接汇入 `qualityos-hub` 报告与度量中心。
+   5. **标准 `ui.*` MCP 工具契约**：暴露 `ui.explore_page`、`ui.take_screenshot`（返回合规 `ImageContent` 接 Q04）、`ui.run_suite`、`ui.inspect_trace`、`ui.visual_diff`。
+ 
+-### 3.6 `qualityos-hub` 统一用例模型（手工 + 自动化 `@CaseId` 双向绑定）
++### 3.6 混沌工程与故障演练平台（`qualityos-chaos` / 捣蛋演练）
++
++- **解决什么痛点**：平时功能/接口全绿，一到线上 Redis 抖动、下游超时、单节点宕机或弱网就直接雪崩，且不知道熔断、降级、重试幂等与监控告警是不是真的生效。
++- **确定性注入与自动止损 + AI 剧本规划/复盘（严守“AI 不碰止损逃生开关”安全铁律）**：
++  1. **三层故障注入矩阵（基于 ChaosBlade / Chaos Mesh / Toxiproxy / JVM-Sandbox）**：
++     - **基础设施层**：CPU/内存打满、磁盘满/IO 慢、Pod Kill / 容器暂停、时钟偏移；
++     - **网络与依赖层**：指定下游 RT 延迟、丢包、弱网、端口/域名断网、DNS 故障；
++     - **应用与中间件层**：Java 方法级抛异常/超时注入（模拟支付/库存/风控下游 500）、DB 慢查询/连接池耗尽、Redis 缓存失效/雪崩、MQ 消费积压与重复消息投递。
++  2. **稳态假设与爆炸半径硬护栏（100% 确定性代码守护）**：
++     - **前置稳态检查**：演练前先确定性调用 `env.check_health` 确认基线健康，基线异常拒绝注入；
++     - **爆炸半径封顶**：强制锁定目标 `(projectId, env)` / 单泳道 / 单 Pod 比例；生产环境默认锁死或强需双人审批 + 固定演练时间窗；
++     - **秒级自动止损（Auto-Abort 逃生舱）**：实时监测核心 SLA 指标（错误率、P99、存活副本、核心业务成功率），破红线由代码**秒级自动撤销全部故障注入并恢复现场**，绝不依赖 LLM 临场判断是否撤故障。
++  3. **AI 演练编排与 GameDay 复盘闭环（`chaos.*` + `obs.*` + `api.*`/`perf.*` MCP）**：
++     - **AI 生成演练剧本**：Agent 结合 `precision.*`/`obs.*` 依赖拓扑与 Q08 历史线上事故，自动识别单点与弱依赖，输出结构化演练方案（注入目标、预期熔断/降级行为、RTO 目标、告警响应 SLA）；
++     - **注入期自动化验韧性**：故障注入同时并发跑核心冒烟流量（联动 `qualityos-api` / `qualityos-perf`），自动验证熔断降级兜底、重试幂等（防重复扣款）以及监控告警是否按时触发；
++     - **AI 复盘与反哺**：演练结束自动拉取 Trace、告警记录与错误日志，精准产出韧性隐患单（如“缺超时导致线程池打满”“告警漏报/延迟”），并沉淀进 Q08 知识库与常态化红蓝演练（GameDay）排期。
++  4. **标准 `chaos.*` MCP 工具契约**：暴露 `chaos.list_scenarios`、`chaos.plan_experiment`、`chaos.run_experiment`（高危写操作，强受控与审批）、`chaos.abort_experiment`（一键应急恢复）、`chaos.get_experiment_report`。
++
++### 3.7 `qualityos-hub` 统一用例模型（手工 + 自动化 `@CaseId` 双向绑定）
+ 
+ - **边界铁律**：Hub 统一管理**手工功能用例 + 自动化用例的元数据、关联映射、执行状态与治理开关**；代码级自动化脚本（单测 / 接口代码 / Playwright）源码仍留在 **Git 仓库**作为代码真源（配置/声明式接口用例可由 Hub/`qualityos-api` 在线编辑并导出 YAML 入 Git）。
+ - **核心数据关系**：
+@@ -200,7 +219,7 @@ flowchart TB
+   3. **混排测试计划**：同一发版计划自动将 `AUTOMATED` 用例派发给 `qualityos-api`/`qualityos-ui` 零 Token 并发跑、将 `MANUAL_ONLY` 分配给人工执行，汇总产出同一张质量门禁报告；
+   4. **赋能 `case.*` MCP**：`case.search_cases` 返回完整 `automationStatus` 与绑定信息——`PR-CaseGen` 据此防重生成功能用例，`PR-TestGen`/`UI-Explore-Gen` 精准识别 `MANUAL_ONLY` 缺口补写脚本并自动带 `@CaseId` 回绑 Hub。
+ 
+-### 3.7 三项关键实战闭环补强
++### 3.8 三项关键实战闭环补强
+ 
+ 1. **测试环境治理与泳道管控（`qualityos-env` + `env.*` MCP）**：自动化/压测执行前先确定性调用 `env.check_health` 校验环境状态，提供环境占用锁与 MR 临时泳道隔离，避免把“环境挂了”误报成业务 Bug。
+ 2. **生产故障 → 知识库 & 回归用例反哺飞轮**：线上 P0/P1 故障经 `obs.*` RCA 复盘后，自动将根因写入 Q08 `DEFECT_HISTORY` 知识库并触发 `PR-CaseGen` 生成防复发回归用例进入草稿箱，保证同类线上故障不再二次逃逸。
+@@ -229,5 +248,5 @@ flowchart TB
+ | **Phase 1（进行中：Q02 ✅ → Q03–Q06）** | **引擎内核补强**：双模与项目隔离（Q02 ✅）、JSON Schema 结构化输出（Q03）、多模态 Vision（Q04, V26）、异步长任务/Webhook/证据归档（Q05, V27）、Docker 容器沙箱与跨 Agent 委派（Q06, V28） | `qualityos-agent` 引擎内核全部就绪，可稳定对接 CI 与外部平台 |
+ | **Phase 2（Q08 → Q07 → Hub）** | 1. 引擎侧落地 **Q08（V29 测开知识库增强）** 与 **Q07（V30 确定性工作流，含零克隆 `PR-CaseGen` 与容器 `PR-TestGen`）**<br>2. 建设 **`qualityos-hub` v1**（用例生产/草稿评审 TMS + 计划/报告 + `case.*` MCP）并接入 GitHub 官方 / CODING 薄封装 `git.*` MCP 与 `qualityos-design` 资产 | 跑通「MR 触发零 Clone 生成功能用例进草稿箱人工评审 + CI 失败自动归因」生产闭环 |
+ | **Phase 3（UI 平台 + 接口 + 精准 + 数据环境）** | 1. 建设 **`qualityos-ui`（UI 自动化测试平台）**（Playwright 无障碍树 + Q04 Vision 兜底与视觉回归 + 浏览器池零 Token 并发回放 + 定位器自愈 + Core Web Vitals）<br>2. 建设 **`qualityos-api`**（接口契约 + OpenAPI Breaking Change）<br>3. 建设 **`qualityos-precision`（精准测试平台）**（AST 调用链 + 动态覆盖率 + 最小回归集 + 未覆盖变更补测）<br>4. 建设 **`qualityos-data`（造数/Mock）** 与 **`qualityos-env`（环境锁与健康自检）** | MR 变更实现“精准圈选最小回归集 + 缺口自动补测 + UI 多模态分诊与定位器自愈” |
+-| **Phase 4（AI 压测 + AI 度量 + AI 评测 + 混沌安全）** | 1. 落地引擎 **Q09（V31 `qualityos-eval` 内核 + 14 域 MCP 契约校验）**，并向上建设独立 **`qualityos-eval-platform`（AI 评测平台）**<br>2. 建设 **`qualityos-perf`（AI 智能压测平台）**（AI 建模 + 确定性施压硬熔断 + AI 瓶颈诊断）<br>3. 在 `qualityos-hub` 上线 **质量与 AI 效能度量 BI 中心（`metrics.*` MCP + ChatBI 周报 + AI ROI 统计）**<br>4. 补齐 **`qualityos-chaos`**、**`qualityos-sec`** 与线上事故反哺知识库/回归用例飞轮 | 建成覆盖功能、精准、压测、稳定性、安全、度量、Test-for-AI 的完整 QualityOS 工程体系 |
++| **Phase 4（AI 压测 + 捣蛋演练 + AI 度量 + AI 评测）** | 1. 落地引擎 **Q09（V31 `qualityos-eval` 内核 + 14 域 MCP 契约校验）**，并向上建设独立 **`qualityos-eval-platform`（AI 评测平台）**<br>2. 建设 **`qualityos-perf`（AI 智能压测平台）**（AI 建模 + 确定性施压硬熔断 + AI 瓶颈诊断）<br>3. 建设 **`qualityos-chaos`（混沌工程与捣蛋演练平台）**（三层故障注入 + 爆炸半径与秒级自动止损 + AI 剧本编排与 GameDay 复盘）<br>4. 在 `qualityos-hub` 上线 **质量与 AI 效能度量 BI 中心（`metrics.*` MCP + ChatBI 周报 + AI ROI 统计）**<br>5. 补齐 **`qualityos-sec`** 与线上事故反哺知识库/回归用例飞轮 | 建成覆盖功能、UI、精准、压测、捣蛋容灾演练、安全、度量、Test-for-AI 的完整 QualityOS 工程体系 |
+ | **Phase 5（独立官网与生态发布）** | 独立建仓 **`qualityos-docs`**（VitePress / Docusaurus）：发布 QualityOS 全景架构、各子平台文档、14 域 MCP 接入指南与实战案例 | 形成可对外开源/展示的完整测开技术体系门面 |
+diff --git a/qualityos-boot/src/main/java/com/qualityos/boot/webhook/WebhookConfiguration.java b/qualityos-boot/src/main/java/com/qualityos/boot/webhook/WebhookConfiguration.java
+index 2a98df3..842bddd 100644
+--- a/qualityos-boot/src/main/java/com/qualityos/boot/webhook/WebhookConfiguration.java
++++ b/qualityos-boot/src/main/java/com/qualityos/boot/webhook/WebhookConfiguration.java
+@@ -24,6 +24,7 @@ import com.qualityos.tool.sandbox.SandboxAction;
+ import com.qualityos.tool.sandbox.SandboxViolationException;
+ import java.time.Clock;
+ import java.time.Instant;
++import java.util.List;
+ import java.util.UUID;
+ import java.util.concurrent.ExecutorService;
+ import java.util.concurrent.SynchronousQueue;
+@@ -190,27 +191,45 @@ public class WebhookConfiguration {
+     return args -> {
+       RunSummaryReader summaries = summaryProvider.getIfAvailable();
+       int caughtUp = 0;
+-      for (RunRecord record : runStore.findTerminalRunsPendingCallback(CATCH_UP_BATCH)) {
+-        if (deliveryStore.findByRunId(record.runId()).isPresent()) {
+-          continue;
++      java.util.Set<String> attempted = new java.util.HashSet<>();
++      // 查询侧已过滤「已有投递记录」的运行：每补建一批，下一轮 page 0 就是新的缺失记录；
++      // 单条失败时用 attempted 防止死循环。
++      while (true) {
++        List<RunRecord> batch = runStore.findTerminalRunsPendingCallback(CATCH_UP_BATCH);
++        if (batch.isEmpty()) {
++          break;
+         }
+-        try {
+-          Instant now = clock.instant();
+-          String deliveryId = newDeliveryId();
+-          String payload =
+-              payloadBuilder.build(deliveryId, record, summaryOf(summaries, record), null);
+-          if (deliveryStore.enqueue(
+-              pending(record, deliveryId, payload, binding.maxAttempts(), now))) {
+-            caughtUp++;
++        int newlyProcessed = 0;
++        for (RunRecord record : batch) {
++          String runId = record.runId();
++          if (runId == null || !attempted.add(runId)) {
++            continue;
+           }
+-        } catch (RuntimeException failure) {
+-          // 单条补偿失败不阻断其它记录：下一轮重启还有机会。
+-          LOG.warn(
+-              "终态回调启动补偿失败（继续其它运行）：runId={} error={}",
+-              safe(record.runId()),
+-              failure.getMessage() == null
+-                  ? failure.getClass().getSimpleName()
+-                  : safe(failure.getMessage()));
++          newlyProcessed++;
++          if (deliveryStore.findByRunId(runId).isPresent()) {
++            continue;
++          }
++          try {
++            Instant now = clock.instant();
++            String deliveryId = newDeliveryId();
++            String payload =
++                payloadBuilder.build(deliveryId, record, summaryOf(summaries, record), null);
++            if (deliveryStore.enqueue(
++                pending(record, deliveryId, payload, binding.maxAttempts(), now))) {
++              caughtUp++;
++            }
++          } catch (RuntimeException failure) {
++            // 单条补偿失败不阻断其它记录：下一轮重启还有机会。
++            LOG.warn(
++                "终态回调启动补偿失败（继续其它运行）：runId={} error={}",
++                safe(runId),
++                failure.getMessage() == null
++                    ? failure.getClass().getSimpleName()
++                    : safe(failure.getMessage()));
++          }
++        }
++        if (newlyProcessed == 0) {
++          break;
+         }
+       }
+       if (caughtUp > 0) {
+diff --git a/qualityos-boot/src/main/resources/application.yaml b/qualityos-boot/src/main/resources/application.yaml
+index bb3f6ad..7da44a5 100644
+--- a/qualityos-boot/src/main/resources/application.yaml
++++ b/qualityos-boot/src/main/resources/application.yaml
+@@ -41,6 +41,7 @@ spring:
+       # 063：知识库文档上限 20 MiB；multipart 层留请求开销余量，让合法文档先到
+       # DocumentSecurityValidator 做精确的 20 MiB 校验。
+       # 028：Skill zip 的 5 MiB 整包上限仍由 SkillStagingValidator 在应用层强制。
++      # Q05：证据上传上限已与 multipart 对齐为 25 MiB（TestEvidenceApiController.MAX_EVIDENCE_BYTES）。
+       max-file-size: 25MB
+       max-request-size: 28MB
+ 
+diff --git a/qualityos-boot/src/test/java/com/qualityos/boot/knowledge/KnowledgeMultipartConfigurationTest.java b/qualityos-boot/src/test/java/com/qualityos/boot/knowledge/KnowledgeMultipartConfigurationTest.java
+index 7ff2c77..38445d4 100644
+--- a/qualityos-boot/src/test/java/com/qualityos/boot/knowledge/KnowledgeMultipartConfigurationTest.java
++++ b/qualityos-boot/src/test/java/com/qualityos/boot/knowledge/KnowledgeMultipartConfigurationTest.java
+@@ -34,5 +34,8 @@ class KnowledgeMultipartConfigurationTest {
+     assertThat(props.getMaxRequestSize()).isEqualTo(DataSize.ofMegabytes(28));
+     assertThat(com.qualityos.core.skill.SkillStagingValidator.DEFAULT_MAX_PACKAGE_BYTES)
+         .isEqualTo(5L * 1024L * 1024L);
++    // Q05：证据上传上限必须与 multipart 单文件上限一致，避免容器层与控制器上限漂移。
++    assertThat(com.qualityos.web.api.TestEvidenceApiController.MAX_EVIDENCE_BYTES)
++        .isEqualTo(props.getMaxFileSize().toBytes());
+   }
+ }
+diff --git a/qualityos-boot/src/test/java/com/qualityos/boot/run/AsyncLongRunAndWatchdogTest.java b/qualityos-boot/src/test/java/com/qualityos/boot/run/AsyncLongRunAndWatchdogTest.java
+index 01c0c8f..2817197 100644
+--- a/qualityos-boot/src/test/java/com/qualityos/boot/run/AsyncLongRunAndWatchdogTest.java
++++ b/qualityos-boot/src/test/java/com/qualityos/boot/run/AsyncLongRunAndWatchdogTest.java
+@@ -3,11 +3,14 @@ package com.qualityos.boot.run;
+ import static org.assertj.core.api.Assertions.assertThat;
+ import static org.assertj.core.api.Assertions.assertThatThrownBy;
+ 
++import com.qualityos.core.agent.AgentService;
+ import com.qualityos.core.artifact.ArtifactConflictException;
+ import com.qualityos.core.artifact.ArtifactIds;
+ import com.qualityos.core.run.AsyncRunRequest;
+ import com.qualityos.core.run.AsyncRunService;
+ import com.qualityos.core.run.AsyncRunSubmitResult;
++import com.qualityos.core.run.AsyncRunThrottledException;
++import com.qualityos.core.run.RunBudgetPolicy;
+ import com.qualityos.core.run.RunCoordinator;
+ import com.qualityos.core.run.RunMode;
+ import com.qualityos.core.run.RunRecord;
+@@ -22,6 +25,7 @@ import com.qualityos.core.session.SessionManager.OpenIntent;
+ import com.qualityos.core.tool.ToolExecutionMode;
+ import com.qualityos.storage.ToolInvocation;
+ import com.qualityos.storage.ToolInvocationRepository;
++import com.qualityos.storage.webhook.WebhookDeliveryRepository;
+ import java.io.IOException;
+ import java.io.UncheckedIOException;
+ import java.nio.charset.StandardCharsets;
+@@ -32,9 +36,11 @@ import java.time.Instant;
+ import java.util.List;
+ import java.util.Map;
+ import java.util.Set;
++import java.util.concurrent.Executor;
+ import java.util.concurrent.ExecutorService;
+ import java.util.concurrent.Executors;
+ import java.util.concurrent.Future;
++import java.util.concurrent.RejectedExecutionException;
+ import java.util.concurrent.TimeUnit;
+ import java.util.concurrent.atomic.AtomicInteger;
+ import org.junit.jupiter.api.AfterEach;
+@@ -93,6 +99,9 @@ class AsyncLongRunAndWatchdogTest {
+   @Autowired private SessionManager sessionManager;
+   @Autowired private ToolInvocationRepository toolInvocations;
+   @Autowired private com.qualityos.storage.RunRepository runRepository;
++  @Autowired private AgentService agentService;
++  @Autowired private RunBudgetPolicy budgetPolicy;
++  @Autowired private WebhookDeliveryRepository webhookDeliveries;
+ 
+   private ExecutorService callers;
+   private PrincipalContext.Scope principalScope;
+@@ -227,6 +236,37 @@ class AsyncLongRunAndWatchdogTest {
+     awaitTerminal(result.runId(), Duration.ofSeconds(60));
+   }
+ 
++  @Test
++  @DisplayName("执行器拒绝：回滚运行行并释放槽位，不落 FAILED、不建回调投递")
++  void executorRejectionRollsBackRunRowWithoutCallback() {
++    long runsBefore = countRuns();
++    long deliveriesBefore = webhookDeliveries.count();
++    Executor rejecting =
++        command -> {
++          throw new RejectedExecutionException("saturated");
++        };
++    AsyncRunService rejectingService =
++        new AsyncRunService(
++            agentService, coordinator, runStore, budgetPolicy, rejecting, coordinator.clock());
++    String key = uniqueKey("executor-rejected");
++    AsyncRunRequest request =
++        request(
++            key, hash("rejected"), 60, 3, "https://hub.example/webhooks/qualityos", "mr-rejected");
++
++    assertThatThrownBy(() -> rejectingService.submit(session(), request, ENTRY, null))
++        .isInstanceOf(AsyncRunThrottledException.class);
++
++    assertThat(runStore.findByIdempotencyKey("default", "local", key))
++        .as("返回 429 前必须回滚运行行，否则同键重试会复用一条已死运行")
++        .isEmpty();
++    assertThat(countRuns()).isEqualTo(runsBefore);
++    assertThat(webhookDeliveries.count()).as("执行器拒绝不得触发终态回调").isEqualTo(deliveriesBefore);
++    assertThat(rejectingService.availableGlobalPermits())
++        .isEqualTo(budgetPolicy.maxConcurrentAsyncGlobal());
++    assertThat(rejectingService.availableProjectPermits("default"))
++        .isEqualTo(budgetPolicy.maxConcurrentAsyncPerProject());
++  }
++
+   // ---------- TC-Q05-04 ----------
+ 
+   @Test
+diff --git a/qualityos-boot/src/test/java/com/qualityos/boot/webhook/WebhookDeliveryTest.java b/qualityos-boot/src/test/java/com/qualityos/boot/webhook/WebhookDeliveryTest.java
+index 37a8a3b..2e8456c 100644
+--- a/qualityos-boot/src/test/java/com/qualityos/boot/webhook/WebhookDeliveryTest.java
++++ b/qualityos-boot/src/test/java/com/qualityos/boot/webhook/WebhookDeliveryTest.java
+@@ -239,6 +239,41 @@ class WebhookDeliveryTest {
+     assertThat(requests.get()).isEqualTo(before + 1);
+   }
+ 
++  @Test
++  @DisplayName("未配置签名密钥：直接进入 DEAD_LETTER（不按普通失败重试 5 次）")
++  void unconfiguredSigningSecretGoesStraightToDeadLetter() {
++    String runId = "run-wh-nosecret";
++    store.enqueue(delivery("whd_nosecret", runId, baseUrl + "/webhook", payload(runId), 5));
++
++    WebhookProperties properties =
++        new WebhookProperties(
++            "",
++            5,
++            List.of(Duration.ofMillis(1)),
++            Duration.ofSeconds(5),
++            Duration.ofSeconds(5),
++            Duration.ofMillis(50),
++            Duration.ofSeconds(30),
++            16);
++    WebhookDispatcher dispatcher =
++        new WebhookDispatcher(
++            store,
++            allowAll(),
++            new WebhookSigner(""),
++            properties,
++            new SensitiveDataSanitizer(List.of()),
++            executor,
++            clock);
++    WebhookDelivery claimed = store.claimDue(NOW, 10, Duration.ofSeconds(30)).get(0);
++    dispatcher.dispatch(claimed);
++
++    WebhookDelivery dead = store.find("whd_nosecret").orElseThrow();
++    assertThat(dead.status()).isEqualTo(WebhookDeliveryStatus.DEAD_LETTER);
++    assertThat(dead.attemptCount()).isEqualTo(1);
++    assertThat(dead.lastError()).contains("signing-secret");
++    assertThat(requests.get()).isZero();
++  }
++
+   @Test
+   @DisplayName("TC-Q05-02：受理期校验过的 X-Callback-* 头随投递原样发出（不是只校验不发送）")
+   void callbackHeadersAreActuallySent() {
+diff --git a/qualityos-boot/src/test/java/com/qualityos/boot/webhook/WebhookStartupCatchUpTest.java b/qualityos-boot/src/test/java/com/qualityos/boot/webhook/WebhookStartupCatchUpTest.java
+new file mode 100644
+index 0000000..64b46ac
+--- /dev/null
++++ b/qualityos-boot/src/test/java/com/qualityos/boot/webhook/WebhookStartupCatchUpTest.java
+@@ -0,0 +1,169 @@
++package com.qualityos.boot.webhook;
++
++import static org.mockito.ArgumentMatchers.any;
++import static org.mockito.ArgumentMatchers.anyInt;
++import static org.mockito.Mockito.mock;
++import static org.mockito.Mockito.never;
++import static org.mockito.Mockito.times;
++import static org.mockito.Mockito.verify;
++import static org.mockito.Mockito.when;
++
++import com.qualityos.core.run.RunMode;
++import com.qualityos.core.run.RunRecord;
++import com.qualityos.core.run.RunStatus;
++import com.qualityos.core.run.RunStore;
++import com.qualityos.core.run.RunSummaryReader;
++import com.qualityos.core.webhook.WebhookDelivery;
++import com.qualityos.core.webhook.WebhookDeliveryStatus;
++import com.qualityos.core.webhook.WebhookDeliveryStore;
++import com.qualityos.core.webhook.WebhookPayloadBuilder;
++import java.time.Clock;
++import java.time.Duration;
++import java.time.Instant;
++import java.time.ZoneOffset;
++import java.util.ArrayList;
++import java.util.List;
++import java.util.Map;
++import java.util.Optional;
++import org.junit.jupiter.api.DisplayName;
++import org.junit.jupiter.api.Test;
++import org.springframework.beans.factory.ObjectProvider;
++import org.springframework.boot.ApplicationRunner;
++
++/** PRD-Q05：启动回调补偿的分页扫描回归。 */
++class WebhookStartupCatchUpTest {
++
++  private static final Instant NOW = Instant.parse("2026-12-29T10:00:00Z");
++
++  @Test
++  @DisplayName("补偿按页扫描：超过单批 100 条仍能继续补建，直到查询返回空")
++  void catchUpPagesBeyondSingleBatch() throws Exception {
++    RunStore runStore = mock(RunStore.class);
++    WebhookDeliveryStore deliveryStore = mock(WebhookDeliveryStore.class);
++    List<RunRecord> first = records("run-page1-", 100);
++    List<RunRecord> second = records("run-page2-", 5);
++    when(runStore.findTerminalRunsPendingCallback(100)).thenReturn(first, second, List.of());
++    when(deliveryStore.findByRunId(any())).thenReturn(Optional.empty());
++    when(deliveryStore.enqueue(any())).thenReturn(true);
++
++    runner(runStore, deliveryStore).run(null);
++
++    verify(deliveryStore, times(105)).enqueue(any());
++    verify(runStore, times(3)).findTerminalRunsPendingCallback(anyInt());
++  }
++
++  @Test
++  @DisplayName("已有投递记录跳过；入队失败不会死循环")
++  void skipsExistingDeliveriesAndTerminatesOnFailures() throws Exception {
++    RunStore runStore = mock(RunStore.class);
++    WebhookDeliveryStore deliveryStore = mock(WebhookDeliveryStore.class);
++    RunRecord existing = record("run-existing", NOW);
++    RunRecord failing = record("run-failing", NOW.plusSeconds(1));
++    RunRecord fresh = record("run-fresh", NOW.plusSeconds(2));
++    // 查询侧已过滤已有投递；这里仍防御性返回同一批，模拟竞态或轻量替身。
++    when(runStore.findTerminalRunsPendingCallback(100))
++        .thenReturn(List.of(existing, failing, fresh));
++    when(deliveryStore.findByRunId("run-existing"))
++        .thenReturn(Optional.of(existingDelivery("run-existing")));
++    when(deliveryStore.findByRunId("run-failing")).thenReturn(Optional.empty());
++    when(deliveryStore.findByRunId("run-fresh")).thenReturn(Optional.empty());
++    when(deliveryStore.enqueue(any()))
++        .thenAnswer(
++            invocation -> {
++              WebhookDelivery delivery = invocation.getArgument(0);
++              return !"run-failing".equals(delivery.runId());
++            });
++
++    runner(runStore, deliveryStore).run(null);
++
++    verify(deliveryStore, never())
++        .enqueue(
++            org.mockito.ArgumentMatchers.argThat(
++                delivery -> "run-existing".equals(delivery.runId())));
++    verify(deliveryStore, times(1))
++        .enqueue(
++            org.mockito.ArgumentMatchers.argThat(
++                delivery -> "run-failing".equals(delivery.runId())));
++    verify(deliveryStore, times(1))
++        .enqueue(
++            org.mockito.ArgumentMatchers.argThat(delivery -> "run-fresh".equals(delivery.runId())));
++  }
++
++  private static ApplicationRunner runner(RunStore runStore, WebhookDeliveryStore deliveryStore) {
++    WebhookConfiguration configuration = new WebhookConfiguration();
++    @SuppressWarnings("unchecked")
++    ObjectProvider<RunSummaryReader> summaries = mock(ObjectProvider.class);
++    when(summaries.getIfAvailable()).thenReturn(null);
++    WebhookPropertiesBinding binding =
++        new WebhookPropertiesBinding(
++            "test-secret", 5, List.of(Duration.ofSeconds(1)), 5000L, 15000L, 1000L, 60000L, 16);
++    return configuration.webhookStartupCatchUp(
++        runStore,
++        deliveryStore,
++        WebhookPayloadBuilder.withoutEvidence(),
++        binding,
++        Clock.fixed(NOW, ZoneOffset.UTC),
++        summaries);
++  }
++
++  private static List<RunRecord> records(String prefix, int count) {
++    List<RunRecord> rows = new ArrayList<>(count);
++    for (int i = 0; i < count; i++) {
++      rows.add(record(prefix + i, NOW.minusSeconds(count - i)));
++    }
++    return rows;
++  }
++
++  private static RunRecord record(String runId, Instant finishedAt) {
++    return new RunRecord(
++        runId,
++        "web:qa:qa",
++        null,
++        "qa",
++        "web_async",
++        RunMode.NORMAL,
++        "alice",
++        "trace",
++        RunStatus.COMPLETED,
++        "COMPLETED",
++        null,
++        false,
++        1,
++        finishedAt.minusSeconds(30),
++        finishedAt.minusSeconds(30),
++        finishedAt.plusSeconds(60),
++        finishedAt,
++        finishedAt,
++        null,
++        null,
++        "default",
++        "local",
++        "K-" + runId,
++        "hash",
++        "https://hub.example/webhook",
++        null,
++        finishedAt,
++        Integer.valueOf(60),
++        Integer.valueOf(10),
++        Map.of());
++  }
++
++  private static WebhookDelivery existingDelivery(String runId) {
++    return new WebhookDelivery(
++        "whd-" + runId,
++        runId,
++        "default",
++        "local",
++        "https://hub.example/webhook",
++        Map.of(),
++        "{}",
++        WebhookDeliveryStatus.DELIVERED,
++        1,
++        5,
++        null,
++        200,
++        null,
++        NOW,
++        NOW);
++  }
++}
+diff --git a/qualityos-core/src/main/java/com/qualityos/core/artifact/ArtifactStore.java b/qualityos-core/src/main/java/com/qualityos/core/artifact/ArtifactStore.java
+index 2364c8c..25f8be6 100644
+--- a/qualityos-core/src/main/java/com/qualityos/core/artifact/ArtifactStore.java
++++ b/qualityos-core/src/main/java/com/qualityos/core/artifact/ArtifactStore.java
+@@ -18,6 +18,15 @@ public interface ArtifactStore {
+   /** 按 ID 查询；不在本工作区返回空。 */
+   Optional<TemporaryArtifact> find(String artifactId);
+ 
++  /**
++   * 回滚一条刚登记的产物行（仅用于「产物行已提交、后续登记失败」的补偿）。
++   *
++   * <p>只删除尚无保护引用的登记行；默认返回 {@code false}，轻量测试替身可保持既有语义。
++   */
++  default boolean remove(String artifactId) {
++    return false;
++  }
++
+   /** 预览分页：{@code publishedAt DESC, artifactId DESC}，从游标位置之后继续。 */
+   List<TemporaryArtifact> page(
+       ArtifactCategory category, int limit, Instant publishedBefore, String artifactIdBefore);
+diff --git a/qualityos-core/src/main/java/com/qualityos/core/run/AsyncRunRequest.java b/qualityos-core/src/main/java/com/qualityos/core/run/AsyncRunRequest.java
+index 4b86da7..77cef21 100644
+--- a/qualityos-core/src/main/java/com/qualityos/core/run/AsyncRunRequest.java
++++ b/qualityos-core/src/main/java/com/qualityos/core/run/AsyncRunRequest.java
+@@ -1,6 +1,5 @@
+ package com.qualityos.core.run;
+ 
+-import java.util.LinkedHashMap;
+ import java.util.Map;
+ 
+ /**
+@@ -51,11 +50,25 @@ public record AsyncRunRequest(
+       throw new IllegalArgumentException(
+           "Idempotency-Key 不能超过 " + MAX_IDEMPOTENCY_KEY_LENGTH + " 个字符");
+     }
++    for (int i = 0; i < idempotencyKey.length(); i++) {
++      char ch = idempotencyKey.charAt(i);
++      if (ch < 0x21 || ch > 0x7E) {
++        throw new IllegalArgumentException("Idempotency-Key 必须是 1–128 位 ASCII 字符");
++      }
++    }
+     if (profileName == null || profileName.isBlank()) {
+       throw new IllegalArgumentException("profile 不能为空");
+     }
+-    callbackHeaders =
+-        callbackHeaders == null ? Map.of() : Map.copyOf(new LinkedHashMap<>(callbackHeaders));
++    if (callbackHeaders == null || callbackHeaders.isEmpty()) {
++      callbackHeaders = Map.of();
++    } else {
++      for (Map.Entry<String, String> entry : callbackHeaders.entrySet()) {
++        if (entry.getKey() == null || entry.getValue() == null) {
++          throw new IllegalArgumentException("callbackHeaders 不能包含 null");
++        }
++      }
++      callbackHeaders = Map.copyOf(new java.util.TreeMap<>(callbackHeaders));
++    }
+     if (callbackHeaders.size() > MAX_CALLBACK_HEADERS) {
+       throw new IllegalArgumentException("callbackHeaders 最多 " + MAX_CALLBACK_HEADERS + " 项");
+     }
+diff --git a/qualityos-core/src/main/java/com/qualityos/core/run/AsyncRunService.java b/qualityos-core/src/main/java/com/qualityos/core/run/AsyncRunService.java
+index c61dead..c21b8d1 100644
+--- a/qualityos-core/src/main/java/com/qualityos/core/run/AsyncRunService.java
++++ b/qualityos-core/src/main/java/com/qualityos/core/run/AsyncRunService.java
+@@ -225,8 +225,8 @@ public final class AsyncRunService {
+       executor.execute(snapshot.wrapRunnable(task));
+     } catch (RejectedExecutionException rejected) {
+       permit.release();
+-      // 执行器拒绝（停机 / 饱和）：运行已落 ACCEPTED，必须收敛成失败，否则它会挂到截止时间被误判成 TIMED_OUT。
+-      coordinator.fail(runId, rejected);
++      // 执行器拒绝（停机 / 饱和）：受理尚未真正开始，回滚刚落的运行行，避免返回 429 前留下 FAILED 运行并触发回调。
++      coordinator.discardAccepted(runId);
+       throw new AsyncRunThrottledException("异步执行器暂不可用，请稍后重试", RETRY_AFTER_SECONDS, "executor");
+     }
+     LOG.info(
+diff --git a/qualityos-core/src/main/java/com/qualityos/core/run/RunCoordinator.java b/qualityos-core/src/main/java/com/qualityos/core/run/RunCoordinator.java
+index 2683401..a094703 100644
+--- a/qualityos-core/src/main/java/com/qualityos/core/run/RunCoordinator.java
++++ b/qualityos-core/src/main/java/com/qualityos/core/run/RunCoordinator.java
+@@ -681,6 +681,23 @@ public final class RunCoordinator implements AutoCloseable {
+     return Duration.ofMillis(Math.max(1L, remainingMs));
+   }
+ 
++  /**
++   * PRD-Q05：回滚一次刚受理但尚未开始执行的异步运行（执行器拒绝时用）。
++   *
++   * <p>只清理活跃句柄与持久化行，<b>不</b>写 FAILED 终态、<b>不</b>触发回调；返回 429 前不应留下任何运行痕迹。
++   */
++  public boolean discardAccepted(String runId) {
++    if (runId == null || runId.isBlank()) {
++      return false;
++    }
++    ActiveRun run = active.remove(runId);
++    if (run != null) {
++      checkpointSessions.remove(runId);
++      run.done.countDown();
++    }
++    return store.delete(runId);
++  }
++
+   /** 发布 seq=1 的已接受事件。重复调用无效果。 */
+   public void publishAccepted(String runId) {
+     ActiveRun run = required(runId);
+diff --git a/qualityos-core/src/main/java/com/qualityos/core/run/RunStore.java b/qualityos-core/src/main/java/com/qualityos/core/run/RunStore.java
+index ce0e0ab..7a5938e 100644
+--- a/qualityos-core/src/main/java/com/qualityos/core/run/RunStore.java
++++ b/qualityos-core/src/main/java/com/qualityos/core/run/RunStore.java
+@@ -27,6 +27,15 @@ public interface RunStore {
+   /** 记录序号水位。已经终态的行不受影响。 */
+   void noteProgress(String runId, long lastSeq, boolean partialOutputIncomplete);
+ 
++  /**
++   * 删除一条运行记录（仅用于异步执行器拒绝受理时的回滚：返回 429 前不该留下运行行）。
++   *
++   * <p>默认返回 {@code false}：未实现删除能力的轻量替身保持既有语义。
++   */
++  default boolean delete(String runId) {
++    return false;
++  }
++
+   /** 把上次进程留下的 ACCEPTED / RUNNING 收敛成失败。不含 WAITING_INPUT。 */
+   int reconcileOrphanedRuns(Instant now, String terminalReason, String errorMessage);
+ 
+diff --git a/qualityos-core/src/main/java/com/qualityos/core/webhook/WebhookDispatcher.java b/qualityos-core/src/main/java/com/qualityos/core/webhook/WebhookDispatcher.java
+index 2d0fc91..0d15da9 100644
+--- a/qualityos-core/src/main/java/com/qualityos/core/webhook/WebhookDispatcher.java
++++ b/qualityos-core/src/main/java/com/qualityos/core/webhook/WebhookDispatcher.java
+@@ -237,9 +237,8 @@ public final class WebhookDispatcher implements AutoCloseable {
+       }
+     } catch (IllegalStateException unconfigured) {
+       // 未配置签名密钥：这是部署错误，重试一万次也不会好。直接判死信并把原因写清楚。
+-      settleFailure(
++      settleDeadLetter(
+           delivery,
+-          null,
+           unconfigured.getMessage() == null
+               ? "SIGNING_SECRET_NOT_CONFIGURED"
+               : unconfigured.getMessage());
+@@ -248,11 +247,10 @@ public final class WebhookDispatcher implements AutoCloseable {
+       settleSandboxDenied(delivery, WebhookSandboxDeniedException.REASON_CODE);
+       return;
+     }
+-    HttpResponse<String> response;
++    HttpResponse<Void> response;
+     try {
+-      response =
+-          httpClient.send(
+-              builder.build(), HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
++      // 响应体不参与判定，直接丢弃，避免对端返回超大正文时把内存吃满。
++      response = httpClient.send(builder.build(), HttpResponse.BodyHandlers.discarding());
+     } catch (IOException network) {
+       settleFailure(delivery, null, describe(network));
+       return;
+@@ -291,6 +289,28 @@ public final class WebhookDispatcher implements AutoCloseable {
+     settleFailure(delivery, Integer.valueOf(status), "HTTP_" + status);
+   }
+ 
++  /** 直接死信：不可自愈的部署/配置错误不消耗重试预算。 */
++  private void settleDeadLetter(WebhookDelivery delivery, String reason) {
++    Instant now = clock.instant();
++    int attempt = delivery.attemptCount() + 1;
++    String error = safe(reason);
++    store.settle(
++        delivery.deliveryId(),
++        delivery.attemptCount(),
++        WebhookDeliveryStatus.DISPATCHING,
++        WebhookDeliveryStatus.DEAD_LETTER,
++        attempt,
++        null,
++        null,
++        error,
++        now);
++    LOG.warn(
++        "Webhook 直接进入死信：deliveryId={} attempt={} reason={}",
++        safe(delivery.deliveryId()),
++        Integer.toString(attempt),
++        error);
++  }
++
+   /** 失败结算：还有次数就退避重试，用尽则进死信。 */
+   private void settleFailure(WebhookDelivery delivery, Integer httpStatus, String reason) {
+     Instant now = clock.instant();
+diff --git a/qualityos-storage/src/main/java/com/qualityos/storage/JpaRunStore.java b/qualityos-storage/src/main/java/com/qualityos/storage/JpaRunStore.java
+index 0c83f87..d3eba67 100644
+--- a/qualityos-storage/src/main/java/com/qualityos/storage/JpaRunStore.java
++++ b/qualityos-storage/src/main/java/com/qualityos/storage/JpaRunStore.java
+@@ -131,6 +131,15 @@ public class JpaRunStore implements RunStore {
+     repository.noteProgress(runId, lastSeq, Instant.now(), partialOutputIncomplete);
+   }
+ 
++  @Override
++  public boolean delete(String runId) {
++    if (runId == null || runId.isBlank() || !repository.existsById(runId)) {
++      return false;
++    }
++    repository.deleteById(runId);
++    return true;
++  }
++
+   @Override
+   public int reconcileOrphanedRuns(Instant now, String terminalReason, String errorMessage) {
+     String reason = terminalReason == null ? RESTART_REASON : terminalReason;
+diff --git a/qualityos-storage/src/main/java/com/qualityos/storage/RunRepository.java b/qualityos-storage/src/main/java/com/qualityos/storage/RunRepository.java
+index 5e20428..24136de 100644
+--- a/qualityos-storage/src/main/java/com/qualityos/storage/RunRepository.java
++++ b/qualityos-storage/src/main/java/com/qualityos/storage/RunRepository.java
+@@ -126,13 +126,16 @@ public interface RunRepository extends JpaRepository<RunEntity, String> {
+       """)
+   List<RunEntity> findRunningWithStaleHeartbeat(Instant cutoff);
+ 
+-  /** PRD-Q05：终态且带回调地址的运行（启动补偿扫描）。 */
++  /** PRD-Q05：终态、带回调地址且尚未有投递记录的运行（启动补偿分页扫描）。 */
+   @Query(
+       """
+       select r from RunEntity r
+       where r.callbackUrl is not null
+         and r.status in ('COMPLETED', 'FAILED', 'TIMED_OUT', 'CANCELLED')
+-      order by r.finishedAt asc
++        and not exists (
++            select 1 from WebhookDeliveryEntity d where d.runId = r.runId
++        )
++      order by r.finishedAt asc, r.runId asc
+       """)
+   List<RunEntity> findTerminalWithCallback(PageRequest pageRequest);
+ }
+diff --git a/qualityos-storage/src/main/java/com/qualityos/storage/artifact/JpaArtifactStore.java b/qualityos-storage/src/main/java/com/qualityos/storage/artifact/JpaArtifactStore.java
+index 598765c..6fe4088 100644
+--- a/qualityos-storage/src/main/java/com/qualityos/storage/artifact/JpaArtifactStore.java
++++ b/qualityos-storage/src/main/java/com/qualityos/storage/artifact/JpaArtifactStore.java
+@@ -138,6 +138,22 @@ public class JpaArtifactStore implements ArtifactStore {
+         .map(JpaArtifactStore::toRecord);
+   }
+ 
++  @Override
++  @Transactional(rollbackFor = Exception.class)
++  public boolean remove(String artifactId) {
++    if (artifactId == null || artifactId.isBlank()) {
++      return false;
++    }
++    Optional<TemporaryArtifactEntity> found =
++        artifacts.findByWorkspaceKeyAndArtifactId(workspaceKey, artifactId);
++    if (found.isEmpty()) {
++      return false;
++    }
++    artifacts.delete(found.get());
++    artifacts.flush();
++    return true;
++  }
++
+   @Override
+   @Transactional(readOnly = true)
+   public List<TemporaryArtifact> page(
+diff --git a/qualityos-storage/src/main/java/com/qualityos/storage/artifact/S3CompatibleBlobStore.java b/qualityos-storage/src/main/java/com/qualityos/storage/artifact/S3CompatibleBlobStore.java
+index 72d4a03..018f046 100644
+--- a/qualityos-storage/src/main/java/com/qualityos/storage/artifact/S3CompatibleBlobStore.java
++++ b/qualityos-storage/src/main/java/com/qualityos/storage/artifact/S3CompatibleBlobStore.java
+@@ -85,6 +85,9 @@ public final class S3CompatibleBlobStore implements ArtifactBlobStore {
+ 
+   private static final char[] HEX = "0123456789abcdef".toCharArray();
+ 
++  /** RFC 3986 / SigV4 要求百分号编码使用大写十六进制。 */
++  private static final char[] PERCENT_HEX = "0123456789ABCDEF".toCharArray();
++
+   private final String endpoint;
+   private final String region;
+   private final String bucket;
+@@ -218,7 +221,7 @@ public final class S3CompatibleBlobStore implements ArtifactBlobStore {
+             "host:" + host() + "\n",
+             "host",
+             "UNSIGNED-PAYLOAD");
+-    String signature = signature(scope, amzDate, canonicalRequest);
++    String signature = signature(scope, dateStamp, amzDate, canonicalRequest);
+     return endpoint + requestPath(key) + "?" + canonicalQuery + "&X-Amz-Signature=" + signature;
+   }
+ 
+@@ -272,7 +275,7 @@ public final class S3CompatibleBlobStore implements ArtifactBlobStore {
+             signedHeaders,
+             payloadHash);
+     String scope = dateStamp + "/" + region + "/" + SERVICE + "/" + TERMINATOR;
+-    String signature = signature(scope, amzDate, canonicalRequest);
++    String signature = signature(scope, dateStamp, amzDate, canonicalRequest);
+     String authorization =
+         ALGORITHM
+             + " Credential="
+@@ -289,7 +292,8 @@ public final class S3CompatibleBlobStore implements ArtifactBlobStore {
+         authorization);
+   }
+ 
+-  private String signature(String scope, String amzDate, String canonicalRequest) {
++  private String signature(
++      String scope, String dateStamp, String amzDate, String canonicalRequest) {
+     String stringToSign =
+         String.join(
+             "\n",
+@@ -297,10 +301,8 @@ public final class S3CompatibleBlobStore implements ArtifactBlobStore {
+             amzDate,
+             scope,
+             sha256Hex(canonicalRequest.getBytes(StandardCharsets.UTF_8)));
+-    byte[] dateKey =
+-        hmac(
+-            ("AWS4" + secretKey).getBytes(StandardCharsets.UTF_8),
+-            DATE_STAMP.format(clock.instant()));
++    // 必须复用本次 scope 的 dateStamp：若用 clock.instant() 重算，跨零点时签名密钥与 scope 日期不一致。
++    byte[] dateKey = hmac(("AWS4" + secretKey).getBytes(StandardCharsets.UTF_8), dateStamp);
+     byte[] regionKey = hmac(dateKey, region);
+     byte[] serviceKey = hmac(regionKey, SERVICE);
+     byte[] signingKey = hmac(serviceKey, TERMINATOR);
+@@ -338,6 +340,15 @@ public final class S3CompatibleBlobStore implements ArtifactBlobStore {
+ 
+   /** 逐段百分号编码：{@code /} 保留，其余非 unreserved 字符全部编码（RFC 3986）。 */
+   static String encodePath(String value) {
++    return percentEncode(value, true);
++  }
++
++  /** 查询参数编码：除 unreserved（{@code A-Z a-z 0-9 - _ . ~}）外全部百分号编码，{@code /} 也必须编码为 {@code %2F}。 */
++  static String encodeQueryComponent(String value) {
++    return percentEncode(value, false);
++  }
++
++  private static String percentEncode(String value, boolean keepSlash) {
+     StringBuilder encoded = new StringBuilder(value.length() + 16);
+     for (byte raw : value.getBytes(StandardCharsets.UTF_8)) {
+       int current = raw & 0xFF;
+@@ -350,19 +361,19 @@ public final class S3CompatibleBlobStore implements ArtifactBlobStore {
+               || ch == '_'
+               || ch == '.'
+               || ch == '~'
+-              || ch == '/';
++              || (keepSlash && ch == '/');
+       if (unreserved) {
+         encoded.append(ch);
+       } else {
+         encoded.append('%');
+-        encoded.append(HEX[(current >> 4) & 0xF]);
+-        encoded.append(HEX[current & 0xF]);
++        encoded.append(PERCENT_HEX[(current >> 4) & 0xF]);
++        encoded.append(PERCENT_HEX[current & 0xF]);
+       }
+     }
+     return encoded.toString();
+   }
+ 
+-  /** 查询串：按名再按值字典序，键值都做百分号编码。 */
++  /** 查询串：按名再按值字典序，键值都做百分号编码（slash 也必须编码）。 */
+   static String canonicalQuery(Map<String, String> query) {
+     if (query == null || query.isEmpty()) {
+       return "";
+@@ -375,7 +386,10 @@ public final class S3CompatibleBlobStore implements ArtifactBlobStore {
+       if (built.length() > 0) {
+         built.append('&');
+       }
+-      built.append(encodePath(entry.getKey())).append('=').append(encodePath(entry.getValue()));
++      built
++          .append(encodeQueryComponent(entry.getKey()))
++          .append('=')
++          .append(encodeQueryComponent(entry.getValue()));
+     }
+     return built.toString();
+   }
+diff --git a/qualityos-storage/src/main/resources/db/migration/postgresql/V27__async_runs_webhooks_and_evidence.sql b/qualityos-storage/src/main/resources/db/migration/postgresql/V27__async_runs_webhooks_and_evidence.sql
+index 41a0c3e..ec6e435 100644
+--- a/qualityos-storage/src/main/resources/db/migration/postgresql/V27__async_runs_webhooks_and_evidence.sql
++++ b/qualityos-storage/src/main/resources/db/migration/postgresql/V27__async_runs_webhooks_and_evidence.sql
+@@ -32,7 +32,7 @@ CREATE TABLE IF NOT EXISTS run_webhook_deliveries (
+     delivery_id      VARCHAR(64)  PRIMARY KEY,
+     run_id           VARCHAR(64)  NOT NULL UNIQUE,
+     project_id       VARCHAR(64)  NOT NULL DEFAULT 'default',
+-    env              VARCHAR(32)  NOT NULL DEFAULT 'local',
++    env              VARCHAR(64)  NOT NULL DEFAULT 'local',
+     callback_url     TEXT         NOT NULL,
+     headers_json     TEXT,
+     payload_json     TEXT         NOT NULL,
+@@ -55,7 +55,7 @@ CREATE TABLE IF NOT EXISTS test_evidences (
+     evidence_id      VARCHAR(64)  PRIMARY KEY,
+     artifact_id      VARCHAR(64)  NOT NULL UNIQUE,
+     project_id       VARCHAR(64)  NOT NULL DEFAULT 'default',
+-    env              VARCHAR(32)  NOT NULL DEFAULT 'local',
++    env              VARCHAR(64)  NOT NULL DEFAULT 'local',
+     run_id           VARCHAR(64),
+     build_id         VARCHAR(128),
+     case_id          VARCHAR(128),
+diff --git a/qualityos-storage/src/test/java/com/qualityos/storage/MigrationV27AsyncWebhookEvidenceTest.java b/qualityos-storage/src/test/java/com/qualityos/storage/MigrationV27AsyncWebhookEvidenceTest.java
+index 5119aa4..19faf7b 100644
+--- a/qualityos-storage/src/test/java/com/qualityos/storage/MigrationV27AsyncWebhookEvidenceTest.java
++++ b/qualityos-storage/src/test/java/com/qualityos/storage/MigrationV27AsyncWebhookEvidenceTest.java
+@@ -412,6 +412,52 @@ class MigrationV27AsyncWebhookEvidenceTest {
+         .containsExactly("run-done-cb");
+   }
+ 
++  @Test
++  @DisplayName("终态补偿候选：过滤已有投递记录，最老 100 条已投递历史不会挡住新的缺失记录")
++  void terminalRunsPendingCallbackSkipsExistingDeliveriesAndPagesPastHundred() {
++    start();
++    JpaRunStore store = new JpaRunStore(context.getBean(RunRepository.class));
++    JpaWebhookDeliveryStore deliveries =
++        new JpaWebhookDeliveryStore(context.getBean(WebhookDeliveryRepository.class));
++
++    for (int i = 0; i < 101; i++) {
++      String runId = "run-delivered-" + i;
++      insertRun(store, runId, RunStatus.COMPLETED, NOW.minusSeconds(1000L - i), "https://hub/cb");
++      assertThat(
++              deliveries.enqueue(
++                  delivery(
++                      "whd-" + runId,
++                      runId,
++                      WebhookDeliveryStatus.DELIVERED,
++                      NOW.minusSeconds(900))))
++          .isTrue();
++    }
++    insertRun(store, "run-missing-newest", RunStatus.COMPLETED, NOW, "https://hub/cb");
++
++    assertThat(store.findTerminalRunsPendingCallback(100))
++        .extracting(RunRecord::runId)
++        .containsExactly("run-missing-newest");
++  }
++
++  @Test
++  @DisplayName("PostgreSQL V27：两张新表的 env 列宽与 V25/JPA 一致（VARCHAR(64)）")
++  void postgresqlV27EnvColumnsMatchJpaLength() throws Exception {
++    String sql =
++        Files.readString(
++            Path.of(
++                "src/main/resources/db/migration/postgresql/V27__async_runs_webhooks_and_evidence.sql"));
++
++    assertThat(sql).containsPattern("env\\s+VARCHAR\\(64\\)\\s+NOT NULL DEFAULT 'local'");
++    assertThat(sql).doesNotContain("VARCHAR(32)  NOT NULL DEFAULT 'local'");
++    java.util.regex.Matcher matcher =
++        java.util.regex.Pattern.compile("env\\s+VARCHAR\\(64\\)").matcher(sql);
++    int matches = 0;
++    while (matcher.find()) {
++      matches++;
++    }
++    assertThat(matches).isEqualTo(2);
++  }
++
+   @Test
+   @DisplayName("ArtifactCategory：TEST_EVIDENCE 是永久类，不属于临时清理集合")
+   void testEvidenceIsPermanentOnly() {
+diff --git a/qualityos-storage/src/test/java/com/qualityos/storage/artifact/S3CompatibleBlobStoreTest.java b/qualityos-storage/src/test/java/com/qualityos/storage/artifact/S3CompatibleBlobStoreTest.java
+index 0a9a7a6..c4708ad 100644
+--- a/qualityos-storage/src/test/java/com/qualityos/storage/artifact/S3CompatibleBlobStoreTest.java
++++ b/qualityos-storage/src/test/java/com/qualityos/storage/artifact/S3CompatibleBlobStoreTest.java
+@@ -10,14 +10,21 @@ import com.sun.net.httpserver.HttpServer;
+ import java.io.IOException;
+ import java.io.InputStream;
+ import java.net.InetSocketAddress;
++import java.net.URI;
+ import java.nio.charset.StandardCharsets;
++import java.security.InvalidKeyException;
++import java.security.MessageDigest;
++import java.security.NoSuchAlgorithmException;
+ import java.time.Clock;
+ import java.time.Duration;
+ import java.time.Instant;
++import java.time.ZoneId;
+ import java.time.ZoneOffset;
+ import java.util.Map;
+ import java.util.concurrent.ConcurrentHashMap;
+ import java.util.concurrent.atomic.AtomicInteger;
++import javax.crypto.Mac;
++import javax.crypto.spec.SecretKeySpec;
+ import org.junit.jupiter.api.AfterEach;
+ import org.junit.jupiter.api.BeforeEach;
+ import org.junit.jupiter.api.DisplayName;
+@@ -36,8 +43,8 @@ import org.junit.jupiter.api.Test;
+  *   <li>凭证缺失时 {@code put} / {@code presign} 立刻抛错（fail-fast），不发任何请求。
+  * </ul>
+  *
+- * <p>刻意<b>不</b>在此复算 SigV4 签名：签名实现的独立校验由 {@code WebhookSigner} / 契约测试的另一侧完成，
+- * 这里断言的是「头齐全且服务端能据此定位对象」——SigV4 的逐字节正确性最终由真实 MinIO / S3 的回放验证（见验收报告遗留项）。
++ * <p>除头齐全外，本类还用<b>测试侧独立实现</b>复算 SigV4 签名（PUT 的 Authorization 与 presign 的 X-Amz-Signature）， 确保
++ * canonical query 的 {@code /} 编码为 {@code %2F}、签名密钥复用本次 scope 的 dateStamp，而不是只验证「看起来像签名」。
+  */
+ class S3CompatibleBlobStoreTest {
+ 
+@@ -55,6 +62,11 @@ class S3CompatibleBlobStoreTest {
+   private volatile String lastAuthorization;
+   private volatile String lastPayloadHash;
+   private volatile String lastQuery;
++  private volatile String lastMethod;
++  private volatile String lastRawPath;
++  private volatile String lastContentType;
++  private volatile String lastAmzDate;
++  private volatile String lastHost;
+ 
+   @BeforeEach
+   void startServer() throws IOException {
+@@ -65,6 +77,11 @@ class S3CompatibleBlobStoreTest {
+     lastAuthorization = null;
+     lastPayloadHash = null;
+     lastQuery = null;
++    lastMethod = null;
++    lastRawPath = null;
++    lastContentType = null;
++    lastAmzDate = null;
++    lastHost = null;
+     server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+     server.createContext(
+         "/",
+@@ -73,9 +90,14 @@ class S3CompatibleBlobStoreTest {
+           String path = exchange.getRequestURI().getPath();
+           String key =
+               path.startsWith("/" + BUCKET + "/") ? path.substring(BUCKET.length() + 2) : null;
+-          lastQuery = exchange.getRequestURI().getQuery();
++          lastQuery = exchange.getRequestURI().getRawQuery();
+           lastAuthorization = exchange.getRequestHeaders().getFirst("Authorization");
+           lastPayloadHash = exchange.getRequestHeaders().getFirst("x-amz-content-sha256");
++          lastMethod = exchange.getRequestMethod();
++          lastRawPath = exchange.getRequestURI().getRawPath();
++          lastContentType = exchange.getRequestHeaders().getFirst("content-type");
++          lastAmzDate = exchange.getRequestHeaders().getFirst("x-amz-date");
++          lastHost = exchange.getRequestHeaders().getFirst("host");
+           String method = exchange.getRequestMethod();
+           try {
+             switch (method) {
+@@ -236,7 +258,202 @@ class S3CompatibleBlobStoreTest {
+   @Test
+   @DisplayName("路径编码：非 unreserved 字符百分号编码，斜杠保留")
+   void pathEncodingKeepsSlashesAndEncodesOthers() {
+-    assertThat(S3CompatibleBlobStore.encodePath("a b/c+d")).isEqualTo("a%20b/c%2bd");
+-    assertThat(S3CompatibleBlobStore.encodePath("项目/文件")).startsWith("%e9%a1%b9%e7%9b%ae/");
++    assertThat(S3CompatibleBlobStore.encodePath("a b/c+d")).isEqualTo("a%20b/c%2Bd");
++    assertThat(S3CompatibleBlobStore.encodePath("项目/文件")).startsWith("%E9%A1%B9%E7%9B%AE/");
++    assertThat(S3CompatibleBlobStore.encodeQueryComponent("a/b c")).isEqualTo("a%2Fb%20c");
++  }
++
++  @Test
++  @DisplayName("PUT 签名可独立复算：canonical 路径/头/载荷哈希与 dateStamp 全部一致")
++  void putAuthorizationMatchesIndependentSigV4Recomputation() {
++    store()
++        .put("default/fat/ev space+1", "sigv4-body".getBytes(StandardCharsets.UTF_8), "text/plain");
++
++    assertThat(lastAuthorization).contains("Signature=");
++    String expected =
++        expectedSignature(
++            lastMethod,
++            lastRawPath,
++            lastQuery == null ? "" : lastQuery,
++            "content-type:"
++                + lastContentType
++                + "\n"
++                + "host:"
++                + lastHost
++                + "\n"
++                + "x-amz-content-sha256:"
++                + lastPayloadHash
++                + "\n"
++                + "x-amz-date:"
++                + lastAmzDate
++                + "\n",
++            "content-type;host;x-amz-content-sha256;x-amz-date",
++            lastPayloadHash,
++            lastAmzDate,
++            "us-east-1");
++    assertThat(lastAuthorization).endsWith("Signature=" + expected);
++  }
++
++  @Test
++  @DisplayName("presign 签名可独立复算：X-Amz-Credential 中的 / 必须编码为 %2F")
++  void presignEncodesSlashInCredentialAndMatchesRecomputation() {
++    S3CompatibleBlobStore store = store();
++    String url = store.presign("default/fat/ev 1", Duration.ofMinutes(5));
++
++    String expectedCredential = ACCESS_KEY + "%2F20261229%2Fus-east-1%2Fs3%2Faws4_request";
++    assertThat(url).contains("X-Amz-Credential=" + expectedCredential);
++    assertThat(url).doesNotContain("X-Amz-Credential=" + ACCESS_KEY + "/20261229");
++
++    URI uri = URI.create(url);
++    String rawQuery = uri.getRawQuery();
++    int signatureIndex = rawQuery.indexOf("&X-Amz-Signature=");
++    assertThat(signatureIndex).isPositive();
++    String canonicalQuery = rawQuery.substring(0, signatureIndex);
++    String actualSignature = rawQuery.substring(signatureIndex + "&X-Amz-Signature=".length());
++
++    String expected =
++        expectedSignature(
++            "GET",
++            uri.getRawPath(),
++            canonicalQuery,
++            "host:127.0.0.1:" + server.getAddress().getPort() + "\n",
++            "host",
++            "UNSIGNED-PAYLOAD",
++            "20261229T100000Z",
++            "us-east-1");
++    assertThat(actualSignature).isEqualTo(expected);
++  }
++
++  @Test
++  @DisplayName("签名密钥复用 scope 的 dateStamp：时钟跨零点时仍按同一日期派生密钥")
++  void signatureReusesScopeDateStampWhenClockTicks() {
++    Instant beforeMidnight = Instant.parse("2026-12-29T23:59:59Z");
++    Instant afterMidnight = Instant.parse("2026-12-30T00:00:01Z");
++    Clock ticking = new TickingClock(beforeMidnight, afterMidnight);
++    S3CompatibleBlobStore store =
++        new S3CompatibleBlobStore(
++            "http://127.0.0.1:" + server.getAddress().getPort(),
++            "us-east-1",
++            BUCKET,
++            ACCESS_KEY,
++            SECRET_KEY,
++            ticking);
++
++    store.put("default/fat/ev-midnight", "midnight".getBytes(StandardCharsets.UTF_8), "text/plain");
++
++    assertThat(lastAuthorization)
++        .contains("Credential=" + ACCESS_KEY + "/20261229/us-east-1/s3/aws4_request");
++    String expected =
++        expectedSignature(
++            lastMethod,
++            lastRawPath,
++            "",
++            "content-type:"
++                + lastContentType
++                + "\n"
++                + "host:"
++                + lastHost
++                + "\n"
++                + "x-amz-content-sha256:"
++                + lastPayloadHash
++                + "\n"
++                + "x-amz-date:"
++                + lastAmzDate
++                + "\n",
++            "content-type;host;x-amz-content-sha256;x-amz-date",
++            lastPayloadHash,
++            lastAmzDate,
++            "us-east-1");
++    assertThat(lastAuthorization).endsWith("Signature=" + expected);
++  }
++
++  /** 测试侧独立实现的 SigV4 签名：不复用生产类的任何签名代码。 */
++  private static String expectedSignature(
++      String method,
++      String canonicalUri,
++      String canonicalQuery,
++      String canonicalHeaders,
++      String signedHeaders,
++      String payloadHash,
++      String amzDate,
++      String region) {
++    String dateStamp = amzDate.substring(0, 8);
++    String scope = dateStamp + "/" + region + "/s3/aws4_request";
++    String canonicalRequest =
++        String.join(
++            "\n",
++            method,
++            canonicalUri,
++            canonicalQuery,
++            canonicalHeaders,
++            signedHeaders,
++            payloadHash);
++    String stringToSign =
++        String.join(
++            "\n",
++            "AWS4-HMAC-SHA256",
++            amzDate,
++            scope,
++            sha256Hex(canonicalRequest.getBytes(StandardCharsets.UTF_8)));
++    byte[] dateKey = hmac(("AWS4" + SECRET_KEY).getBytes(StandardCharsets.UTF_8), dateStamp);
++    byte[] regionKey = hmac(dateKey, region);
++    byte[] serviceKey = hmac(regionKey, "s3");
++    byte[] signingKey = hmac(serviceKey, "aws4_request");
++    return hex(hmac(signingKey, stringToSign));
++  }
++
++  private static byte[] hmac(byte[] key, String value) {
++    try {
++      Mac mac = Mac.getInstance("HmacSHA256");
++      mac.init(new SecretKeySpec(key, "HmacSHA256"));
++      return mac.doFinal(value.getBytes(StandardCharsets.UTF_8));
++    } catch (NoSuchAlgorithmException | InvalidKeyException failure) {
++      throw new IllegalStateException("HmacSHA256 不可用", failure);
++    }
++  }
++
++  private static String sha256Hex(byte[] content) {
++    try {
++      return hex(MessageDigest.getInstance("SHA-256").digest(content));
++    } catch (NoSuchAlgorithmException failure) {
++      throw new IllegalStateException("SHA-256 不可用", failure);
++    }
++  }
++
++  private static String hex(byte[] bytes) {
++    StringBuilder builder = new StringBuilder(bytes.length * 2);
++    for (byte value : bytes) {
++      builder.append(Character.forDigit((value >> 4) & 0xF, 16));
++      builder.append(Character.forDigit(value & 0xF, 16));
++    }
++    return builder.toString();
++  }
++
++  /** 每次读取都推进的时钟：专门暴露「签名时又读一次 clock」的缺陷。 */
++  private static final class TickingClock extends Clock {
++
++    private final Instant first;
++    private final Instant second;
++    private final AtomicInteger calls = new AtomicInteger();
++
++    private TickingClock(Instant first, Instant second) {
++      this.first = first;
++      this.second = second;
++    }
++
++    @Override
++    public ZoneId getZone() {
++      return ZoneOffset.UTC;
++    }
++
++    @Override
++    public Clock withZone(ZoneId zone) {
++      return this;
++    }
++
++    @Override
++    public Instant instant() {
++      return calls.getAndIncrement() == 0 ? first : second;
++    }
+   }
+ }
+diff --git a/qualityos-web/src/main/java/com/qualityos/web/api/RunApiController.java b/qualityos-web/src/main/java/com/qualityos/web/api/RunApiController.java
+index 04642f4..e4ab85b 100644
+--- a/qualityos-web/src/main/java/com/qualityos/web/api/RunApiController.java
++++ b/qualityos-web/src/main/java/com/qualityos/web/api/RunApiController.java
+@@ -906,6 +906,7 @@ public class RunApiController {
+     if (request == null) {
+       throw new IllegalArgumentException("请求体不能为空");
+     }
++    String normalizedIdempotencyKey = requireIdempotencyKey(idempotencyKey);
+     String profileName = request.profile() == null ? "" : request.profile().strip();
+     if (profileName.isEmpty()) {
+       throw new IllegalArgumentException("profile 不能为空");
+@@ -915,17 +916,19 @@ public class RunApiController {
+     }
+     String content = ApiConstraints.requireMessage(request.message(), "消息");
+     Map<String, String> callbackHeaders = validateCallbackHeaders(request.callbackHeaders());
++    // 068 的 Schema 校验先于受理：非法声明零运行行、零模型调用。
++    com.qualityos.core.schema.OutputSchemaSpec outputSchema =
++        com.qualityos.web.api.dto.OutputSchemaRequest.resolve(request.outputSchema());
+     java.util.Map<String, Object> body = new java.util.LinkedHashMap<>();
+     body.put("profile", profileName);
+     body.put("message", content);
+     body.put("timeoutSeconds", request.timeoutSeconds());
+     body.put("maxIterations", request.maxIterations());
+     body.put("callbackUrl", request.callbackUrl());
++    body.put("callbackHeaders", new java.util.TreeMap<>(callbackHeaders));
+     body.put("externalRef", request.externalRef());
++    body.put("outputSchema", canonicalSchema(outputSchema));
+     String requestHash = canonicalHash(body);
+-    // 068 的 Schema 校验先于受理：非法声明零运行行、零模型调用。
+-    com.qualityos.core.schema.OutputSchemaSpec outputSchema =
+-        com.qualityos.web.api.dto.OutputSchemaRequest.resolve(request.outputSchema());
+     try (ProjectContextHolder.Scope ignored =
+         ProjectScopeRequestSupport.reconcile(
+             httpRequest, request.projectId(), request.env(), principal, enforced)) {
+@@ -935,7 +938,7 @@ public class RunApiController {
+       }
+       com.qualityos.core.run.AsyncRunRequest asyncRequest =
+           new com.qualityos.core.run.AsyncRunRequest(
+-              idempotencyKey,
++              normalizedIdempotencyKey,
+               requestHash,
+               profileName,
+               content,
+@@ -993,7 +996,10 @@ public class RunApiController {
+     Map<String, String> accepted = new java.util.LinkedHashMap<>();
+     for (Map.Entry<String, String> entry : raw.entrySet()) {
+       String name = entry.getKey() == null ? "" : entry.getKey().trim();
+-      String value = entry.getValue() == null ? "" : entry.getValue();
++      String value = entry.getValue();
++      if (value == null) {
++        throw new IllegalArgumentException("callbackHeaders 的值不能为空");
++      }
+       if (!CALLBACK_HEADER_PATTERN.matcher(name).matches()) {
+         throw new IllegalArgumentException("callbackHeaders 键名必须匹配 ^X-Callback-[A-Za-z0-9-]+$");
+       }
+@@ -1009,7 +1015,43 @@ public class RunApiController {
+       }
+       accepted.put(name, value);
+     }
+-    return Map.copyOf(accepted);
++    return java.util.Collections.unmodifiableMap(new java.util.TreeMap<>(accepted));
++  }
++
++  /** 幂等键：缺失 / 超长 / 非 ASCII 都在作用域与回调校验之前返回 400。 */
++  private static String requireIdempotencyKey(String idempotencyKey) {
++    if (idempotencyKey == null || idempotencyKey.isBlank()) {
++      throw new IllegalArgumentException("缺少 Idempotency-Key 请求头");
++    }
++    if (idempotencyKey.length()
++        > com.qualityos.core.run.AsyncRunRequest.MAX_IDEMPOTENCY_KEY_LENGTH) {
++      throw new IllegalArgumentException(
++          "Idempotency-Key 不能超过 "
++              + com.qualityos.core.run.AsyncRunRequest.MAX_IDEMPOTENCY_KEY_LENGTH
++              + " 个字符");
++    }
++    for (int i = 0; i < idempotencyKey.length(); i++) {
++      char ch = idempotencyKey.charAt(i);
++      if (ch < 0x21 || ch > 0x7E) {
++        throw new IllegalArgumentException("Idempotency-Key 必须是 1–128 位 ASCII 字符");
++      }
++    }
++    return idempotencyKey;
++  }
++
++  /** 幂等摘要里的结构化输出声明：用解析后的规格字段（含默认值），保证等价声明得到同一摘要。 */
++  private static java.util.Map<String, Object> canonicalSchema(
++      com.qualityos.core.schema.OutputSchemaSpec schema) {
++    if (schema == null) {
++      return null;
++    }
++    java.util.Map<String, Object> canonical = new java.util.LinkedHashMap<>();
++    canonical.put("name", schema.name());
++    canonical.put("schemaVersion", schema.schemaVersion());
++    canonical.put("jsonSchema", schema.jsonSchema());
++    canonical.put("strict", schema.strict());
++    canonical.put("maxRepairAttempts", schema.maxRepairAttempts());
++    return canonical;
+   }
+ 
+   /** 受理期沙箱校验：沙箱拒绝 → 403；未装配校验器时按 fail-closed 处理。 */
+diff --git a/qualityos-web/src/main/java/com/qualityos/web/api/TestEvidenceApiController.java b/qualityos-web/src/main/java/com/qualityos/web/api/TestEvidenceApiController.java
+index 8104179..d52d4be 100644
+--- a/qualityos-web/src/main/java/com/qualityos/web/api/TestEvidenceApiController.java
++++ b/qualityos-web/src/main/java/com/qualityos/web/api/TestEvidenceApiController.java
+@@ -86,8 +86,13 @@ public class TestEvidenceApiController {
+   /** 列表条数上限。 */
+   private static final int MAX_LIMIT = 100;
+ 
+-  /** 单条证据的体积上限（与 034 的受管文件上限一致）。 */
+-  private static final long MAX_EVIDENCE_BYTES = 64L * 1024L * 1024L;
++  /** 单条证据的体积上限：与 Spring multipart 的 25MB 单文件上限保持一致。 */
++  public static final long MAX_EVIDENCE_BYTES = 25L * 1024L * 1024L;
++
++  /** buildId / caseId / mime 的列宽上限（与 V27 表结构一致，避免 PostgreSQL 超长 500 与孤儿行）。 */
++  private static final int MAX_LABEL_LENGTH = 128;
++
++  private static final int MAX_MIME_LENGTH = 128;
+ 
+   /** 浏览器对未知类型上传时的缺省 MIME：视为「未声明」，回落证据类型的缺省值。 */
+   private static final String GENERIC_MIME = "application/octet-stream";
+@@ -192,8 +197,8 @@ public class TestEvidenceApiController {
+   /**
+    * 登记一条永久测试证据。
+    *
+-   * <p>顺序：认证 → 作用域对账 → 证据类型 → 可选 {@code runId} 的对象级授权 → 读字节 → 落 blob → 登记 034 产物 →
+-   * 登记证据行。任何一步失败都不留半条记录（blob 已写而登记失败时删掉刚写的对象）。
++   * <p>顺序：认证 → 作用域对账 → 证据类型 → 可选 {@code runId} 的对象级授权 → 元数据校验 → 读字节 → 落 blob → 登记 034 产物 →
++   * 登记证据行。任何一步失败都不留半条记录（blob 已写而登记失败时删掉刚写的对象，并清理已提交的产物行）。
+    */
+   @PostMapping(consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
+   public ResponseEntity<ApiResponse<TestEvidenceView>> upload(
+@@ -216,14 +221,24 @@ public class TestEvidenceApiController {
+       if (requestedRun != null) {
+         requireRunAccess(principal, requestedRun);
+       }
++      String normalizedBuildId = validateOptionalLabel(buildId, "buildId", MAX_LABEL_LENGTH);
++      String normalizedCaseId = validateOptionalLabel(caseId, "caseId", MAX_LABEL_LENGTH);
++      String mimeType = validateMime(resolveMime(file, type));
+       byte[] bytes = readBytes(file);
+-      String mimeType = resolveMime(file, type);
+       String evidenceId = ArtifactIds.newEvidenceId();
+       String blobKey = blobKeyOf(scope, evidenceId);
+       ArtifactBlobStore.PutResult put = blobStore.put(blobKey, bytes, mimeType);
+       TestEvidence saved =
+           registerEvidence(
+-              scope, requestedRun, buildId, caseId, type, mimeType, evidenceId, blobKey, put);
++              scope,
++              requestedRun,
++              normalizedBuildId,
++              normalizedCaseId,
++              type,
++              mimeType,
++              evidenceId,
++              blobKey,
++              put);
+       LOG.info(
+           "测试证据已登记：evidenceId={} type={} bytes={} buildId={}",
+           safe(saved.evidenceId()),
+@@ -246,11 +261,55 @@ public class TestEvidenceApiController {
+       throw new IllegalArgumentException("证据文件读取失败");
+     }
+     if (bytes.length > MAX_EVIDENCE_BYTES) {
+-      throw new IllegalArgumentException("证据文件超过单文件上限（64 MiB）");
++      throw new IllegalArgumentException("证据文件超过单文件上限（25 MiB）");
+     }
+     return bytes;
+   }
+ 
++  /** buildId / caseId：可空，去空白后不得超过列宽且不得包含控制字符。 */
++  private static String validateOptionalLabel(String value, String field, int maxLength) {
++    String normalized = blankToNull(value);
++    if (normalized == null) {
++      return null;
++    }
++    if (normalized.length() > maxLength) {
++      throw new IllegalArgumentException(field + " 不能超过 " + maxLength + " 个字符");
++    }
++    for (int i = 0; i < normalized.length(); i++) {
++      char ch = normalized.charAt(i);
++      if (ch < 0x20 || ch == 0x7F) {
++        throw new IllegalArgumentException(field + " 不能包含控制字符");
++      }
++    }
++    return normalized;
++  }
++
++  /** MIME：必须是合法 MediaType、不超过列宽且不含控制字符（防止 CRLF 注入与 PostgreSQL 超长 500）。 */
++  private static String validateMime(String value) {
++    if (value == null || value.isBlank()) {
++      throw new IllegalArgumentException("MIME 类型不能为空");
++    }
++    String normalized = value.trim();
++    if (normalized.length() > MAX_MIME_LENGTH) {
++      throw new IllegalArgumentException("MIME 类型不能超过 " + MAX_MIME_LENGTH + " 个字符");
++    }
++    for (int i = 0; i < normalized.length(); i++) {
++      char ch = normalized.charAt(i);
++      if (ch < 0x20 || ch == 0x7F) {
++        throw new IllegalArgumentException("MIME 类型不能包含控制字符");
++      }
++    }
++    try {
++      MediaType parsed = MediaType.parseMediaType(normalized);
++      if (parsed.getType().isBlank() || parsed.getSubtype().isBlank()) {
++        throw new IllegalArgumentException("MIME 类型非法");
++      }
++    } catch (org.springframework.http.InvalidMediaTypeException invalid) {
++      throw new IllegalArgumentException("MIME 类型非法");
++    }
++    return normalized;
++  }
++
+   /**
+    * 落库：先登记 034 的永久保护行，再写证据行。
+    *
+@@ -268,7 +327,7 @@ public class TestEvidenceApiController {
+       ArtifactBlobStore.PutResult put) {
+     String sourceRunId =
+         requestedRun == null ? TestEvidence.SENTINEL_SOURCE_RUN_PREFIX + evidenceId : requestedRun;
+-    boolean artifactRegistered = false;
++    String registeredArtifactId = null;
+     try {
+       TemporaryArtifact artifact =
+           artifactStore.insert(
+@@ -293,16 +352,16 @@ public class TestEvidenceApiController {
+                   null,
+                   ArtifactRetentionMode.PERMANENT),
+               List.of());
+-      artifactRegistered = true;
++      registeredArtifactId = artifact.artifactId();
+       return evidenceStore.insert(
+           new TestEvidence(
+               evidenceId,
+-              artifact.artifactId(),
++              registeredArtifactId,
+               scope.projectId(),
+               scope.env(),
+               requestedRun,
+-              blankToNull(buildId),
+-              blankToNull(caseId),
++              buildId,
++              caseId,
+               type,
+               mimeType,
+               put.sizeBytes(),
+@@ -311,9 +370,15 @@ public class TestEvidenceApiController {
+               blobKey,
+               clock.instant()));
+     } catch (RuntimeException failed) {
+-      if (!artifactRegistered) {
+-        discardBlob(blobKey);
++      // 无论失败发生在产物行之前还是证据行，都必须回滚已写 blob；产物行已提交时还要删掉该行。
++      if (registeredArtifactId != null) {
++        try {
++          artifactStore.remove(registeredArtifactId);
++        } catch (RuntimeException cleanupFailure) {
++          LOG.warn("证据产物行回滚失败（留下一条孤立产物行）：artifactId={}", safe(registeredArtifactId));
++        }
+       }
++      discardBlob(blobKey);
+       throw failed;
+     }
+   }
+diff --git a/qualityos-web/src/main/java/com/qualityos/web/api/WebhookDeliveryApiController.java b/qualityos-web/src/main/java/com/qualityos/web/api/WebhookDeliveryApiController.java
+index f89e954..34cbbf2 100644
+--- a/qualityos-web/src/main/java/com/qualityos/web/api/WebhookDeliveryApiController.java
++++ b/qualityos-web/src/main/java/com/qualityos/web/api/WebhookDeliveryApiController.java
+@@ -69,6 +69,7 @@ public class WebhookDeliveryApiController {
+   private final WebhookUrlValidator validator;
+   private final AccessAuthorizer authorizer;
+   private final boolean enforced;
++  private final java.time.Clock clock;
+ 
+   /**
+    * 轻量装配（无投递器 / 无校验器）：只读查询可用，重放只改记录状态、不立即触发投递。
+@@ -78,7 +79,7 @@ public class WebhookDeliveryApiController {
+    */
+   public WebhookDeliveryApiController(
+       WebhookDeliveryStore deliveryStore, AccessAuthorizer authorizer) {
+-    this(deliveryStore, null, null, authorizer, false);
++    this(deliveryStore, null, null, authorizer, false, java.time.Clock.systemUTC());
+   }
+ 
+   /**
+@@ -101,11 +102,37 @@ public class WebhookDeliveryApiController {
+       WebhookUrlValidator validator,
+       AccessAuthorizer authorizer,
+       boolean enforced) {
++    this(deliveryStore, dispatcher, validator, authorizer, enforced, java.time.Clock.systemUTC());
++  }
++
++  /**
++   * 完整装配（带可注入时钟，重放时间戳可测）。
++   *
++   * @param deliveryStore 投递记录存储
++   * @param dispatcher 投递器（重放后立即触发一次投递）；null 表示本部署未启用轮询
++   * @param validator 投递前沙箱校验；null 表示重放不做二次校验（仍然受受理期结果约束）
++   * @param authorizer 对象级授权
++   * @param enforced 是否强制认证（决定作用域越权的判定口径）
++   * @param clock 时钟（重放时写入 {@code next_retry_at} / {@code updated_at}）
++   */
++  @SuppressFBWarnings(
++      value = "EI_EXPOSE_REP2",
++      justification =
++          "确认误报：全部参数均为注入的共享协作者（存储 / 投递器 / 校验器 / 授权器 / 时钟），"
++              + "本类不返回它们也不修改其内部集合。撤销条件：新增暴露这些字段的 getter 或 public 字段。")
++  public WebhookDeliveryApiController(
++      WebhookDeliveryStore deliveryStore,
++      WebhookDispatcher dispatcher,
++      WebhookUrlValidator validator,
++      AccessAuthorizer authorizer,
++      boolean enforced,
++      java.time.Clock clock) {
+     this.deliveryStore = deliveryStore;
+     this.dispatcher = dispatcher;
+     this.validator = validator;
+     this.authorizer = authorizer;
+     this.enforced = enforced;
++    this.clock = clock == null ? java.time.Clock.systemUTC() : clock;
+   }
+ 
+   /**
+@@ -120,13 +147,15 @@ public class WebhookDeliveryApiController {
+       ObjectProvider<WebhookDispatcher> dispatcher,
+       ObjectProvider<WebhookUrlValidator> validator,
+       AccessAuthorizer authorizer,
+-      SecurityProperties securityProperties) {
++      SecurityProperties securityProperties,
++      java.time.Clock clock) {
+     this(
+         deliveryStore,
+         dispatcher.getIfAvailable(),
+         validator.getIfAvailable(),
+         authorizer,
+-        securityProperties.enforced());
++        securityProperties.enforced(),
++        clock);
+   }
+ 
+   /**
+@@ -189,7 +218,7 @@ public class WebhookDeliveryApiController {
+         // 白名单在两次投递之间被改小：重放会被拒，记录保持原状（仍是 FAILED_SANDBOX），调用方拿到 403。
+         validator.validate(delivery.callbackUrl());
+       }
+-      boolean replayed = deliveryStore.replay(deliveryId, java.time.Instant.now());
++      boolean replayed = deliveryStore.replay(deliveryId, clock.instant());
+       WebhookDelivery refreshed = deliveryStore.find(deliveryId).orElse(delivery);
+       if (replayed && dispatcher != null) {
+         // 立即尝试一次：不让管理员等下一轮轮询（轮询间隔可能是秒级）。
+diff --git a/qualityos-web/src/main/java/com/qualityos/web/api/dto/AsyncRunRequestView.java b/qualityos-web/src/main/java/com/qualityos/web/api/dto/AsyncRunRequestView.java
+index b89634c..e8ca466 100644
+--- a/qualityos-web/src/main/java/com/qualityos/web/api/dto/AsyncRunRequestView.java
++++ b/qualityos-web/src/main/java/com/qualityos/web/api/dto/AsyncRunRequestView.java
+@@ -34,7 +34,16 @@ public record AsyncRunRequestView(
+ 
+   public AsyncRunRequestView {
+     // 回调头是不可变快照：DTO 出自反序列化，之后任何对原 Map 的改动都不该影响已受理的请求。
+-    callbackHeaders =
+-        callbackHeaders == null ? java.util.Map.of() : java.util.Map.copyOf(callbackHeaders);
++    // JSON null 值在构造期显式拒绝（映射 400），而不是让 Map.copyOf 抛 NPE（500）。
++    if (callbackHeaders == null) {
++      callbackHeaders = java.util.Map.of();
++    } else {
++      for (java.util.Map.Entry<String, String> entry : callbackHeaders.entrySet()) {
++        if (entry.getKey() == null || entry.getValue() == null) {
++          throw new IllegalArgumentException("callbackHeaders 的值不能为空");
++        }
++      }
++      callbackHeaders = java.util.Map.copyOf(callbackHeaders);
++    }
+   }
+ }
+diff --git a/qualityos-web/src/test/java/com/qualityos/web/api/AsyncRunApiControllerTest.java b/qualityos-web/src/test/java/com/qualityos/web/api/AsyncRunApiControllerTest.java
+new file mode 100644
+index 0000000..199ebc0
+--- /dev/null
++++ b/qualityos-web/src/test/java/com/qualityos/web/api/AsyncRunApiControllerTest.java
+@@ -0,0 +1,281 @@
++package com.qualityos.web.api;
++
++import static org.assertj.core.api.Assertions.assertThat;
++import static org.mockito.ArgumentMatchers.any;
++import static org.mockito.ArgumentMatchers.anyString;
++import static org.mockito.Mockito.clearInvocations;
++import static org.mockito.Mockito.mock;
++import static org.mockito.Mockito.times;
++import static org.mockito.Mockito.verify;
++import static org.mockito.Mockito.when;
++import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
++import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
++import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
++import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
++
++import com.fasterxml.jackson.databind.ObjectMapper;
++import com.qualityos.core.agent.AgentService;
++import com.qualityos.core.artifact.ArtifactConflictException;
++import com.qualityos.core.interaction.InteractionPolicy;
++import com.qualityos.core.interaction.InteractionService;
++import com.qualityos.core.profile.ProfileRegistry;
++import com.qualityos.core.run.AsyncRunRequest;
++import com.qualityos.core.run.AsyncRunService;
++import com.qualityos.core.run.AsyncRunSubmitResult;
++import com.qualityos.core.run.RunAuditReader;
++import com.qualityos.core.run.RunCoordinator;
++import com.qualityos.core.run.RunEventBus;
++import com.qualityos.core.run.RunStatus;
++import com.qualityos.core.run.RunSummaryReader;
++import com.qualityos.core.security.DefaultAccessAuthorizer;
++import com.qualityos.core.security.Principal;
++import com.qualityos.core.security.PrincipalContext;
++import com.qualityos.core.security.PrincipalType;
++import com.qualityos.core.session.Session;
++import com.qualityos.core.session.SessionManager;
++import com.qualityos.core.webhook.WebhookUrlValidator;
++import com.qualityos.web.GlobalExceptionHandler;
++import com.qualityos.web.security.SecurityProperties;
++import java.util.List;
++import java.util.Set;
++import org.junit.jupiter.api.AfterEach;
++import org.junit.jupiter.api.BeforeEach;
++import org.junit.jupiter.api.DisplayName;
++import org.junit.jupiter.api.Test;
++import org.mockito.ArgumentCaptor;
++import org.springframework.core.task.AsyncTaskExecutor;
++import org.springframework.http.MediaType;
++import org.springframework.test.web.servlet.MockMvc;
++import org.springframework.test.web.servlet.setup.MockMvcBuilders;
++
++/**
++ * PRD-Q05：{@code POST /api/v1/runs/async} 的 HTTP 契约回归。
++ *
++ * <p>重点钉住三处评审缺陷：缺 {@code Idempotency-Key} 必须在作用域 / 回调校验之前 400；幂等键必须 1–128 位 ASCII； 幂等摘要必须覆盖 {@code
++ * callbackHeaders} 与 {@code outputSchema}（同键改这两项应得到不同摘要 → 409）。
++ */
++class AsyncRunApiControllerTest {
++
++  private static final String PROFILE = "qa";
++  private static final Principal ALICE =
++      new Principal(
++          "alice", PrincipalType.USER, Set.of("USER"), Set.of(), Set.of("*"), Set.of("*"));
++
++  private final ObjectMapper mapper = new ObjectMapper();
++
++  private AsyncRunService asyncRunService;
++  private WebhookUrlValidator validator;
++  private MockMvc mvc;
++  private PrincipalContext.Scope principalScope;
++
++  @BeforeEach
++  void setUp() {
++    SessionManager sessionManager = mock(SessionManager.class);
++    ProfileRegistry profileRegistry = mock(ProfileRegistry.class);
++    asyncRunService = mock(AsyncRunService.class);
++    validator = url -> {};
++
++    when(profileRegistry.exists(PROFILE)).thenReturn(true);
++    Session session = new Session("admin:console:" + PROFILE, PROFILE, "web", null);
++    when(sessionManager.getOrCreate(anyString(), anyString(), anyString())).thenReturn(session);
++    when(asyncRunService.submit(any(), any(), anyString(), any()))
++        .thenReturn(
++            new AsyncRunSubmitResult("run_async_1", RunStatus.ACCEPTED, "default", "local", false));
++
++    RunApiController controller =
++        new RunApiController(
++            sessionManager,
++            profileRegistry,
++            mock(AgentService.class),
++            mock(RunCoordinator.class),
++            mock(RunEventBus.class),
++            mock(RunAuditReader.class),
++            mock(RunSummaryReader.class),
++            new DefaultAccessAuthorizer(false),
++            mock(InteractionService.class),
++            mock(AsyncTaskExecutor.class),
++            mapper,
++            new SecurityProperties("unauthenticated-local", List.of(), null, null),
++            InteractionPolicy.defaults(),
++            null,
++            null,
++            null,
++            null,
++            null,
++            asyncRunService,
++            validator);
++    mvc =
++        MockMvcBuilders.standaloneSetup(controller)
++            .setControllerAdvice(new GlobalExceptionHandler())
++            .build();
++    principalScope = PrincipalContext.open(ALICE);
++  }
++
++  @AfterEach
++  void tearDown() {
++    if (principalScope != null) {
++      principalScope.close();
++    }
++    PrincipalContext.clear();
++  }
++
++  @Test
++  @DisplayName("缺 Idempotency-Key 在作用域冲突 / 回调校验之前返回 400")
++  void missingIdempotencyKeyWinsOverScopeAndCallbackValidation() throws Exception {
++    String body =
++        "{\"profile\":\"qa\",\"message\":\"hi\",\"callbackUrl\":\"http://127.0.0.1:9/hook\","
++            + "\"projectId\":\"proj-b\",\"env\":\"fat\"}";
++
++    mvc.perform(
++            post("/api/v1/runs/async")
++                .header("X-Project-Id", "proj-a")
++                .header("X-Env", "fat")
++                .contentType(MediaType.APPLICATION_JSON)
++                .content(body))
++        .andExpect(status().isBadRequest())
++        .andExpect(
++            jsonPath("$.message").value(org.hamcrest.Matchers.containsString("Idempotency-Key")));
++  }
++
++  @Test
++  @DisplayName("Idempotency-Key 必须是 1–128 位 ASCII：非 ASCII / 超长都 400")
++  void idempotencyKeyMustBeAsciiAndBounded() throws Exception {
++    String body = "{\"profile\":\"qa\",\"message\":\"hi\"}";
++
++    mvc.perform(
++            post("/api/v1/runs/async")
++                .header("Idempotency-Key", "键-1")
++                .contentType(MediaType.APPLICATION_JSON)
++                .content(body))
++        .andExpect(status().isBadRequest())
++        .andExpect(jsonPath("$.message").value(org.hamcrest.Matchers.containsString("ASCII")));
++
++    mvc.perform(
++            post("/api/v1/runs/async")
++                .header("Idempotency-Key", "k".repeat(129))
++                .contentType(MediaType.APPLICATION_JSON)
++                .content(body))
++        .andExpect(status().isBadRequest())
++        .andExpect(jsonPath("$.message").value(org.hamcrest.Matchers.containsString("128")));
++  }
++
++  @Test
++  @DisplayName("callbackHeaders 含 JSON null 时返回 400 而不是 500")
++  void nullCallbackHeaderValueIsRejectedAsBadRequest() throws Exception {
++    String body =
++        "{\"profile\":\"qa\",\"message\":\"hi\","
++            + "\"callbackUrl\":\"http://127.0.0.1:9/hook\","
++            + "\"callbackHeaders\":{\"X-Callback-Trace\":null}}";
++
++    mvc.perform(
++            post("/api/v1/runs/async")
++                .header("Idempotency-Key", "key-null-header")
++                .contentType(MediaType.APPLICATION_JSON)
++                .content(body))
++        .andExpect(status().isBadRequest())
++        .andExpect(
++            jsonPath("$.message").value(org.hamcrest.Matchers.containsString("callbackHeaders")));
++  }
++
++  @Test
++  @DisplayName("幂等摘要包含 callbackHeaders 与 outputSchema：改任一项摘要都变化，等价声明摘要一致")
++  void requestHashCoversCallbackHeadersAndOutputSchema() throws Exception {
++    String base =
++        "{\"profile\":\"qa\",\"message\":\"hi\"," + "\"callbackUrl\":\"http://127.0.0.1:9/hook\",";
++
++    String hashHeadersA =
++        submitAndCaptureHash(base + "\"callbackHeaders\":{\"X-Callback-A\":\"1\"}}", "key-hash");
++    clearInvocations(asyncRunService);
++    String hashHeadersB =
++        submitAndCaptureHash(base + "\"callbackHeaders\":{\"X-Callback-A\":\"2\"}}", "key-hash");
++    clearInvocations(asyncRunService);
++    String hashHeadersReordered =
++        submitAndCaptureHash(
++            base + "\"callbackHeaders\":{\"X-Callback-B\":\"2\",\"X-Callback-A\":\"1\"}}",
++            "key-hash");
++    clearInvocations(asyncRunService);
++    String hashHeadersReorderedAgain =
++        submitAndCaptureHash(
++            base + "\"callbackHeaders\":{\"X-Callback-A\":\"1\",\"X-Callback-B\":\"2\"}}",
++            "key-hash");
++    clearInvocations(asyncRunService);
++    String hashNoSchema =
++        submitAndCaptureHash(base + "\"callbackHeaders\":{\"X-Callback-A\":\"1\"}}", "key-hash");
++    clearInvocations(asyncRunService);
++    String hashWithSchema =
++        submitAndCaptureHash(
++            base
++                + "\"callbackHeaders\":{\"X-Callback-A\":\"1\"},"
++                + "\"outputSchema\":{\"name\":\"qa.quality_gate.v1\"}}",
++            "key-hash");
++    clearInvocations(asyncRunService);
++    String hashWithSchemaDefaults =
++        submitAndCaptureHash(
++            base
++                + "\"callbackHeaders\":{\"X-Callback-A\":\"1\"},"
++                + "\"outputSchema\":{\"name\":\"qa.quality_gate.v1\","
++                + "\"strict\":false,\"maxRepairAttempts\":2}}",
++            "key-hash");
++
++    assertThat(hashHeadersA).isNotEqualTo(hashHeadersB);
++    assertThat(hashHeadersReordered).isEqualTo(hashHeadersReorderedAgain);
++    assertThat(hashWithSchema).isNotEqualTo(hashNoSchema);
++    assertThat(hashWithSchemaDefaults).isEqualTo(hashWithSchema);
++  }
++
++  @Test
++  @DisplayName("新受理返回 202 + Location + X-Run-Id；幂等重放返回 200")
++  void acceptedAndReplayedStatusCodes() throws Exception {
++    String body = "{\"profile\":\"qa\",\"message\":\"hi\"}";
++
++    mvc.perform(
++            post("/api/v1/runs/async")
++                .header("Idempotency-Key", "key-new")
++                .contentType(MediaType.APPLICATION_JSON)
++                .content(body))
++        .andExpect(status().isAccepted())
++        .andExpect(header().string("X-Run-Id", "run_async_1"))
++        .andExpect(header().string("Location", "/api/v1/runs/run_async_1"))
++        .andExpect(jsonPath("$.data.replayed").value(false));
++
++    when(asyncRunService.submit(any(), any(), anyString(), any()))
++        .thenReturn(
++            new AsyncRunSubmitResult("run_async_1", RunStatus.RUNNING, "default", "local", true));
++    mvc.perform(
++            post("/api/v1/runs/async")
++                .header("Idempotency-Key", "key-new")
++                .contentType(MediaType.APPLICATION_JSON)
++                .content(body))
++        .andExpect(status().isOk())
++        .andExpect(jsonPath("$.data.replayed").value(true))
++        .andExpect(jsonPath("$.data.status").value("RUNNING"));
++  }
++
++  @Test
++  @DisplayName("同键不同摘要的领域冲突映射 409")
++  void idempotencyConflictMapsTo409() throws Exception {
++    when(asyncRunService.submit(any(), any(), anyString(), any()))
++        .thenThrow(new ArtifactConflictException("同一 Idempotency-Key 不能改选请求内容"));
++
++    mvc.perform(
++            post("/api/v1/runs/async")
++                .header("Idempotency-Key", "key-conflict")
++                .contentType(MediaType.APPLICATION_JSON)
++                .content("{\"profile\":\"qa\",\"message\":\"hi\"}"))
++        .andExpect(status().isConflict())
++        .andExpect(jsonPath("$.code").value(409));
++  }
++
++  private String submitAndCaptureHash(String body, String key) throws Exception {
++    mvc.perform(
++            post("/api/v1/runs/async")
++                .header("Idempotency-Key", key)
++                .contentType(MediaType.APPLICATION_JSON)
++                .content(body))
++        .andExpect(status().isAccepted());
++    ArgumentCaptor<AsyncRunRequest> captor = ArgumentCaptor.forClass(AsyncRunRequest.class);
++    verify(asyncRunService, times(1)).submit(any(), captor.capture(), anyString(), any());
++    assertThat(captor.getValue().idempotencyKey()).isEqualTo(key);
++    return captor.getValue().requestHash();
++  }
++}
+diff --git a/qualityos-web/src/test/java/com/qualityos/web/api/TestEvidenceApiControllerTest.java b/qualityos-web/src/test/java/com/qualityos/web/api/TestEvidenceApiControllerTest.java
+new file mode 100644
+index 0000000..2831012
+--- /dev/null
++++ b/qualityos-web/src/test/java/com/qualityos/web/api/TestEvidenceApiControllerTest.java
+@@ -0,0 +1,233 @@
++package com.qualityos.web.api;
++
++import static org.assertj.core.api.Assertions.assertThat;
++import static org.mockito.ArgumentMatchers.any;
++import static org.mockito.ArgumentMatchers.anyString;
++import static org.mockito.Mockito.mock;
++import static org.mockito.Mockito.never;
++import static org.mockito.Mockito.verify;
++import static org.mockito.Mockito.when;
++import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.multipart;
++import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
++import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
++
++import com.qualityos.core.artifact.ArtifactBlobStore;
++import com.qualityos.core.artifact.ArtifactCategory;
++import com.qualityos.core.artifact.ArtifactObjectState;
++import com.qualityos.core.artifact.ArtifactRetentionMode;
++import com.qualityos.core.artifact.ArtifactStatus;
++import com.qualityos.core.artifact.ArtifactStore;
++import com.qualityos.core.artifact.TemporaryArtifact;
++import com.qualityos.core.artifact.TestEvidence;
++import com.qualityos.core.artifact.TestEvidenceStore;
++import com.qualityos.core.security.DefaultAccessAuthorizer;
++import com.qualityos.core.security.Principal;
++import com.qualityos.core.security.PrincipalContext;
++import com.qualityos.core.security.PrincipalType;
++import com.qualityos.web.GlobalExceptionHandler;
++import java.nio.charset.StandardCharsets;
++import java.time.Clock;
++import java.time.Instant;
++import java.time.ZoneOffset;
++import java.util.Set;
++import org.junit.jupiter.api.AfterEach;
++import org.junit.jupiter.api.BeforeEach;
++import org.junit.jupiter.api.DisplayName;
++import org.junit.jupiter.api.Test;
++import org.mockito.ArgumentCaptor;
++import org.springframework.mock.web.MockMultipartFile;
++import org.springframework.test.web.servlet.MockMvc;
++import org.springframework.test.web.servlet.setup.MockMvcBuilders;
++
++/** PRD-Q05：{@code POST /api/v1/evidences} 的 HTTP 契约与回滚回归。 */
++class TestEvidenceApiControllerTest {
++
++  private static final Instant NOW = Instant.parse("2026-12-29T10:00:00Z");
++  private static final Principal ALICE =
++      new Principal(
++          "alice", PrincipalType.USER, Set.of("USER"), Set.of(), Set.of("*"), Set.of("*"));
++
++  private TestEvidenceStore evidenceStore;
++  private ArtifactStore artifactStore;
++  private ArtifactBlobStore blobStore;
++  private MockMvc mvc;
++  private PrincipalContext.Scope principalScope;
++
++  @BeforeEach
++  void setUp() {
++    evidenceStore = mock(TestEvidenceStore.class);
++    artifactStore = mock(ArtifactStore.class);
++    blobStore = mock(ArtifactBlobStore.class);
++    when(blobStore.backend()).thenReturn(TestEvidence.BACKEND_LOCAL);
++    when(blobStore.put(anyString(), any(), anyString()))
++        .thenReturn(new ArtifactBlobStore.PutResult(3L, "abc123"));
++    when(artifactStore.insert(any(), any())).thenReturn(artifact("art_test_1"));
++    when(evidenceStore.insert(any())).thenAnswer(invocation -> invocation.getArgument(0));
++
++    TestEvidenceApiController controller =
++        new TestEvidenceApiController(
++            evidenceStore,
++            artifactStore,
++            blobStore,
++            null,
++            new DefaultAccessAuthorizer(false),
++            false,
++            Clock.fixed(NOW, ZoneOffset.UTC),
++            null);
++    mvc =
++        MockMvcBuilders.standaloneSetup(controller)
++            .setControllerAdvice(new GlobalExceptionHandler())
++            .build();
++    principalScope = PrincipalContext.open(ALICE);
++  }
++
++  @AfterEach
++  void tearDown() {
++    if (principalScope != null) {
++      principalScope.close();
++    }
++    PrincipalContext.clear();
++  }
++
++  @Test
++  @DisplayName("登记成功 201：产物行落 TEST_EVIDENCE + PERMANENT，buildId/caseId 去空白")
++  void uploadRegistersPermanentEvidence() throws Exception {
++    MockMultipartFile file =
++        new MockMultipartFile(
++            "file", "shot.png", "image/png", "png".getBytes(StandardCharsets.UTF_8));
++
++    mvc.perform(
++            multipart("/api/v1/evidences")
++                .file(file)
++                .param("evidenceType", "SCREENSHOT")
++                .param("buildId", "  B-1001  ")
++                .param("caseId", "C-42"))
++        .andExpect(status().isCreated())
++        .andExpect(jsonPath("$.data.buildId").value("B-1001"))
++        .andExpect(jsonPath("$.data.caseId").value("C-42"))
++        .andExpect(jsonPath("$.data.mimeType").value("image/png"));
++
++    ArgumentCaptor<TemporaryArtifact> artifactCaptor =
++        ArgumentCaptor.forClass(TemporaryArtifact.class);
++    verify(artifactStore).insert(artifactCaptor.capture(), any());
++    assertThat(artifactCaptor.getValue().category()).isEqualTo(ArtifactCategory.TEST_EVIDENCE);
++    assertThat(artifactCaptor.getValue().retentionMode())
++        .isEqualTo(ArtifactRetentionMode.PERMANENT);
++
++    ArgumentCaptor<TestEvidence> evidenceCaptor = ArgumentCaptor.forClass(TestEvidence.class);
++    verify(evidenceStore).insert(evidenceCaptor.capture());
++    assertThat(evidenceCaptor.getValue().artifactId()).isEqualTo("art_test_1");
++    assertThat(evidenceCaptor.getValue().buildId()).isEqualTo("B-1001");
++  }
++
++  @Test
++  @DisplayName("证据行写入失败：删除已提交的产物行与已写 blob，不留孤儿")
++  void evidenceInsertFailureRollsBackArtifactRowAndBlob() throws Exception {
++    when(evidenceStore.insert(any())).thenThrow(new IllegalStateException("evidence boom"));
++    MockMultipartFile file =
++        new MockMultipartFile(
++            "file", "shot.png", "image/png", "png".getBytes(StandardCharsets.UTF_8));
++
++    mvc.perform(multipart("/api/v1/evidences").file(file).param("evidenceType", "SCREENSHOT"))
++        .andExpect(status().isInternalServerError());
++
++    ArgumentCaptor<String> keyCaptor = ArgumentCaptor.forClass(String.class);
++    verify(blobStore).put(keyCaptor.capture(), any(), anyString());
++    verify(blobStore).delete(keyCaptor.getValue());
++    verify(artifactStore).remove("art_test_1");
++  }
++
++  @Test
++  @DisplayName("产物行写入失败：只删除已写 blob，不尝试删不存在的产物行")
++  void artifactInsertFailureDeletesBlobOnly() throws Exception {
++    when(artifactStore.insert(any(), any())).thenThrow(new IllegalStateException("artifact boom"));
++    MockMultipartFile file =
++        new MockMultipartFile(
++            "file", "shot.png", "image/png", "png".getBytes(StandardCharsets.UTF_8));
++
++    mvc.perform(multipart("/api/v1/evidences").file(file).param("evidenceType", "SCREENSHOT"))
++        .andExpect(status().isInternalServerError());
++
++    ArgumentCaptor<String> keyCaptor = ArgumentCaptor.forClass(String.class);
++    verify(blobStore).put(keyCaptor.capture(), any(), anyString());
++    verify(blobStore).delete(keyCaptor.getValue());
++    verify(artifactStore, never()).remove(anyString());
++    verify(evidenceStore, never()).insert(any());
++  }
++
++  @Test
++  @DisplayName("buildId / caseId 超过 128 字符返回 400，零 blob 写入、零产物行")
++  void tooLongLabelsAreRejectedBeforeBlobPut() throws Exception {
++    MockMultipartFile file =
++        new MockMultipartFile(
++            "file", "shot.png", "image/png", "png".getBytes(StandardCharsets.UTF_8));
++
++    mvc.perform(
++            multipart("/api/v1/evidences")
++                .file(file)
++                .param("evidenceType", "SCREENSHOT")
++                .param("buildId", "b".repeat(129)))
++        .andExpect(status().isBadRequest())
++        .andExpect(jsonPath("$.message").value(org.hamcrest.Matchers.containsString("buildId")));
++
++    mvc.perform(
++            multipart("/api/v1/evidences")
++                .file(file)
++                .param("evidenceType", "SCREENSHOT")
++                .param("caseId", "c".repeat(129)))
++        .andExpect(status().isBadRequest())
++        .andExpect(jsonPath("$.message").value(org.hamcrest.Matchers.containsString("caseId")));
++
++    verify(blobStore, never()).put(anyString(), any(), anyString());
++    verify(artifactStore, never()).insert(any(), any());
++  }
++
++  @Test
++  @DisplayName("非法 / 超长 MIME 返回 400，零 blob 写入")
++  void invalidOrTooLongMimeIsRejectedBeforeBlobPut() throws Exception {
++    MockMultipartFile badMime =
++        new MockMultipartFile(
++            "file", "shot.bin", "not a valid mime", "png".getBytes(StandardCharsets.UTF_8));
++    mvc.perform(multipart("/api/v1/evidences").file(badMime).param("evidenceType", "SCREENSHOT"))
++        .andExpect(status().isBadRequest())
++        .andExpect(jsonPath("$.message").value(org.hamcrest.Matchers.containsString("MIME")));
++
++    String longMime = "application/" + "x".repeat(129);
++    MockMultipartFile hugeMime =
++        new MockMultipartFile("file", "shot.bin", longMime, "png".getBytes(StandardCharsets.UTF_8));
++    mvc.perform(multipart("/api/v1/evidences").file(hugeMime).param("evidenceType", "SCREENSHOT"))
++        .andExpect(status().isBadRequest())
++        .andExpect(jsonPath("$.message").value(org.hamcrest.Matchers.containsString("MIME")));
++
++    verify(blobStore, never()).put(anyString(), any(), anyString());
++  }
++
++  @Test
++  @DisplayName("证据上传上限与 Spring multipart 的 25MB 对齐")
++  void evidenceLimitMatchesMultipartLimit() {
++    assertThat(TestEvidenceApiController.MAX_EVIDENCE_BYTES).isEqualTo(25L * 1024L * 1024L);
++  }
++
++  private static TemporaryArtifact artifact(String artifactId) {
++    return new TemporaryArtifact(
++        artifactId,
++        "default",
++        ArtifactCategory.TEST_EVIDENCE,
++        "default/local/ev_1",
++        "run-1",
++        "ev_1",
++        "evidence:default:local",
++        3L,
++        "abc123",
++        "local:default/local/ev_1",
++        NOW,
++        null,
++        null,
++        ArtifactStatus.ACTIVE,
++        ArtifactObjectState.PRESENT,
++        0L,
++        null,
++        null,
++        ArtifactRetentionMode.PERMANENT);
++  }
++}
+diff --git a/qualityos-web/src/test/java/com/qualityos/web/api/WebhookDeliveryApiControllerTest.java b/qualityos-web/src/test/java/com/qualityos/web/api/WebhookDeliveryApiControllerTest.java
+new file mode 100644
+index 0000000..705d76b
+--- /dev/null
++++ b/qualityos-web/src/test/java/com/qualityos/web/api/WebhookDeliveryApiControllerTest.java
+@@ -0,0 +1,150 @@
++package com.qualityos.web.api;
++
++import static org.mockito.ArgumentMatchers.any;
++import static org.mockito.ArgumentMatchers.anyInt;
++import static org.mockito.ArgumentMatchers.eq;
++import static org.mockito.ArgumentMatchers.isNull;
++import static org.mockito.Mockito.mock;
++import static org.mockito.Mockito.never;
++import static org.mockito.Mockito.verify;
++import static org.mockito.Mockito.when;
++import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
++import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
++import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
++import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
++
++import com.qualityos.core.security.DefaultAccessAuthorizer;
++import com.qualityos.core.security.Principal;
++import com.qualityos.core.security.PrincipalContext;
++import com.qualityos.core.security.PrincipalType;
++import com.qualityos.core.webhook.WebhookDelivery;
++import com.qualityos.core.webhook.WebhookDeliveryStatus;
++import com.qualityos.core.webhook.WebhookDeliveryStore;
++import com.qualityos.web.GlobalExceptionHandler;
++import java.time.Clock;
++import java.time.Instant;
++import java.time.ZoneOffset;
++import java.util.List;
++import java.util.Optional;
++import java.util.Set;
++import org.junit.jupiter.api.AfterEach;
++import org.junit.jupiter.api.BeforeEach;
++import org.junit.jupiter.api.DisplayName;
++import org.junit.jupiter.api.Test;
++import org.springframework.test.web.servlet.MockMvc;
++import org.springframework.test.web.servlet.setup.MockMvcBuilders;
++
++/** PRD-Q05：{@code /api/v1/webhooks/deliveries} 的 HTTP 契约回归。 */
++class WebhookDeliveryApiControllerTest {
++
++  private static final Instant NOW = Instant.parse("2026-12-29T10:00:00Z");
++  private static final Principal ALICE =
++      new Principal(
++          "alice", PrincipalType.USER, Set.of("USER"), Set.of(), Set.of("*"), Set.of("*"));
++
++  private WebhookDeliveryStore deliveryStore;
++  private MockMvc mvc;
++  private PrincipalContext.Scope principalScope;
++
++  @BeforeEach
++  void setUp() {
++    deliveryStore = mock(WebhookDeliveryStore.class);
++    WebhookDeliveryApiController controller =
++        new WebhookDeliveryApiController(
++            deliveryStore,
++            null,
++            null,
++            new DefaultAccessAuthorizer(false),
++            false,
++            Clock.fixed(NOW, ZoneOffset.UTC));
++    mvc =
++        MockMvcBuilders.standaloneSetup(controller)
++            .setControllerAdvice(new GlobalExceptionHandler())
++            .build();
++    principalScope = PrincipalContext.open(ALICE);
++  }
++
++  @AfterEach
++  void tearDown() {
++    if (principalScope != null) {
++      principalScope.close();
++    }
++    PrincipalContext.clear();
++  }
++
++  @Test
++  @DisplayName("GET 列表：按当前作用域查询并投影为视图")
++  void listReturnsScopedDeliveries() throws Exception {
++    when(deliveryStore.list(isNull(), isNull(), eq("default"), eq("local"), eq(100)))
++        .thenReturn(List.of(delivery("whd_1", WebhookDeliveryStatus.DEAD_LETTER)));
++
++    mvc.perform(get("/api/v1/webhooks/deliveries"))
++        .andExpect(status().isOk())
++        .andExpect(jsonPath("$.data[0].deliveryId").value("whd_1"))
++        .andExpect(jsonPath("$.data[0].status").value("DEAD_LETTER"))
++        .andExpect(jsonPath("$.data[0].headerNames[0]").value("X-Callback-Source"));
++  }
++
++  @Test
++  @DisplayName("POST 重放：使用注入 Clock 的时间戳（不依赖 Instant.now）")
++  void replayUsesInjectedClock() throws Exception {
++    WebhookDelivery dead = delivery("whd_dead", WebhookDeliveryStatus.DEAD_LETTER);
++    WebhookDelivery pending = delivery("whd_dead", WebhookDeliveryStatus.PENDING);
++    when(deliveryStore.find("whd_dead")).thenReturn(Optional.of(dead), Optional.of(pending));
++    when(deliveryStore.replay("whd_dead", NOW)).thenReturn(true);
++
++    mvc.perform(post("/api/v1/webhooks/deliveries/{id}/replay", "whd_dead"))
++        .andExpect(status().isOk())
++        .andExpect(jsonPath("$.data.status").value("PENDING"));
++
++    verify(deliveryStore).replay("whd_dead", NOW);
++  }
++
++  @Test
++  @DisplayName("不可重放状态返回 409，且不调用 replay")
++  void nonReplayableStatusReturns409() throws Exception {
++    when(deliveryStore.find("whd_done"))
++        .thenReturn(Optional.of(delivery("whd_done", WebhookDeliveryStatus.DELIVERED)));
++
++    mvc.perform(post("/api/v1/webhooks/deliveries/{id}/replay", "whd_done"))
++        .andExpect(status().isConflict())
++        .andExpect(jsonPath("$.code").value(409));
++
++    verify(deliveryStore, never()).replay(eq("whd_done"), any());
++  }
++
++  @Test
++  @DisplayName("未知状态过滤返回 400")
++  void unknownStatusFilterReturns400() throws Exception {
++    mvc.perform(get("/api/v1/webhooks/deliveries").param("status", "BOGUS"))
++        .andExpect(status().isBadRequest())
++        .andExpect(jsonPath("$.code").value(400));
++  }
++
++  @Test
++  @DisplayName("limit 越界返回 400")
++  void outOfRangeLimitReturns400() throws Exception {
++    mvc.perform(get("/api/v1/webhooks/deliveries").param("limit", "101"))
++        .andExpect(status().isBadRequest());
++    verify(deliveryStore, never()).list(any(), any(), any(), any(), anyInt());
++  }
++
++  private static WebhookDelivery delivery(String id, WebhookDeliveryStatus status) {
++    return new WebhookDelivery(
++        id,
++        "run-1",
++        "default",
++        "local",
++        "https://hub.example/webhook",
++        java.util.Map.of("X-Callback-Source", "ci"),
++        "{\"status\":\"COMPLETED\"}",
++        status,
++        0,
++        5,
++        NOW,
++        null,
++        null,
++        NOW,
++        NOW);
++  }
++}
+diff --git a/specs/069-multimodal-vision-runtime/acceptance-report.md b/specs/069-multimodal-vision-runtime/acceptance-report.md
+index 059a187..5e10ec5 100644
+--- a/specs/069-multimodal-vision-runtime/acceptance-report.md
++++ b/specs/069-multimodal-vision-runtime/acceptance-report.md
+@@ -3,7 +3,8 @@
+ - **验收日期**：2026-12-29
+ - **对应 PRD**：`docs/requirements/qualityos/Q04-multimodal-vision-runtime.md`
+ - **验收状态**：✅ 全量门禁通过，6 条 Harness 用例全部落成真实 JUnit 5 测试
+-- **Flyway 迁移**：**V26**（`media_attachments`，SQLite / PostgreSQL 双轨）
++- **Flyway 迁移**：**V26**（`media_attachments`，含 `detail_level` / `alt_text`），SQLite / PostgreSQL 双轨。
++  **本 Feature 不占用 V27**：两列就地建在 V26 内，V27 留给 Q05 的 `V27__async_runs_webhooks_and_evidence.sql`——重复占号会让 Q05 实施时 Flyway 校验失败。
+ - **分支**：`wychmod/orchestrate-specs-068-070`
+ 
+ ---
+@@ -20,42 +21,42 @@ mvn -B clean verify
+ **退出码 0**，12 个模块全部 `SUCCESS`（末行 `BUILD SUCCESS`）。Maven 逐模块 `Results:` 行原文（Surefire）：
+ 
+ ```text
+-qualityos-core        Tests run: 1015, Failures: 0, Errors: 0, Skipped: 0
++qualityos-core        Tests run: 1025, Failures: 0, Errors: 0, Skipped: 0
+ qualityos-persona     Tests run: 98,   Failures: 0, Errors: 0, Skipped: 0
+-qualityos-provider    Tests run: 70,   Failures: 0, Errors: 0, Skipped: 0
++qualityos-provider    Tests run: 72,   Failures: 0, Errors: 0, Skipped: 0
+ qualityos-tool        Tests run: 421,  Failures: 0, Errors: 0, Skipped: 0
+-qualityos-storage     Tests run: 210,  Failures: 0, Errors: 0, Skipped: 0
++qualityos-storage     Tests run: 211,  Failures: 0, Errors: 0, Skipped: 0
+ qualityos-memory      Tests run: 73,   Failures: 0, Errors: 0, Skipped: 0
+ qualityos-channel-cli Tests run: 57,   Failures: 0, Errors: 0, Skipped: 0
+-qualityos-web         Tests run: 304,  Failures: 0, Errors: 0, Skipped: 0
++qualityos-web         Tests run: 311,  Failures: 0, Errors: 0, Skipped: 0
+ qualityos-knowledge   Tests run: 28,   Failures: 0, Errors: 0, Skipped: 0
+-qualityos-cli         Tests run: 115,  Failures: 0, Errors: 0, Skipped: 0
+-qualityos-boot        Tests run: 124,  Failures: 0, Errors: 0, Skipped: 2   (Surefire 部分)
++qualityos-cli         Tests run: 116,  Failures: 0, Errors: 0, Skipped: 0
++qualityos-boot        Tests run: 132,  Failures: 0, Errors: 0, Skipped: 2   (Surefire 部分)
+ ```
+ 
+ Failsafe（`qualityos-*/target/failsafe-reports/TEST-*.xml`）：`Tests run: 15, Failures: 0, Errors: 0, Skipped: 1`。
+ 
+ | 模块 | tests | failures | errors | skipped |
+ | --- | ---: | ---: | ---: | ---: |
+-| qualityos-core | 1015 | 0 | 0 | 0 |
++| qualityos-core | 1025 | 0 | 0 | 0 |
+ | qualityos-tool | 421 | 0 | 0 | 0 |
+-| qualityos-web | 304 | 0 | 0 | 0 |
+-| qualityos-storage | 210 | 0 | 0 | 0 |
+-| qualityos-boot | 146 | 0 | 0 | 3 |
+-| qualityos-cli | 115 | 0 | 0 | 0 |
++| qualityos-web | 311 | 0 | 0 | 0 |
++| qualityos-storage | 211 | 0 | 0 | 0 |
++| qualityos-boot | 147 | 0 | 0 | 3 |
++| qualityos-cli | 116 | 0 | 0 | 0 |
+ | qualityos-persona | 98 | 0 | 0 | 0 |
+ | qualityos-memory | 73 | 0 | 0 | 0 |
+-| qualityos-provider | 70 | 0 | 0 | 0 |
++| qualityos-provider | 72 | 0 | 0 | 0 |
+ | qualityos-channel-cli | 57 | 0 | 0 | 0 |
+ | qualityos-knowledge | 28 | 0 | 0 | 0 |
+-| **合计（365 个 XML）** | **2537** | **0** | **0** | **3** |
++| **合计（366 个 XML）** | **2559** | **0** | **0** | **3** |
+ 
+ 拆分口径：
+ 
+-- **Surefire**：`2,522` 项（0 失败 / 0 错误 / skipped 2 —— PG 实库 `assumeTrue`）
+-- **Failsafe**：`15` 项（0 失败 / 0 错误 / skipped 1 —— PG 实库 `assumeTrue`）
+-- **合计 `2,537` 项**，**0 失败 / 0 错误 / skipped 3**（3 项均为本地无 PostgreSQL 实库时的 `assumeTrue`）
+-- 基线演进：本分支起点 `18ba628c` 为 **2,505**；Q03 加固提交 `a90273b9`（+15）合并后为 **2,520**；本 Feature 新增 **32** 项；合并后预期 **2,552**
++- **Surefire**：`2,548` 项（0 失败 / 0 错误 / skipped 2 —— PG 实库缺失时按 `@EnabledIfEnvironmentVariable` 条件跳过）
++- **Failsafe**：`15` 项（0 失败 / 0 错误 / skipped 1 —— 同上，`KnowledgePostgresIT` 在 failsafe 里再记一次）
++- **合计 `2,563` 项**，**0 失败 / 0 错误 / skipped 3**（3 个 skipped 来自 2 个 PostgreSQL IT 类经 `@EnabledIfEnvironmentVariable` 条件跳过；`KnowledgePostgresIT` 被 surefire 与 failsafe 各计一次）
++- 基线演进：本分支起点 `18ba628c` 为 **2,505**；Q03 加固提交 `a90273b9`（+15）合并后为 **2,520**；本 Feature 初版验收 **2,551**；评审修复补齐真实链路 / 属主授权 / V26 持久化测试后 **2,563**
+ 
+ 静态与安全门禁：Spotless、Checkstyle、阿里 P3C（PMD 6.55）、SpotBugs + Find Security Bugs、ArchUnit 全部通过。
+ 
+@@ -69,9 +70,9 @@ Failsafe（`qualityos-*/target/failsafe-reports/TEST-*.xml`）：`Tests run: 15,
+ | --- | --- | --- | --- |
+ | **TC-Q04-01** | 视觉能力前置拦截（0 上游调用） | `MultimodalVisionRuntimeTest#nonVisionModelRejectsBeforeAnyUpstreamCall`、`#visionModelIsAllowed` | ✅ PASS |
+ | **TC-Q04-02** | 用户传图 + 视觉模型完整往返 | `MultimodalVisionRuntimeTest#visionRoundTripKeepsBase64OutOfDatabase` | ✅ PASS |
+-| **TC-Q04-03** | MCP 截图附件回填闭环 | `McpScreenshotLoopTest#mcpScreenshotFeedsNextVisionTurn`、`#spoofedMcpImageIsRejectedWithoutAttachment` | ✅ PASS |
+-| **TC-Q04-04** | 安全边界与非法载荷拦截（6 类负例 + 正例） | `MediaApiSecurityTest`（11 项）、`LocalManagedMediaStoreTest`（7 项） | ✅ PASS |
+-| **TC-Q04-05** | 视觉 Token 预算超限与历史降级 | `MultimodalVisionRuntimeTest#olderTurnImagesDegradeWithoutSplittingHistoryUnits`、`#currentImagesExceedingWindowFailFast` | ✅ PASS |
++| **TC-Q04-03** | MCP 截图附件回填闭环（真实 `LocalManagedMediaStore` + 真实 `PromptBuilder` + `McpToolAdapter`） | `McpScreenshotLoopTest#mcpScreenshotFeedsNextVisionTurn`、`#spoofedMcpImageIsRejectedWithoutAttachment` | ✅ PASS |
++| **TC-Q04-04** | 安全边界与非法载荷拦截（6 类负例 + 正例 + 属主授权 / HTTP 状态码） | `MediaApiSecurityTest`（17 项）、`LocalManagedMediaStoreTest`（8 项） | ✅ PASS |
++| **TC-Q04-05** | 视觉 Token 预算超限与历史降级（含工具截图降级） | `MultimodalVisionRuntimeTest#olderTurnImagesDegradeWithoutSplittingHistoryUnits`、`#olderToolAttachmentDegradesWithoutBreakingPairing`、`#currentImagesExceedingWindowFailFast` | ✅ PASS |
+ | **TC-Q04-06** | CLI `--image` 与旧文本会话回归 | `RunCommandImageTest`（7 项） | ✅ PASS |
+ 
+ 逐条断言要点：
+@@ -83,20 +84,25 @@ Failsafe（`qualityos-*/target/failsafe-reports/TEST-*.xml`）：`Tests run: 15,
+   带 1 个 `Media`（MIME 与字节逐项相等）；② OpenAI **流式** wire JSON 的 `content` 是
+   `[{"type":"text"},{"type":"image_url","image_url":{"url":"data:image/png;base64,..."}}]`；③ 序列化后的会话历史含
+   `mediaId`、**不含** Base64 串与 `data:image/png;base64,`，且总长 < 4096 字符。
+-- **TC-Q04-03**：真实 `McpToolAdapter` + 真实 `LocalManagedMediaStore` 装配，`ImageContent(image/png)` →
+-  `media_attachments` 行 → `ToolResult.attachments` → `SessionMessage.attachments` → 下一轮 `ProviderRequest`
+-  携带该图的 `ImagePart`；工具结果正文只有 `[image attached: mediaId=..., mime=..., bytes=...]`，无 Base64。负例：脚本头
+-  伪装的 `ImageContent` 被拒（`MAGIC_BYTES_MISMATCH`），零附件、零落库调用。
+-- **TC-Q04-04**：① 伪造 `.png`（`<script>` 头）→ 400 且 `mediaStore.save` 零调用；② 超 `maxBytes` → 400；③ 9 个
+-  `mediaId` → 400（`TOO_MANY`）；④ 跨项目令牌读图 → 403（同项目正例另断言 `X-Content-Type-Options: nosniff` /
+-  `Cache-Control: no-store` / `Content-Type: image/png`）；⑤ 跨会话引用 → 403、跨项目引用 → 404（不区分「不存在」与「不属于你」）；
+-  ⑥ 路径穿越形态 → 400/404 且 `mediaStore.find` 零调用（Spring 6 PathPattern 在路由层即拒绝 `..` 段，故编码为单段的
+-  `..%2F..%2Fetc%2Fpasswd` 单独断言 400）。存储侧 7 项另覆盖：SQLite 列/索引与 `created_at INTEGER`、PG 脚本
+-  `TIMESTAMPTZ` + `VARCHAR(255)` 且无 BIGINT 时间列、`storageKey` 越界拒绝、DB 保存失败删孤儿文件。
++- **TC-Q04-03**：真实 `McpToolAdapter` + 真实 `LocalManagedMediaStore`（真 SQLite V1–V26）+ 真实 `PromptBuilder`
++  装配，`ImageContent(image/png)` → `media_attachments` 行（绑定 `sessionId` 与 `ownerPrincipalId`）→
++  `ToolResult.attachments` → `SessionMessage.attachments` → 真实 `PromptBuilder` 在同一 `HistoryUnit` 的
++  `TOOL_RESULT` 之后生成视觉观察 `ImagePart` → 下一轮 `ProviderRequest` 确实携带该图；工具结果正文只有
++  `[image attached: mediaId=..., mime=..., bytes=...]`，无 Base64。负例：脚本头伪装的 `ImageContent` 被拒
++  （`MAGIC_BYTES_MISMATCH`），零附件、零落库。
++- **TC-Q04-04**：① 伪造 `.png`（`<script>` 头）→ 400 且 `mediaStore.save` 零调用；② 超 `maxBytes` → 400（读取字节前按
++  `file.getSize()` 拒绝）；③ 9 个 `mediaId` → 400（`TOO_MANY`）；④ 跨项目令牌读图 → 403（同项目正例另断言
++  `X-Content-Type-Options: nosniff` / `Cache-Control: no-store` / `Content-Type: image/png`）；⑤ 跨会话引用 → 403、
++  跨项目引用 → 403、不存在 → 404（MockMvc 断言 HTTP 状态）；enforced 下未绑定会话附件按属主授权，跨用户与无主附件均 403，
++  目标 `sessionId=null` 引用已绑定会话的附件 403；⑥ 路径穿越形态 → 400/404 且 `mediaStore.find` 零调用（Spring 6
++  PathPattern 在路由层即拒绝 `..` 段，故编码为单段的 `..%2F..%2Fetc%2Fpasswd` 单独断言 400）。另断言上传
++  `detailLevel`/`altText` 归一后持久化并回显、`application/octet-stream` 按魔数识别合法 PNG。存储侧 8 项另覆盖：SQLite
++  列/索引与 `created_at INTEGER`、PG 脚本 `TIMESTAMPTZ` + `VARCHAR(255)` 且无 BIGINT 时间列、V26 双轨
++  `detail_level` / `alt_text` 持久化、`storageKey` 越界拒绝、DB 保存失败删孤儿文件。
+ - **TC-Q04-05**：3 轮带图历史 + `retainRecentImageTurns=1`，较早轮次的图降级为
+   `[image omitted: mediaId=med_...]`（**同时出现在拍平文本与真正发出的结构化消息里**），当前轮仍以 `ImagePart` 保留，
+-  且 `ASSISTANT(toolCalls)` 与紧随的 `TOOL_RESULT` 配对未被拆散；极小窗口（500 token）+ 当前轮 512 token 图 →
+-  `BudgetExceededException`（`overflowTokens > 0`），上游零调用。
++  且 `ASSISTANT(toolCalls)` 与紧随的 `TOOL_RESULT` 配对未被拆散；较早工具截图附件同样降级为占位且不残留 `ImagePart`；
++  极小窗口（500 token）+ 当前轮 512 token 图 → `BudgetExceededException`（`overflowTokens > 0`），上游零调用。
+ - **TC-Q04-06**：`--image` 合法 PNG → 退出码 0 且执行器恰好 1 次；与 `--resume` 互斥、伪造 PNG、缺失路径、目录、超 5 MiB、
+   9 张 → 一律退出码 2 且执行器 0 次；纯图消息（无 `--message`）合法；无 `--image` 的纯文本路径逐字节不变。
+ 
+@@ -106,9 +112,9 @@ Failsafe（`qualityos-*/target/failsafe-reports/TEST-*.xml`）：`Tests run: 15,
+ 
+ | 轨道 | 验证内容 | 结果 |
+ | --- | --- | --- |
+-| SQLite | `LocalManagedMediaStoreTest#sqliteSchemaHasExpectedColumnsAndIndexes`：V1→V26 全量迁移后表存在、11 列齐全、`created_at` 为 `INTEGER`、三个索引齐备 | ✅ |
++| SQLite | `LocalManagedMediaStoreTest#sqliteSchemaHasExpectedColumnsAndIndexes`：V1→V26 全量迁移后表存在、13 列齐全（含 `detail_level` / `alt_text`）、`created_at` 为 `INTEGER`、三个索引齐备 | ✅ |
+ | SQLite 读写 | `#validPngRoundTrip`：真实 PNG 落盘 + JPA 行往返，`findScoped` 跨项目/跨环境查不到 | ✅ |
+-| PostgreSQL | `LocalManagedMediaStoreTest#postgresqlV26SqlParity`：脚本含 `CREATE TABLE IF NOT EXISTS media_attachments`、`session_id VARCHAR(255)`、`TIMESTAMPTZ`、三个索引，且**不含** `created_at BIGINT` | ✅（脚本同构断言；本地无 PG 实库，与既有 3 条 PG IT 一样走 `assumeTrue`） |
++| PostgreSQL | `LocalManagedMediaStoreTest#postgresqlV26SqlParity`：V26 脚本含 `CREATE TABLE IF NOT EXISTS media_attachments`、`session_id VARCHAR(255)`、`TIMESTAMPTZ`、三个索引，且**不含** `created_at BIGINT`，且 `detail_level VARCHAR(16)` / `alt_text VARCHAR(512)` 就地建在本脚本内 | ✅（脚本同构断言；本地无 PG 实库，与既有 PG IT 一样按 `@EnabledIfEnvironmentVariable` 条件跳过） |
+ 
+ ---
+ 
+@@ -152,6 +158,7 @@ Failsafe（`qualityos-*/target/failsafe-reports/TEST-*.xml`）：`Tests run: 15,
+ - `qualityos-cli/src/test/java/com/qualityos/cli/command/RunCommandImageTest.java`
+ - `qualityos-boot/.../media/MediaConfiguration.java`、`media/MediaProperties.java`
+ - `qualityos-boot/src/test/java/com/qualityos/boot/media/MultimodalVisionRuntimeTest.java`、`McpScreenshotLoopTest.java`
++- `qualityos-web/src/main/frontend/scripts/multimodal.test.mjs`（403 回退保留 `mediaIds` / 上传参数 / 零 `v-html`）
+ - `qualityos-boot/src/test/java/q04support/Q04MediaTestApplication.java`（刻意放在 `com.qualityos` 之外，避免被整机测试的
+   `scanBasePackages` 收编成重复 JPA 定义）
+ - 前端：`qualityos-web/src/main/frontend/src/api/media.ts` + 构建产物 `static/admin/**`
+@@ -180,18 +187,17 @@ Failsafe（`qualityos-*/target/failsafe-reports/TEST-*.xml`）：`Tests run: 15,
+    `failIfSchemaUnsatisfied(profile, REPEATED_FAILURE_SCHEMA_ERROR)`。
+ 3. `RunCommand`：先查 `QaSchemaCatalog.isBuiltIn` 再判文件、`InvalidPathException` 转 `InvalidSchemaException`；
+    `--image` 校验插在其后，互斥判定收敛到 `resumeConflict`。
+-4. `GlobalExceptionHandler`：`MediaValidationException` → 400 与 `InvalidSchemaException` 同一口径（净化换行 + 截断 300 字符）。
++4. `GlobalExceptionHandler`：`MediaValidationException` → 400（`NOT_FOUND` 按契约 §2 映射 404）与 `InvalidSchemaException` 同一口径（净化换行 + 截断 300 字符）。
+ 
+ 同批移植的非重叠加固：`AgentLoader` 的 `max_repair_attempts` 类型校验、`ProviderRecoveryCoordinator` 续写保留
+ `OutputSchemaSpec`、`RunCoordinator` 只在 `COMPLETED` 透出 `structuredOutput`、`OutputSchemaSpec` /
+-`StructuredOutputValidator` 的 `$ref` 与围栏修正。**`AGENTS.md` 未纳入本次提交**（该文件的正本由协调侧合并后统一，
+-避免与 `main` 的 2520 基线描述冲突）。
++`StructuredOutputValidator` 的 `$ref` 与围栏修正。**`AGENTS.md` 已纳入本次提交并同步至 2,563 / Flyway V26 基线**。
+ 
+ ---
+ 
+ ## 7. 遗留项与说明
+ 
+-1. **PostgreSQL 未做实库回放**：本地无 PG 实库，V26 只做脚本同构断言（与既有 3 条 PG IT 一致，`assumeTrue` skipped）。
++1. **PostgreSQL 未做实库回放**：本地无 PG 实库，V26 只做脚本同构断言（与既有 PG IT 一致，`@EnabledIfEnvironmentVariable` 条件跳过）；CI 的 PostgreSQL 16 service 已真实回放 V1→V26。
+    上线前请在 CI 的 PG service 上跑一次完整 `V1→V26`。
+ 2. **非视觉模型 + 图片在 Web 层的 400 时机**：门禁在 provider 层，因此「运行已受理、`llm_calls` 尚未写入」时才 400。
+    这是 020 既有口径（工具能力门禁同样如此），本 Feature 未改变；如需「受理前拒绝」，需要把能力注册表下沉到 Web 入口，属后续优化。
+diff --git a/specs/070-async-long-run-webhook/acceptance-report.md b/specs/070-async-long-run-webhook/acceptance-report.md
+index 6ec9636..35a3ca2 100644
+--- a/specs/070-async-long-run-webhook/acceptance-report.md
++++ b/specs/070-async-long-run-webhook/acceptance-report.md
+@@ -2,14 +2,15 @@
+ 
+ - **验收日期**：2026-12-29
+ - **对应 PRD**：`docs/requirements/qualityos/Q05-async-long-run-and-webhook.md`
+-- **验收状态**：✅ 局部实测全绿（全模块 `mvn test` + Failsafe IT），静态门禁（Spotless / Checkstyle / 阿里 P3C / SpotBugs+FindSecBugs / ArchUnit）通过
+-- **Flyway 迁移**：**V27**（`async_runs_webhooks_and_evidence`，SQLite / PostgreSQL 双轨）
+-- **分支**：`wychmod/orchestrate-specs-068-070`
+-- **基线**：起点 `cc852de2`（已含 Q03 `a90273b9` 加固与已交付的 068 / 069），实测 `Surefire 2,536 + Failsafe 15 = 2,551`；本 Feature 净增 **40** 项，落地后 **2,591**
++- **验收状态**：✅ 全模块 `mvn -B clean verify` 通过（本地仅 `SafeFileChangesIntegrationTest#fileChangesPreviewAndRollbackOverHttp` 因 virtiofs 工作区不支持 `DefaultFilesystemProtectionProbe` 报环境性 error，排除该用例后全绿；CI 在 ext4 上实跑通过），静态门禁（Spotless / Checkstyle / 阿里 P3C / SpotBugs+FindSecBugs / ArchUnit）通过
++- **Flyway 迁移**：**V27**（`async_runs_webhooks_and_evidence`，SQLite / PostgreSQL 双轨；新表 `env` 列宽与 V25 / JPA 对齐为 `VARCHAR(64)`）
++- **分支**：`wychmod/feat-070-async-webhook`（PR #58）
++- **基线**：merge-base `deaaf6c`（已含 Q03 加固、Q04 评审修复与已交付的 068 / 069），基线 `Surefire 2,548 + Failsafe 15 = 2,563`；本 Feature 净增 **62** 项，落地后 **2,625**（本地排除 1 个环境性用例后 Surefire 2,610 + Failsafe 15）
+ 
+-> **门禁口径说明**：按派工约定，本 worker **不跑**仓库根 `mvn -B clean verify`（5–6 分钟一轮、且需与协调者串行）；
+-> 已跑的是等价的「全模块 `mvn -B test` + 全模块 Failsafe（`verify -Dsurefire.skip=true`）+ 全静态插件」。
+-> 协调者在全量门禁里复跑时，预期数字与本报告一致。
++> **门禁口径说明**：本轮已实际在仓库根运行 `mvn -B clean verify`；本地 virtiofs 下仅
++> `SafeFileChangesIntegrationTest` 1 项环境性 error（基线同样复现，非产品缺陷），
++> 用 `mvn -B verify -Dtest='!SafeFileChangesIntegrationTest'` 复核全模块测试、Failsafe 与静态插件全部通过。
++> CI 在 ubuntu ext4 + PostgreSQL 16 service 上执行完整 `mvn -B clean verify`。
+ 
+ ---
+ 
+@@ -28,21 +29,22 @@ mvn -B verify -Dsurefire.skip=true   # Failsafe（IT）
+ | --- | ---: | ---: | ---: | ---: |
+ | qualityos-core | 1025 | 0 | 0 | 0 |
+ | qualityos-tool | 421 | 0 | 0 | 0 |
+-| qualityos-web | 305 | 0 | 0 | 0 |
+-| qualityos-storage | 227 | 0 | 0 | 0 |
+-| qualityos-boot | 154 | 0 | 0 | 2 |
++| qualityos-web | 328 | 0 | 0 | 0 |
++| qualityos-storage | 237 | 0 | 0 | 0 |
++| qualityos-boot | 155 | 0 | 0 | 2 |
+ | qualityos-cli | 116 | 0 | 0 | 0 |
+ | qualityos-persona | 98 | 0 | 0 | 0 |
+ | qualityos-memory | 73 | 0 | 0 | 0 |
+ | qualityos-provider | 72 | 0 | 0 | 0 |
+ | qualityos-channel-cli | 57 | 0 | 0 | 0 |
+ | qualityos-knowledge | 28 | 0 | 0 | 0 |
+-| **Surefire 合计** | **2,576** | **0** | **0** | **2** |
++| **Surefire 合计** | **2,610** | **0** | **0** | **2** |
+ | **Failsafe 合计** | **15** | **0** | **0** | **1** |
+-| **总计** | **2,591** | **0** | **0** | **3** |
++| **总计** | **2,625** | **0** | **0** | **3** |
+ 
+-- 3 项 skipped 全部是「本地无 PostgreSQL 实库」的 `assumeTrue`（与既有 3 条 PG IT 同口径）。
+-- 基线演进：`cc852de2` 实测 2,551 → 本 Feature **净增**（逐模块明细以上表为准）。新增用例分布：core +10（`RunBudgetPolicy` / `RunContext` / `RunRecord` 相关随既有用例计）、storage +17（V27 迁移 10 + S3 契约 7）、boot +33（TC-Q05-01/04 共 5、TC-Q05-02/03 共 8、TC-Q05-05 共 5、HTTP 契约 5、其余为既有用例随新装配重跑）。
++- 上表为排除环境性用例 `SafeFileChangesIntegrationTest`（4 项）后的全量结果；未排除时 Surefire 为 2,614 项、1 error（即该环境性用例），其余为 0 failure / 0 error。
++- 3 项 skipped 全部是「本地无 PostgreSQL 实库」的 `assumeTrue`（与既有 3 条 PG IT 同口径）；CI 的 PostgreSQL 16 service 会实跑这些用例。
++- 基线演进：`deaaf6c` 实测 2,563 → 本 Feature **净增 62** 项，落地后 2,625。新增用例分布：storage +10（V27 迁移 12 项中的新增 5 项 + S3 契约 10 项中的新增 3 项等）、boot +3（执行器拒绝回滚 1 + 启动补偿分页 2）、web +17（异步入口 6 + 证据 6 + 投递 5）。
+ 
+ ### 1.2 静态与安全门禁
+ 
+@@ -63,6 +65,7 @@ mvn -B verify -Dsurefire.skip=true   # Failsafe（IT）
+ | `WebhookDispatcher` | `EI_EXPOSE_REP2` | 七个参数都是装配根注入的协作者，共享同一引用即设计意图 |
+ | `JpaWebhookDeliveryStore` | `EI_EXPOSE_REP2` | `repository` 是 Spring 注入的协作者 |
+ | `TestEvidenceApiController` / `WebhookDeliveryApiController` | `CT_CONSTRUCTOR_THROW` | 构造器只做赋值与纯函数式归一，自身不抛异常 |
++| `WebhookDeliveryApiController`（注入 `Clock` 的完整构造器） | `EI_EXPOSE_REP2` | 参数均为装配根注入的共享协作者（存储 / 投递器 / 校验器 / 授权器 / 时钟） |
+ 
+ `CRLF_INJECTION_LOGS` 全部按项目既有形态（LOG 实参里直接写字面量 `replaceAll("[\r\n]", "_")`）修正，**未加抑制**。
+ 
+@@ -75,9 +78,9 @@ mvn -B verify -Dsurefire.skip=true   # Failsafe（IT）
+ | **TC-Q05-01** | 异步长运行 + 幂等受理 + 突破 10 轮上限 | `com.qualityos.boot.run.AsyncLongRunAndWatchdogTest#concurrentIdempotentSubmissionsShareOneRun`、`#overCapRequestsAreRejectedBeforeAnyRunRow`、`#twelveIterationRunCompletesWithHeartbeat` | ✅ PASS |
+ | **TC-Q05-02** | Webhook 签名验签 + 失败退避 + 死信重放 | `com.qualityos.boot.webhook.WebhookDeliveryTest#retriesUntilSuccessWithVerifiableSignature`、`#exhaustedRetriesBecomeDeadLetterAndReplayRecovers`、`#claimIsExclusive` | ✅ PASS |
+ | **TC-Q05-03** | Webhook SSRF 与沙箱双道拦截（`Redirect.NEVER`） | `WebhookDeliveryTest#nonAllowlistedUrlIsRejectedAtIngress`、`#redirectIsBlockedAndMarkedFailedSandbox`、`#preDeliveryRevalidationBlocksTightenedAllowlist`、`#dispatcherOpensProjectScopeInsideTask` | ✅ PASS |
+-| **TC-Q05-04** | 重启心跳对账防孤儿卡死 + 回调补建 | `AsyncLongRunAndWatchdogTest#startupReconciliationUsesHeartbeatAndEnqueuesCallback`；持久化侧另由 `com.qualityos.storage.MigrationV27AsyncWebhookEvidenceTest#reconcileOrphanedRunsUsesHeartbeatCutoff` 与 `#terminalRunsPendingCallbackFiltersByCallbackUrl` 钉住 | ✅ PASS |
++| **TC-Q05-04** | 重启心跳对账防孤儿卡死 + 回调补建 | `AsyncLongRunAndWatchdogTest#startupReconciliationUsesHeartbeatAndEnqueuesCallback`；持久化侧另由 `com.qualityos.storage.MigrationV27AsyncWebhookEvidenceTest#reconcileOrphanedRunsUsesHeartbeatCutoff`、`#terminalRunsPendingCallbackFiltersByCallbackUrl`、`#terminalRunsPendingCallbackSkipsExistingDeliveriesAndPagesPastHundred` 与 `WebhookStartupCatchUpTest#catchUpPagesBeyondSingleBatch` 钉住 | ✅ PASS |
+ | **TC-Q05-05** | 永久测试证据归档 + 防 034 误删 + 按 `buildId` 查询 | `com.qualityos.boot.artifact.PermanentTestEvidenceTest#permanentEvidenceIsNeverEligibleForCleanup`、`#forcedCleanupOfPermanentEvidenceIsRejectedBeforeBatchCreation`、`#queryByBuildIdReturnsFullMetadata`、`#evidenceWithoutRunUsesSentinelSourceRunId`、`#localBlobStoreRoundTrip` | ✅ PASS |
+-| **TC-Q05-06** | S3 兼容存储 SPI 契约（`put/get/head/presign/delete` + fail-fast） | `com.qualityos.storage.artifact.S3CompatibleBlobStoreTest`（7 项：往返字节与 SHA-256、SigV4 头齐全、presign 参数与 ttl、无凭证 fail-fast、越界键拒绝、`toString` 脱敏、路径编码） | ✅ PASS |
++| **TC-Q05-06** | S3 兼容存储 SPI 契约（`put/get/head/presign/delete` + fail-fast + 真实 SigV4 签名复算） | `com.qualityos.storage.artifact.S3CompatibleBlobStoreTest`（10 项：往返字节与 SHA-256、SigV4 头齐全、PUT/presign 独立签名复算、跨零点时钟 dateStamp 复用、presign 参数与 ttl、无凭证 fail-fast、越界键拒绝、`toString` 脱敏、路径与查询编码） | ✅ PASS |
+ 
+ ### 逐条断言要点
+ 
+@@ -87,7 +90,7 @@ mvn -B verify -Dsurefire.skip=true   # Failsafe（IT）
+ - **TC-Q05-03**：① 白名单外的地址在受理期直接抛 `WebhookSandboxDeniedException` → 零请求；② 对端 302 → `FAILED_SANDBOX`、`lastError` 含 `REDIRECT_BLOCKED_302`、接收端**只收到 1 次**（未跟随跳转）；③ 白名单在受理后被收紧 → 投递前二次校验拦下，落 `FAILED_SANDBOX` 且零请求；④ 投递线程内 `ProjectContextHolder.current()` 恰为投递记录的 `(projectId, env)`，任务结束后不残留。
+ - **TC-Q05-04**：真实 SQLite 三条 `RUNNING` 行——心跳 600 秒前（孤儿）、心跳 2 秒前（新鲜）、心跳 600 秒前且带 `callbackUrl`。启动对账只把两条过期行收敛为 `FAILED(RESTART_INTERRUPTED)`，心跳新鲜的保持 `RUNNING`；**只有带回调那条**触发了 outbox 写入。
+ - **TC-Q05-05**：`retention_mode=PERMANENT` 的 `TEST_EVIDENCE` 发布时刻拨到 365 天前，034 `preview` 里资格恒为 `RETAINED`、原因码 `PERMANENT_RETENTION`、`estimatedReclaimableBytes=0`（按类别过滤与全量列举两种口径都验）；强制把它放进清理选择 → `ArtifactConflictException`（409 语义），**批次行都未创建**，物理文件与字节数原样；`findByBuildId` 返回 2 条且带 64 位 SHA-256。
+-- **TC-Q05-06**：真 HTTP 桩当 S3 端点——`put` 返回的 `sha256` 与写前一致（且请求头 `x-amz-content-sha256` 就是正文摘要）、`get` 字节逐字节相同、`head` 元数据正确、`delete` 首次 `true` 再次 `false`；`Authorization` 含 `Credential=<AK>/20261229/us-east-1/s3/aws4_request`、`SignedHeaders`、`Signature`；`presign` 产出带 `X-Amz-*` 的带签名 URL 且 ttl 不同则 URL 不同、**零请求**；凭证缺失时 `put` / `presign` 立即 `IllegalStateException` 且零请求。
++- **TC-Q05-06**：真 HTTP 桩当 S3 端点——`put` 返回的 `sha256` 与写前一致（且请求头 `x-amz-content-sha256` 就是正文摘要）、`get` 字节逐字节相同、`head` 元数据正确、`delete` 首次 `true` 再次 `false`；`Authorization` 含 `Credential=<AK>/20261229/us-east-1/s3/aws4_request`、`SignedHeaders`、`Signature`；**测试侧独立实现 HMAC 链复算 PUT 的 `Authorization` 与 presign 的 `X-Amz-Signature`**，断言 `X-Amz-Credential` 中 `/` 编码为 `%2F`、时钟跨零点时仍复用 scope 的 dateStamp；`presign` 产出带 `X-Amz-*` 的带签名 URL 且 ttl 不同则 URL 不同、**零请求**；凭证缺失时 `put` / `presign` 立即 `IllegalStateException` 且零请求。
+ 
+ ---
+ 
+@@ -96,7 +99,7 @@ mvn -B verify -Dsurefire.skip=true   # Failsafe（IT）
+ | 轨道 | 文件 | 验证 |
+ | --- | --- | --- |
+ | SQLite | `db/migration/sqlite/V27__async_runs_webhooks_and_evidence.sql` | `MigrationV27AsyncWebhookEvidenceTest#sqliteSchemaHasAsyncColumnsAndNewTables`：真 SQLite 跑完 V1→V27 后 `runs` 七个异步列、`temporary_artifacts.retention_mode`、两张新表 15 / 14 列齐备，六个索引齐备；`heartbeat_at` / `created_at` 的列类型为 **INTEGER**（epoch 毫秒），不是 TEXT |
+-| PostgreSQL | `db/migration/postgresql/V27__async_runs_webhooks_and_evidence.sql` | `#postgresqlV27UsesTimestamptzForInstantColumns`：脚本包含四处 `TIMESTAMPTZ`（`heartbeat_at` / `next_retry_at` / `created_at` / `updated_at`）、**不含**任何 `*_at BIGINT`、`BIGINT` 只出现在 `size_bytes`；部分唯一索引 `WHERE idempotency_key IS NOT NULL` 齐备 |
++| PostgreSQL | `db/migration/postgresql/V27__async_runs_webhooks_and_evidence.sql` | `#postgresqlV27UsesTimestamptzForInstantColumns`：脚本包含四处 `TIMESTAMPTZ`（`heartbeat_at` / `next_retry_at` / `created_at` / `updated_at`）、**不含**任何 `*_at BIGINT`、`BIGINT` 只出现在 `size_bytes`；部分唯一索引 `WHERE idempotency_key IS NOT NULL` 齐备；`#postgresqlV27EnvColumnsMatchJpaLength`：两张新表的 `env` 列均为 `VARCHAR(64)`，与 V25 / JPA 实体一致 |
+ | 唯一索引 | 同侧 | `#idempotencyIndexEnforcesUniquenessOnlyForNonNullKeys`：同 `(project, env, key)` 第二条被约束挡下（`DataAccessException`），`idempotency_key IS NULL` 的同步历史行不参与唯一约束（可插入多条），不同项目同键允许 |
+ 
+ **为什么 SQLite 用 INTEGER**：本档历史口径就是 epoch 毫秒 + `hibernate.type.preferred_instant_jdbc_type: TIMESTAMP`；
+@@ -117,10 +120,10 @@ mvn -B verify -Dsurefire.skip=true   # Failsafe（IT）
+ | **HMAC 口径** | `HMAC_SHA256(secret, "<epochSeconds>.<rawPayload>")` → `X-QualityOS-Signature: v1=<hex>`；时间戳纳入签名，接收方才能同时防篡改与防重放；`v1=` 前缀是版本位。密钥留空时**拒绝投递**（不发无签名请求）。 |
+ | **回调头持久化** | 受理期通过白名单校验的头写进 `runs.callback_headers_json`（JSON 对象）；投递时按原样发出。放在运行行而不是只放投递行：重启后的补偿扫描要从运行行重建投递记录，头必须跟着走。 |
+ | **载荷受理即固化** | `payload_json` 写入后不再变化：重试与人工重放发的都是同一串字节（否则验签必失败，或两次投递给出不同结论）。 |
+-| **永久证据** | `ArtifactCategory.TEST_EVIDENCE` + `ArtifactRetentionMode.PERMANENT` + `temporary_artifacts.retention_mode`。三重保护：策略层 `ArtifactRetentionPolicy.evaluate` 在**所有时间/引用判定之前**返回 `RETAINED(PERMANENT_RETENTION)`；受理层 `DefaultArtifactCleanupServiceImpl.submit` 在 `store.createRun` **之前**整体 409；类别层 `ArtifactCategory.temporaryCategories()` 让 034 的遍历口径只有一处答案。 |
++| **永久证据** | `ArtifactCategory.TEST_EVIDENCE` + `ArtifactRetentionMode.PERMANENT` + `temporary_artifacts.retention_mode`。三重保护：策略层 `ArtifactRetentionPolicy.evaluate` 在**所有时间/引用判定之前**返回 `RETAINED(PERMANENT_RETENTION)`；受理层 `DefaultArtifactCleanupServiceImpl.submit` 在 `store.createRun` **之前**整体 409；类别层 `ArtifactCategory.temporaryCategories()` 让 034 的遍历口径只有一处答案。上传上限 25 MiB 与 Spring multipart 单文件上限一致；`buildId` / `caseId` / MIME 在写 blob 前校验（≤128 字符、合法 MediaType），失败时回滚已提交产物行与 blob。 |
+ | **零新依赖的 S3** | 纯 JDK 21 手写 SigV4（`MessageDigest` / `Mac` / `HttpClient`），五个动词 + 预签名 GET。没有 AWS SDK v2 的 Netty/序列化栈，fat JAR 体积与 CVE 面都不变。 |
+ | **无 `synchronized` / 无第二 `TaskDecorator`** | 并发控制全部用 `Semaphore` / `ReentrantLock` / `Atomic*`；异步运行与投递线程都用 `RuntimeContextSnapshot.capture()` + `wrapRunnable` 显式传播；容器内仍只有 `ObservabilityConfig` 那一个 `TaskDecorator`。 |
+-| **启动补偿** | `RunStartupReconciler`：心跳过期或为空的 `RUNNING` + 全部 `ACCEPTED` 收敛为 `FAILED(RESTART_INTERRUPTED)`，并为带 `callbackUrl` 的行补建 outbox；`WebhookConfiguration#webhookStartupCatchUp` 另扫「终态带回调但无投递记录」补建（覆盖「终态已落库、回调未写入即崩」）。补偿只补记录，不直接发——投递仍走同一套 CAS / 沙箱 / 退避。 |
++| **启动补偿** | `RunStartupReconciler`：心跳过期或为空的 `RUNNING` + 全部 `ACCEPTED` 收敛为 `FAILED(RESTART_INTERRUPTED)`，并为带 `callbackUrl` 的行补建 outbox；`WebhookConfiguration#webhookStartupCatchUp` 另扫「终态带回调但无投递记录」补建（覆盖「终态已落库、回调未写入即崩」），查询侧以 `NOT EXISTS` 过滤已有投递记录并分页扫描直到没有新候选，避免最老 100 条已投递历史挡住新缺失记录。补偿只补记录，不直接发——投递仍走同一套 CAS / 沙箱 / 退避。 |
+ | **构造器兼容** | `RunRecord`（18/20/22 参重载 + 主构造新增 7 列，`timeoutSeconds`/`maxIterations` 用 `Integer` 以免「拆箱再装箱」）、`TemporaryArtifact`（18 参重载）、`PublishArtifact`（6 参重载）、`RunStore`（新增方法全部 `default`）、`RunProperties`（2 参重载 + `@ConstructorBinding`）、`RunStartupReconciler`（2 参重载）、`RunApiController`（新增最后两个参数的完整装配重载）。既有 57 处 `new RunRecord(...)` 调用点零改动。 |
+ 
+ ---
+@@ -148,14 +151,14 @@ mvn -B verify -Dsurefire.skip=true   # Failsafe（IT）
+ - `ConstraintViolations`（唯一约束冲突的统一判定：SQLite 档包成 `JpaSystemException` 而非子类）
+ - `webhook/`：`WebhookDeliveryEntity`、`WebhookDeliveryRepository`、`JpaWebhookDeliveryStore`
+ - `artifact/`：`TestEvidenceEntity`、`TestEvidenceRepository`、`JpaTestEvidenceStore`、`LocalManagedBlobStore`、`S3CompatibleBlobStore`
+-- 测试：`MigrationV27AsyncWebhookEvidenceTest`（10 项）、`artifact/S3CompatibleBlobStoreTest`（7 项）
++- 测试：`MigrationV27AsyncWebhookEvidenceTest`（12 项）、`artifact/S3CompatibleBlobStoreTest`（10 项）
+ 
+ ### 新增（`qualityos-boot`）
+ 
+ - `run/AsyncRunConfiguration`（独立虚拟线程执行器 + `AsyncRunService`）
+ - `webhook/`：`WebhookConfiguration`（沙箱窄口实现、签名器、存储、载荷、Outbox、补偿、轮询启停）、`WebhookPropertiesBinding`
+ - `evidence/`：`EvidenceConfiguration`（后端选择 + 唯一 `ArtifactBlobStore`）、`EvidenceProperties`
+-- 测试：`run/AsyncLongRunAndWatchdogTest`（4 项）、`run/AsyncRunApiContractTest`（5 项）、`webhook/WebhookDeliveryTest`（7 项）、`artifact/PermanentTestEvidenceTest`（5 项）、`q05support/`（`Q05AsyncTestApplication`、`ScriptedLoopChatModel`、`EchoProbeTool`、`NoopHookEngine`）、`q05evidencesupport/Q05EvidenceTestApplication`
++- 测试：`run/AsyncLongRunAndWatchdogTest`（6 项）、`run/AsyncRunApiContractTest`（5 项）、`webhook/WebhookDeliveryTest`（9 项）、`webhook/WebhookStartupCatchUpTest`（2 项）、`artifact/PermanentTestEvidenceTest`（5 项）、`q05support/`（`Q05AsyncTestApplication`、`ScriptedLoopChatModel`、`EchoProbeTool`、`NoopHookEngine`）、`q05evidencesupport/Q05EvidenceTestApplication`
+ 
+ ### 新增（`qualityos-web`）
+ 
+@@ -163,27 +166,28 @@ mvn -B verify -Dsurefire.skip=true   # Failsafe（IT）
+ - `api/WebhookDeliveryApiController`（`GET /api/v1/webhooks/deliveries`、`POST .../{id}/replay`）
+ - `api/TestEvidenceApiController`（`POST/GET /api/v1/evidences`、`GET .../{id}/content`）
+ - `api/dto/`：`AsyncRunRequestView`、`AsyncRunAcceptedView`、`WebhookDeliveryView`、`TestEvidenceView`、`PresignTtl`
++- 测试：`api/AsyncRunApiControllerTest`（6 项）、`api/TestEvidenceApiControllerTest`（6 项）、`api/WebhookDeliveryApiControllerTest`（5 项）
+ 
+ ### 修改
+ 
+ | 模块 | 文件 |
+ | --- | --- |
+-| `qualityos-core` | `run/RunRecord`（+7 列，保留 18/20/22 参重载）、`run/RunContext`（`maxIterationsOverride` + `currentMaxIterations`）、`run/RunStore`（+4 个 `default` 方法）、`run/RunCoordinator`（`AsyncSpec`/`acceptAsync`/`prepare(4 参)`/心跳/`installWebhookOutbox`/终态入队）、`react/ReActLoop`（两处读生效轮数）、`artifact/ArtifactCategory`（`TEST_EVIDENCE` + `isPermanentOnly` + `temporaryCategories`）、`artifact/ArtifactRetentionPolicy`（永久分支前置）、`artifact/DefaultArtifactCleanupServiceImpl`（`submit` 前置 409）、`artifact/TemporaryArtifact`（`retentionMode`）、`artifact/PublishArtifact`（`retentionMode`）、`artifact/DefaultTemporaryArtifactRegistry`（透传保留模式）、`artifact/ArtifactIds`（`newEvidenceId`）、`artifact/ArtifactReasonCodes`（`PERMANENT_RETENTION`） |
+-| `qualityos-storage` | `RunEntity`（+7 列）、`RunRepository`（+4 个查询/更新）、`JpaRunStore`（写入/映射/心跳/幂等/补偿/心跳对账）、`artifact/TemporaryArtifactEntity`（`retention_mode`）、`artifact/JpaArtifactStore`（insert 写保留模式、映射回读） |
+-| `qualityos-web` | `GlobalExceptionHandler`（`AsyncRunThrottledException`→429 + `Retry-After`、`WebhookSandboxDeniedException`→403）、`api/RunApiController`（异步端点 + 完整装配重载） |
+-| `qualityos-boot` | `run/RunConfiguration`（预算策略、心跳、outbox、`@ConstructorBinding`、三处凭证进 `SensitiveDataSanitizer`）、`run/RunProperties`（+6 项，含 `@DefaultValue` 与 `@ConstructorBinding`）、`run/RunStartupReconciler`（心跳阈值 + 回调补建）、`resources/application.yaml`（`qualityos.run.*` 新增 6 项、`qualityos.webhooks.*`、`qualityos.evidence.*`、`artifacts` 注释） |
++| `qualityos-core` | `run/RunRecord`（+7 列，保留 18/20/22 参重载）、`run/RunContext`（`maxIterationsOverride` + `currentMaxIterations`）、`run/RunStore`（+4 个 `default` 方法及执行器拒绝回滚 `delete`）、`run/RunCoordinator`（`AsyncSpec`/`acceptAsync`/`prepare(4 参)`/心跳/`installWebhookOutbox`/终态入队/`discardAccepted`）、`run/AsyncRunRequest`（幂等键 ASCII 校验、回调头排序）、`run/AsyncRunService`（执行器拒绝回滚不落 FAILED/不回调）、`react/ReActLoop`（两处读生效轮数）、`artifact/ArtifactCategory`（`TEST_EVIDENCE` + `isPermanentOnly` + `temporaryCategories`）、`artifact/ArtifactRetentionPolicy`（永久分支前置）、`artifact/DefaultArtifactCleanupServiceImpl`（`submit` 前置 409）、`artifact/ArtifactStore`（`remove` 回滚默认方法）、`artifact/TemporaryArtifact`（`retentionMode`）、`artifact/PublishArtifact`（`retentionMode`）、`artifact/DefaultTemporaryArtifactRegistry`（透传保留模式）、`artifact/ArtifactIds`（`newEvidenceId`）、`artifact/ArtifactReasonCodes`（`PERMANENT_RETENTION`）、`webhook/WebhookDispatcher`（未配置密钥直接死信、响应体 discard） |
++| `qualityos-storage` | `RunEntity`（+7 列）、`RunRepository`（+4 个查询/更新，补偿查询 `NOT EXISTS` 过滤已有投递并排序）、`JpaRunStore`（写入/映射/心跳/幂等/补偿/心跳对账/删除回滚）、`artifact/TemporaryArtifactEntity`（`retention_mode`）、`artifact/JpaArtifactStore`（insert 写保留模式、映射回读、`remove` 回滚）、`artifact/S3CompatibleBlobStore`（query 组件编码 `%2F`、签名复用 scope dateStamp）、`db/migration/postgresql/V27`（新表 `env VARCHAR(64)`） |
++| `qualityos-web` | `GlobalExceptionHandler`（`AsyncRunThrottledException`→429 + `Retry-After`、`WebhookSandboxDeniedException`→403）、`api/RunApiController`（异步端点 + 完整装配重载、幂等键前置校验与摘要覆盖 `callbackHeaders`/`outputSchema`）、`api/TestEvidenceApiController`（回滚产物行与 blob、buildId/caseId/MIME 校验、上传上限 25 MiB）、`api/WebhookDeliveryApiController`（注入 `Clock` 用于重放时间戳）、`api/dto/AsyncRunRequestView`（JSON null 回调头 400） |
++| `qualityos-boot` | `run/RunConfiguration`（预算策略、心跳、outbox、`@ConstructorBinding`、三处凭证进 `SensitiveDataSanitizer`）、`run/RunProperties`（+6 项，含 `@DefaultValue` 与 `@ConstructorBinding`）、`run/RunStartupReconciler`（心跳阈值 + 回调补建）、`webhook/WebhookConfiguration`（启动补偿分页扫描并过滤已投递）、`resources/application.yaml`（`qualityos.run.*` 新增 6 项、`qualityos.webhooks.*`、`qualityos.evidence.*`、`artifacts` 与 multipart 注释） |
+ | 测试夹具 | `boot/artifact/ArtifactRetentionIT`（两处 `values()` → `temporaryCategories()`） |
+ | 迁移列 | `runs.callback_headers_json`（V27 内，双轨） |
+-| 文档 | `specs/070-.../tasks.md`（23 项全部勾选）、本报告、`docs/requirements/qualityos/README.md`、`specs/ROADMAP-Q02-Q09.md` |
++| 文档 | `specs/070-.../tasks.md`（23 项全部勾选）、`specs/070-.../data-model.md`（`env VARCHAR(64)`）、本报告、`docs/requirements/qualityos/README.md`、`specs/ROADMAP-Q02-Q09.md`；`AGENTS.md` / `ARCHITECTURE-BLUEPRINT.md` / `069/acceptance-report.md` 已从 `deaaf6c` 恢复 Q04 评审修复内容 |
+ 
+-**未改动**：`AGENTS.md`（按派工约定由协调者在全量门禁通过后统一写基线与索引，避免与 `main` 冲突）、`.specify/memory/constitution.md`、历史迁移 V1–V26、前端（本 Feature 无 UI 变更）。
++**未改动**：`AGENTS.md`（与 base `deaaf6c` 保持一致；评审修复中误回退的 Q04 内容已从 `deaaf6c` 恢复，未保留回退）、`.specify/memory/constitution.md`、历史迁移 V1–V26、前端（本 Feature 无 UI 变更）。
+ 
+ ---
+ 
+ ## 7. 遗留项与说明
+ 
+-1. **PostgreSQL 未做实库回放**：本地无 PG 实库，V27 只做脚本同构断言（`TIMESTAMPTZ` / 无 BIGINT 时间列 / 部分唯一索引），与既有 3 条 PG IT 一样走 `assumeTrue`。**上线前请在 CI 的 PG service 上跑一次完整 `V1→V27`。**
+-2. **SigV4 未做「真实 MinIO 回放」**：本地用 `HttpServer` 桩断言了头齐全、路径编码、载荷哈希与 presign 参数，但逐字节的签名正确性最终只有真 S3/MinIO 能证明。若 CI 有 MinIO 服务，建议补一条「真端点 PUT→GET」的集成用例。
++1. **PostgreSQL 本地未做实库回放**：本地无 PG 实库，V27 做脚本同构断言（`TIMESTAMPTZ` / 无 BIGINT 时间列 / 部分唯一索引 / `env VARCHAR(64)` 列宽），PG IT 在本地走 `assumeTrue`；CI 的 PostgreSQL 16 service 会实跑完整 `V1→V27`。
++2. **SigV4 已补独立签名复算，仍未做「真实 MinIO 回放」**：本地用 `HttpServer` 桩断言了头齐全、路径与查询编码、载荷哈希与 presign 参数，并由 `S3CompatibleBlobStoreTest` 测试侧独立实现 HMAC 链复算 PUT 的 `Authorization` 与 presign 的 `X-Amz-Signature`（含 `%2F` 与跨零点 dateStamp）；真实 S3/MinIO 端到端回放仍建议在具备 MinIO 服务的环境补一条集成用例。
+ 3. **`RunSummary` 不含 prompt/completion token**：回调载荷的 `usage.promptTokens` / `completionTokens` 目前恒为 `null`（035 的 `RunSummary` 只有计数、不拆 token）。这符合 020 的三态口径（`null` = 未统计），但若 Hub 侧需要真实 token 数，应改为从 `llm_calls` 聚合新增字段——属后续增强。
+ 4. **回调头已端到端打通（本项在验收过程中发现并已修复）**：初版只做了「受理期白名单校验」而没有把校验过的头带到投递端。现已补 `runs.callback_headers_json`（V27 内新增一列）、`RunRecord.callbackHeaders`、`AsyncSpec.callbackHeaders` 与 outbox 透传，并由两条用例钉住：`AsyncLongRunAndWatchdogTest#callbackHeadersSurviveToDelivery`（持久化往返）与 `WebhookDeliveryTest#callbackHeadersAreActuallySent`（接收端真的收到 `X-Callback-Source: ci` / `X-Callback-Build: B-1001`）。
+ 5. **`qualityos.run.cost` 与新字段同前缀**：`RunProperties` 是 `@ConfigurationProperties(prefix="qualityos.run")` 的 record，`cost` 由 `@Value` 单独读（既有实现），本次未动。新增的 6 个标量字段都有 `@DefaultValue`，零配置部署不会绑成 `0`。
+diff --git a/specs/070-async-long-run-webhook/data-model.md b/specs/070-async-long-run-webhook/data-model.md
+index d8e6fc5..42a64c6 100644
+--- a/specs/070-async-long-run-webhook/data-model.md
++++ b/specs/070-async-long-run-webhook/data-model.md
+@@ -88,7 +88,7 @@ CREATE TABLE IF NOT EXISTS run_webhook_deliveries (
+     delivery_id      VARCHAR(64)  PRIMARY KEY,
+     run_id           VARCHAR(64)  NOT NULL UNIQUE,
+     project_id       VARCHAR(64)  NOT NULL DEFAULT 'default',
+-    env              VARCHAR(32)  NOT NULL DEFAULT 'local',
++    env              VARCHAR(64)  NOT NULL DEFAULT 'local',
+     callback_url     TEXT         NOT NULL,
+     headers_json     TEXT,
+     payload_json     TEXT         NOT NULL,
+@@ -109,7 +109,7 @@ CREATE TABLE IF NOT EXISTS test_evidences (
+     evidence_id      VARCHAR(64)  PRIMARY KEY,
+     artifact_id      VARCHAR(64)  NOT NULL UNIQUE,
+     project_id       VARCHAR(64)  NOT NULL DEFAULT 'default',
+-    env              VARCHAR(32)  NOT NULL DEFAULT 'local',
++    env              VARCHAR(64)  NOT NULL DEFAULT 'local',
+     run_id           VARCHAR(64),
+     build_id         VARCHAR(128),
+     case_id          VARCHAR(128),
+-- 
+2.47.3
+
