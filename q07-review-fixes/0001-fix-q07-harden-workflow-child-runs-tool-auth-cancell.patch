@@ -1,0 +1,3047 @@
+From ccf82a43b8a1378340fe517cad49ab0130ff99fc Mon Sep 17 00:00:00 2001
+From: QualityOS Developer <dev@qualityos.local>
+Date: Wed, 30 Dec 2026 05:50:37 +0800
+Subject: [PATCH] fix(q07): harden workflow child runs, tool auth, cancellation
+ and scope isolation
+
+---
+ .../boot/workflow/AgentNodeInvoker.java       |  128 +-
+ .../boot/workflow/AgentNodeInvokerTest.java   |  301 +++++
+ .../cli/command/WorkflowCommand.java          |    3 +-
+ .../cli/command/WorkflowCommandTest.java      |   28 +
+ .../com/qualityos/core/tool/ToolExecutor.java |   45 +-
+ .../core/workflow/WorkflowStore.java          |    3 +
+ .../tool/ToolExecutorExplicitGrantTest.java   |  134 +++
+ .../storage/workflow/JpaWorkflowStore.java    |   12 +
+ .../workflow/WorkflowRunRepository.java       |    2 +
+ .../web/api/WorkflowApiController.java        |   27 +-
+ .../web/api/WorkflowApiControllerTest.java    |   87 +-
+ .../workflow/DefaultWorkflowEngine.java       | 1044 ++++++++++++++---
+ .../workflow/MemoryWorkflowStore.java         |   12 +
+ .../workflow/WorkflowGraphValidatorTest.java  |    5 +
+ .../WorkflowToolAndLifecycleTest.java         |  578 +++++++++
+ 15 files changed, 2210 insertions(+), 199 deletions(-)
+ create mode 100644 qualityos-boot/src/test/java/com/qualityos/boot/workflow/AgentNodeInvokerTest.java
+ create mode 100644 qualityos-core/src/test/java/com/qualityos/core/tool/ToolExecutorExplicitGrantTest.java
+ create mode 100644 qualityos-workflow/src/test/java/com/qualityos/workflow/WorkflowToolAndLifecycleTest.java
+
+diff --git a/qualityos-boot/src/main/java/com/qualityos/boot/workflow/AgentNodeInvoker.java b/qualityos-boot/src/main/java/com/qualityos/boot/workflow/AgentNodeInvoker.java
+index 9b0ac58..eb13976 100644
+--- a/qualityos-boot/src/main/java/com/qualityos/boot/workflow/AgentNodeInvoker.java
++++ b/qualityos-boot/src/main/java/com/qualityos/boot/workflow/AgentNodeInvoker.java
+@@ -1,8 +1,17 @@
+ package com.qualityos.boot.workflow;
+ 
+ import com.qualityos.core.agent.AgentService;
++import com.qualityos.core.project.ProjectContext;
++import com.qualityos.core.project.ProjectContextHolder;
++import com.qualityos.core.run.DefaultSingleRunService;
++import com.qualityos.core.run.RunAuditReader;
++import com.qualityos.core.run.RunContext;
+ import com.qualityos.core.run.RunCoordinator;
+ import com.qualityos.core.run.RunMode;
++import com.qualityos.core.run.RunRecord;
++import com.qualityos.core.run.RunStatus;
++import com.qualityos.core.schema.OutputSchemaSpec;
++import com.qualityos.core.schema.QaSchemaCatalog;
+ import com.qualityos.core.security.Principal;
+ import com.qualityos.core.security.PrincipalContext;
+ import com.qualityos.core.session.Session;
+@@ -13,10 +22,12 @@ import edu.umd.cs.findbugs.annotations.SuppressFBWarnings;
+ import java.util.UUID;
+ import org.slf4j.Logger;
+ import org.slf4j.LoggerFactory;
++import org.springframework.beans.factory.ObjectProvider;
++import org.springframework.beans.factory.annotation.Autowired;
+ import org.springframework.boot.autoconfigure.condition.ConditionalOnBean;
+ import org.springframework.stereotype.Component;
+ 
+-/** 把工作流 Agent 节点接到既有运行协调器和 {@link AgentService}。令牌由引擎侧记 0。 */
++/** 把工作流 Agent 节点接到既有运行协调器和 {@link AgentService}。 */
+ @Component
+ @ConditionalOnBean({AgentService.class, RunCoordinator.class})
+ public final class AgentNodeInvoker implements WorkflowAgentInvoker {
+@@ -25,21 +36,36 @@ public final class AgentNodeInvoker implements WorkflowAgentInvoker {
+ 
+   private final AgentService agents;
+   private final RunCoordinator runs;
++  private final RunAuditReader auditReader;
++
++  /** Spring 装配：审计读取口可选，缺失时令牌记 0。 */
++  @Autowired
++  public AgentNodeInvoker(
++      AgentService agents, RunCoordinator runs, ObjectProvider<RunAuditReader> auditReader) {
++    this(agents, runs, auditReader == null ? null : auditReader.getIfAvailable());
++  }
++
++  /** 轻量装配：无审计读取口。 */
++  public AgentNodeInvoker(AgentService agents, RunCoordinator runs) {
++    this(agents, runs, (RunAuditReader) null);
++  }
+ 
+   @SuppressFBWarnings(
+       value = "EI_EXPOSE_REP2",
+       justification =
+-          "确认误报：AgentService 与 RunCoordinator 是注入的共享协作者，本类不返回它们。" + "撤销条件：新增暴露这些字段的 getter。")
+-  public AgentNodeInvoker(AgentService agents, RunCoordinator runs) {
++          "确认误报：AgentService、RunCoordinator 与 RunAuditReader 是注入的共享协作者，本类不返回它们。"
++              + "撤销条件：新增暴露这些字段的 getter。")
++  public AgentNodeInvoker(AgentService agents, RunCoordinator runs, RunAuditReader auditReader) {
+     this.agents = agents;
+     this.runs = runs;
++    this.auditReader = auditReader;
+   }
+ 
+   @Override
+   public WorkflowAgentOutcome invoke(WorkflowAgentCall call) {
+     String childId = "wfc" + UUID.randomUUID().toString().replace("-", "");
+     call.bindChildRun().accept(childId);
+-    if (call.cancelled() != null && call.cancelled().getAsBoolean()) {
++    if (cancelled(call)) {
+       return new WorkflowAgentOutcome(false, true, null, "cancelled", childId, 0, 0, 0);
+     }
+     try {
+@@ -49,12 +75,96 @@ public final class AgentNodeInvoker implements WorkflowAgentInvoker {
+       return new WorkflowAgentOutcome(
+           false, false, null, safe(failure.getMessage()), childId, 0, 0, 0);
+     }
+-    String text =
+-        agents.process(new Session(childId, call.agentName(), "workflow", userId()), call.prompt());
+-    if (text == null || text.isBlank()) {
+-      return new WorkflowAgentOutcome(false, false, null, "Agent 没有返回文本", childId, 0, 0, 0);
++    runs.publishAccepted(childId);
++    String text = null;
++    String error = null;
++    ProjectContext scope = ProjectContext.ofOrDefault(call.projectId(), call.env());
++    try (ProjectContextHolder.Scope ignoredProject = ProjectContextHolder.open(scope);
++        RunContext.Scope ignoredRun = RunContext.open(runs.context(childId))) {
++      applyOutputSchema(call.outputSchema());
++      try {
++        text =
++            agents.process(
++                new Session(childId, call.agentName(), "workflow", userId()), call.prompt());
++      } catch (RuntimeException failure) {
++        failUnfinishedChild(childId, failure);
++        LOG.debug("workflow child run failed: {}", safe(failure.getMessage()));
++        error = safe(failure.getMessage());
++      }
++      if (error == null && (text == null || text.isBlank())) {
++        error = "Agent 没有返回文本";
++      }
++    }
++    long[] usage = usageOf(childId);
++    boolean stopped = cancelled(call) || childStopped(childId);
++    if (stopped) {
++      return new WorkflowAgentOutcome(
++          false, true, null, "cancelled", childId, (int) usage[0], (int) usage[1], (int) usage[2]);
++    }
++    if (error != null) {
++      return new WorkflowAgentOutcome(
++          false, false, null, error, childId, (int) usage[0], (int) usage[1], (int) usage[2]);
++    }
++    return new WorkflowAgentOutcome(
++        true, false, text, null, childId, (int) usage[0], (int) usage[1], (int) usage[2]);
++  }
++
++  private static void applyOutputSchema(String schemaName) {
++    RunContext context = RunContext.current();
++    if (context == null || schemaName == null || schemaName.isBlank()) {
++      return;
++    }
++    OutputSchemaSpec spec = QaSchemaCatalog.shared().resolve(schemaName);
++    context.outputSchema(spec);
++  }
++
++  private void failUnfinishedChild(String childId, RuntimeException failure) {
++    RunRecord record = runs.find(childId).orElse(null);
++    if (record == null || record.status().isTerminal()) {
++      return;
+     }
+-    return new WorkflowAgentOutcome(true, false, text, null, childId, 0, 0, 0);
++    try {
++      runs.fail(childId, failure);
++    } catch (RuntimeException ignored) {
++      LOG.debug("workflow child fail convergence failed: {}", safe(ignored.getMessage()));
++    }
++  }
++
++  private boolean childStopped(String childId) {
++    RunRecord record = runs.find(childId).orElse(null);
++    if (record == null) {
++      return false;
++    }
++    return record.status() == RunStatus.CANCELLED || record.status() == RunStatus.TIMED_OUT;
++  }
++
++  private long[] usageOf(String childId) {
++    if (auditReader == null) {
++      return new long[3];
++    }
++    try {
++      RunAuditReader.RunAuditSnapshot snapshot = auditReader.readByRunId(childId);
++      if (snapshot == null) {
++        return new long[3];
++      }
++      var usage = DefaultSingleRunService.aggregateUsage(snapshot.llmCalls());
++      return new long[] {
++        zeroIfNull(usage.promptTokens()),
++        zeroIfNull(usage.completionTokens()),
++        zeroIfNull(usage.cacheReadTokens())
++      };
++    } catch (RuntimeException failure) {
++      LOG.debug("workflow child usage read failed: {}", safe(failure.getMessage()));
++      return new long[3];
++    }
++  }
++
++  private static long zeroIfNull(Integer value) {
++    return value == null || value < 0 ? 0L : value.longValue();
++  }
++
++  private static boolean cancelled(WorkflowAgentCall call) {
++    return call.cancelled() != null && call.cancelled().getAsBoolean();
+   }
+ 
+   private static RunCoordinator.Request request(WorkflowAgentCall call, String childId) {
+diff --git a/qualityos-boot/src/test/java/com/qualityos/boot/workflow/AgentNodeInvokerTest.java b/qualityos-boot/src/test/java/com/qualityos/boot/workflow/AgentNodeInvokerTest.java
+new file mode 100644
+index 0000000..bfd0f1f
+--- /dev/null
++++ b/qualityos-boot/src/test/java/com/qualityos/boot/workflow/AgentNodeInvokerTest.java
+@@ -0,0 +1,301 @@
++package com.qualityos.boot.workflow;
++
++import static org.assertj.core.api.Assertions.assertThat;
++import static org.mockito.ArgumentMatchers.any;
++import static org.mockito.Mockito.mock;
++import static org.mockito.Mockito.when;
++
++import com.qualityos.core.agent.AgentService;
++import com.qualityos.core.profile.Profile;
++import com.qualityos.core.profile.ProfileRegistry;
++import com.qualityos.core.project.ProjectContext;
++import com.qualityos.core.project.ProjectContextHolder;
++import com.qualityos.core.provider.Usage;
++import com.qualityos.core.react.ReActLoop;
++import com.qualityos.core.run.RunAuditReader;
++import com.qualityos.core.run.RunContext;
++import com.qualityos.core.run.RunCoordinator;
++import com.qualityos.core.run.RunEventBus;
++import com.qualityos.core.run.RunRecord;
++import com.qualityos.core.run.RunStatus;
++import com.qualityos.core.run.RunStopReason;
++import com.qualityos.core.run.RunStore;
++import com.qualityos.core.security.SensitiveDataSanitizer;
++import com.qualityos.core.session.SessionStore;
++import com.qualityos.workflow.WorkflowAgentCall;
++import com.qualityos.workflow.WorkflowAgentOutcome;
++import java.time.Clock;
++import java.time.Duration;
++import java.time.Instant;
++import java.util.HashMap;
++import java.util.List;
++import java.util.Map;
++import java.util.Optional;
++import java.util.concurrent.atomic.AtomicReference;
++import org.junit.jupiter.api.DisplayName;
++import org.junit.jupiter.api.Test;
++
++/** D1 / D2 / D5：工作流子运行安装 RunContext、回填真实用量并隔离项目作用域。 */
++class AgentNodeInvokerTest {
++
++  private static final String GATE =
++      "{\"verdict\":\"PASS\",\"summary\":\"ok\",\"blockers\":[],\"metrics\":{},\"evidenceRefs\":[]}";
++
++  @Test
++  @DisplayName("D1/D2/D5 子运行在 RunContext 与调用项目作用域内执行，终态 COMPLETED 且用量回填")
++  void childRunHasContextScopeAndUsage() {
++    MapStore store = new MapStore();
++    RunEventBus bus = new RunEventBus(16);
++    try (RunCoordinator coordinator =
++        new RunCoordinator(
++            store,
++            bus,
++            Clock.systemUTC(),
++            Duration.ofSeconds(30),
++            new SensitiveDataSanitizer(List.of()),
++            false)) {
++      AtomicReference<String> observedRunId = new AtomicReference<>();
++      AtomicReference<String> observedProject = new AtomicReference<>();
++      AtomicReference<String> observedSchema = new AtomicReference<>();
++      AtomicReference<Boolean> observedToken = new AtomicReference<>();
++      ReActLoop loop = mock(ReActLoop.class);
++      when(loop.runWithReason(any(), any(), any()))
++          .thenAnswer(
++              invocation -> {
++                RunContext context = RunContext.current();
++                observedRunId.set(context.runId());
++                observedProject.set(ProjectContextHolder.current().projectId());
++                observedSchema.set(
++                    context.outputSchema() == null ? null : context.outputSchema().name());
++                observedToken.set(context.cancellationToken() != null);
++                return new ReActLoop.ReActOutcome.Finished(GATE, RunStopReason.NATURAL);
++              });
++      ProfileRegistry registry = new ProfileRegistry();
++      registry.register(profile("qa-gate"));
++      SessionStore sessions = mock(SessionStore.class);
++      AgentService agents = new AgentService(registry, loop, sessions, coordinator);
++      RunAuditReader auditReader = mock(RunAuditReader.class);
++      when(auditReader.readByRunId(any()))
++          .thenAnswer(
++              invocation ->
++                  new RunAuditReader.RunAuditSnapshot(
++                      invocation.getArgument(0),
++                      List.of(call(1L, 120, 30, 150, 12), call(2L, 80, 20, 100, 8)),
++                      List.of()));
++      AgentNodeInvoker invoker = new AgentNodeInvoker(agents, coordinator, auditReader);
++      WorkflowAgentCall call =
++          new WorkflowAgentCall(
++              "wfr-1",
++              "gate",
++              "qa-gate",
++              "qa.quality_gate.v1",
++              "prompt",
++              "trc-1",
++              "payment",
++              "prod",
++              () -> false,
++              id -> {});
++
++      try (ProjectContextHolder.Scope outer =
++          ProjectContextHolder.open(new ProjectContext("order", "fat"))) {
++        WorkflowAgentOutcome outcome = invoker.invoke(call);
++
++        assertThat(outcome.success()).isTrue();
++        assertThat(outcome.outputJson()).isEqualTo(GATE);
++        assertThat(outcome.childRunId()).isNotBlank();
++        assertThat(outcome.promptTokens()).isEqualTo(200);
++        assertThat(outcome.completionTokens()).isEqualTo(50);
++        assertThat(outcome.cacheReadTokens()).isEqualTo(20);
++        assertThat(observedRunId.get()).isEqualTo(outcome.childRunId());
++        assertThat(observedProject.get()).isEqualTo("payment");
++        assertThat(observedSchema.get()).isEqualTo("qa.quality_gate.v1");
++        assertThat(observedToken.get()).isTrue();
++        RunRecord record = coordinator.find(outcome.childRunId()).orElseThrow();
++        assertThat(record.status()).isEqualTo(RunStatus.COMPLETED);
++        assertThat(record.projectId()).isEqualTo("payment");
++        assertThat(record.env()).isEqualTo("prod");
++        assertThat(ProjectContextHolder.current().projectId()).isEqualTo("order");
++        assertThat(ProjectContextHolder.current().env()).isEqualTo("fat");
++      }
++    }
++  }
++
++  @Test
++  @DisplayName("D1 子运行取消经 RunContext 令牌生效，返回 cancelled 且终态 CANCELLED")
++  void childRunCancellationPropagatesThroughContextToken() {
++    MapStore store = new MapStore();
++    try (RunCoordinator coordinator =
++        new RunCoordinator(
++            store,
++            new RunEventBus(16),
++            Clock.systemUTC(),
++            Duration.ofSeconds(30),
++            new SensitiveDataSanitizer(List.of()),
++            false)) {
++      ReActLoop loop = mock(ReActLoop.class);
++      when(loop.runWithReason(any(), any(), any()))
++          .thenAnswer(
++              invocation -> {
++                RunContext context = RunContext.current();
++                coordinator.cancel(context.runId());
++                return new ReActLoop.ReActOutcome.Finished("", RunStopReason.NATURAL);
++              });
++      ProfileRegistry registry = new ProfileRegistry();
++      registry.register(profile("qa-gate"));
++      AgentService agents = new AgentService(registry, loop, mock(SessionStore.class), coordinator);
++      AgentNodeInvoker invoker = new AgentNodeInvoker(agents, coordinator);
++      WorkflowAgentCall call =
++          new WorkflowAgentCall(
++              "wfr-2",
++              "gate",
++              "qa-gate",
++              "qa.quality_gate.v1",
++              "prompt",
++              "trc-2",
++              "order",
++              "fat",
++              () -> false,
++              id -> {});
++
++      WorkflowAgentOutcome outcome = invoker.invoke(call);
++
++      assertThat(outcome.cancelled()).isTrue();
++      assertThat(outcome.success()).isFalse();
++      assertThat(coordinator.find(outcome.childRunId()).orElseThrow().status())
++          .isEqualTo(RunStatus.CANCELLED);
++    }
++  }
++
++  private static RunAuditReader.LlmCallAuditRecord call(
++      long id, int prompt, int completion, int total, int cacheRead) {
++    return new RunAuditReader.LlmCallAuditRecord(
++        id,
++        "wfc-session",
++        "wfc-run",
++        true,
++        1,
++        "deepseek",
++        "deepseek-chat",
++        new Usage(prompt, completion, total, cacheRead, 0),
++        "trc",
++        true,
++        null,
++        5L,
++        Instant.parse("2026-12-30T00:00:00Z"));
++  }
++
++  private static Profile profile(String name) {
++    return new Profile(
++        name,
++        "测试",
++        null,
++        new Profile.ProviderRef("deepseek", "deepseek-chat", null),
++        List.of(),
++        List.of(),
++        List.of(),
++        List.of(),
++        List.of(),
++        new Profile.Settings(null, null));
++  }
++
++  private static final class MapStore implements RunStore {
++
++    private final Map<String, RunRecord> rows = new HashMap<>();
++
++    @Override
++    public void insert(RunRecord record) {
++      rows.put(record.runId(), record);
++    }
++
++    @Override
++    public Optional<RunRecord> findById(String runId) {
++      return Optional.ofNullable(rows.get(runId));
++    }
++
++    @Override
++    public boolean markRunning(String runId, Instant startedAt) {
++      RunRecord current = rows.get(runId);
++      if (current == null || current.status() != RunStatus.ACCEPTED) {
++        return false;
++      }
++      rows.put(runId, copy(current, RunStatus.RUNNING, null, null, false, startedAt));
++      return true;
++    }
++
++    @Override
++    public boolean transitionToTerminal(
++        String runId,
++        RunStatus terminalStatus,
++        String terminalReason,
++        String errorMessage,
++        boolean partialOutputIncomplete,
++        long lastSeq,
++        Instant finishedAt) {
++      RunRecord current = rows.get(runId);
++      if (current == null || current.status().isTerminal()) {
++        return false;
++      }
++      rows.put(
++          runId,
++          copy(
++              current,
++              terminalStatus,
++              terminalReason,
++              errorMessage,
++              partialOutputIncomplete,
++              finishedAt));
++      return true;
++    }
++
++    @Override
++    public void noteProgress(String runId, long lastSeq, boolean partialOutputIncomplete) {
++      RunRecord current = rows.get(runId);
++      if (current != null && !current.status().isTerminal()) {
++        rows.put(
++            runId,
++            copy(
++                current,
++                current.status(),
++                current.terminalReason(),
++                current.errorMessage(),
++                partialOutputIncomplete,
++                current.finishedAt()));
++      }
++    }
++
++    @Override
++    public int reconcileOrphanedRuns(Instant now, String terminalReason, String errorMessage) {
++      return 0;
++    }
++
++    private static RunRecord copy(
++        RunRecord current,
++        RunStatus status,
++        String reason,
++        String error,
++        boolean partial,
++        Instant instant) {
++      Instant started = status == RunStatus.RUNNING ? instant : current.startedAt();
++      Instant finished = status.isTerminal() ? instant : null;
++      return new RunRecord(
++          current.runId(),
++          current.sessionId(),
++          current.parentRunId(),
++          current.profileName(),
++          current.entryPoint(),
++          current.mode(),
++          current.ownerPrincipalId(),
++          current.traceId(),
++          status,
++          reason,
++          error,
++          partial,
++          current.lastSeq(),
++          current.acceptedAt(),
++          started,
++          current.deadlineAt(),
++          finished,
++          current.updatedAt());
++    }
++  }
++}
+diff --git a/qualityos-cli/src/main/java/com/qualityos/cli/command/WorkflowCommand.java b/qualityos-cli/src/main/java/com/qualityos/cli/command/WorkflowCommand.java
+index ff744f2..331db77 100644
+--- a/qualityos-cli/src/main/java/com/qualityos/cli/command/WorkflowCommand.java
++++ b/qualityos-cli/src/main/java/com/qualityos/cli/command/WorkflowCommand.java
+@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.JsonNode;
+ import com.fasterxml.jackson.databind.ObjectMapper;
+ import com.qualityos.cli.QualityOsRuntime;
+ import com.qualityos.core.project.ProjectContext;
++import com.qualityos.core.project.ProjectContextHolder;
+ import com.qualityos.core.run.SingleRunError;
+ import com.qualityos.core.workflow.WorkflowEngine;
+ import com.qualityos.core.workflow.WorkflowNodeExecution;
+@@ -161,7 +162,7 @@ public class WorkflowCommand implements Runnable {
+           new WorkflowStartRequest(
+               scope.projectId(), scope.env(), name.trim(), varsJson, null, null, null, false, null);
+       WorkflowRunDetail detail;
+-      try {
++      try (ProjectContextHolder.Scope ignored = ProjectContextHolder.open(scope)) {
+         detail = runner.start(request);
+       } catch (WorkflowNotFoundException ex) {
+         return reject(ex.getMessage());
+diff --git a/qualityos-cli/src/test/java/com/qualityos/cli/command/WorkflowCommandTest.java b/qualityos-cli/src/test/java/com/qualityos/cli/command/WorkflowCommandTest.java
+index 04c8aeb..a4b6b8b 100644
+--- a/qualityos-cli/src/test/java/com/qualityos/cli/command/WorkflowCommandTest.java
++++ b/qualityos-cli/src/test/java/com/qualityos/cli/command/WorkflowCommandTest.java
+@@ -5,6 +5,8 @@ import static org.assertj.core.api.Assertions.assertThat;
+ import com.fasterxml.jackson.databind.JsonNode;
+ import com.fasterxml.jackson.databind.ObjectMapper;
+ import com.qualityos.cli.QualityOsCli;
++import com.qualityos.core.project.ProjectContext;
++import com.qualityos.core.project.ProjectContextHolder;
+ import com.qualityos.core.workflow.WorkflowNodeExecution;
+ import com.qualityos.core.workflow.WorkflowNodeStatus;
+ import com.qualityos.core.workflow.WorkflowNodeType;
+@@ -72,6 +74,32 @@ class WorkflowCommandTest {
+     assertThat(seen.get().varsJson()).contains("B-1001");
+   }
+ 
++  @Test
++  @DisplayName("workflow run 在 --project/--env 作用域内调用引擎，结束后恢复原上下文")
++  void runOpensProjectScopeForEngine() {
++    AtomicReference<ProjectContext> observed = new AtomicReference<>();
++    ProjectContext before = ProjectContextHolder.current();
++
++    Execution execution =
++        execute(
++            request -> {
++              observed.set(ProjectContextHolder.current());
++              return detail("wfr-scope", WorkflowStatus.SUCCEEDED);
++            },
++            "CI-Failure-Triage",
++            "--project",
++            "order",
++            "--env",
++            "fat",
++            "--output",
++            "json");
++
++    assertThat(execution.exitCode()).isEqualTo(WorkflowExitCode.SUCCEEDED);
++    assertThat(observed.get().projectId()).isEqualTo("order");
++    assertThat(observed.get().env()).isEqualTo("fat");
++    assertThat(ProjectContextHolder.current()).isEqualTo(before);
++  }
++
+   @Test
+   @DisplayName("非法 vars 以 2 退出且不调用引擎")
+   void badVarsExitTwo() {
+diff --git a/qualityos-core/src/main/java/com/qualityos/core/tool/ToolExecutor.java b/qualityos-core/src/main/java/com/qualityos/core/tool/ToolExecutor.java
+index 22a481d..b975efb 100644
+--- a/qualityos-core/src/main/java/com/qualityos/core/tool/ToolExecutor.java
++++ b/qualityos-core/src/main/java/com/qualityos/core/tool/ToolExecutor.java
+@@ -1208,7 +1208,11 @@ public final class ToolExecutor {
+     }
+   }
+ 
+-  /** 021：执行前授权裁决。没有授权服务或没有当前 Profile（纯单测 / 轻量上下文）时放行，保持既有行为；QA 模式记忆工具与跨项目 MCP 工具始终拦截。 */
++  /**
++   * 021：执行前授权裁决。没有授权服务或没有当前 Profile（纯单测 / 轻量上下文）时放行，保持既有行为； 但运行上下文里显式安装的运行级授权（{@link
++   * RunContext#toolGrant()}）在无 Profile 时同样强制生效，并与单次 {@code grantOverride} 求交，避免工作流等确定性执行路径绕过授权；QA
++   * 模式记忆工具与跨项目 MCP 工具始终拦截。
++   */
+   private ToolAuthorizationDecision authorize(String toolName, ToolGrant grantOverride) {
+     Profile profile = ProfileContext.current();
+     if (isQaMemoryToolDenied(profile, toolName)) {
+@@ -1221,6 +1225,14 @@ public final class ToolExecutor {
+           ToolDenialReason.PROJECT_SCOPE_DENIED,
+           "[DENIED:PROJECT_SCOPE_DENIED] 工具不属于当前项目/环境作用域：" + toolName);
+     }
++    RunContext context = RunContext.current();
++    if (profile == null && context != null && context.toolGrant() != null) {
++      ToolGrant explicit =
++          grantOverride == null
++              ? context.toolGrant()
++              : grantOverride.restrictTo(context.toolGrant());
++      return authorizeExplicitGrant(toolName, explicit);
++    }
+     if (authorizationService == null) {
+       return ToolAuthorizationDecision.allow();
+     }
+@@ -1234,6 +1246,37 @@ public final class ToolExecutor {
+     return authorizationService.authorizeExecution(profile, effective, toolName);
+   }
+ 
++  /**
++   * 无 Profile 场景下执行显式受限授权：只接受授权里直调集合包含且未被撤销、目录中存在、当前作用域与可用性都允许的工具。
++   *
++   * <p>没有 Profile 就没有「Profile 声明」可做交集；授权集合本身就是唯一上限（工作流引擎按节点构造单工具授权并叠加白名单）。
++   */
++  private ToolAuthorizationDecision authorizeExplicitGrant(String toolName, ToolGrant grant) {
++    if (toolCatalog != null && toolCatalog.find(toolName) == null) {
++      return ToolAuthorizationDecision.deny(
++          ToolDenialReason.UNKNOWN_TOOL, "[DENIED:UNKNOWN_TOOL] 未注册的工具：" + toolName);
++    }
++    if (!grant.directTools().contains(toolName)) {
++      return ToolAuthorizationDecision.deny(
++          ToolDenialReason.RUN_GRANT_DENIED, "[DENIED:RUN_GRANT_DENIED] 本次运行授权不包含工具：" + toolName);
++    }
++    if (grant.revokedTools().contains(toolName)) {
++      return ToolAuthorizationDecision.deny(
++          ToolDenialReason.TOOL_REVOKED, "[DENIED:TOOL_REVOKED] 工具已被撤销权限：" + toolName);
++    }
++    if (toolCatalog != null && toolCatalog.isBlockedByProjectScope(toolName)) {
++      return ToolAuthorizationDecision.deny(
++          ToolDenialReason.PROJECT_SCOPE_DENIED,
++          "[DENIED:PROJECT_SCOPE_DENIED] 工具不属于当前项目/环境作用域：" + toolName);
++    }
++    if (toolCatalog != null && !toolCatalog.isAvailable(toolName)) {
++      return ToolAuthorizationDecision.deny(
++          ToolDenialReason.TOOL_UNAVAILABLE,
++          "[DENIED:TOOL_UNAVAILABLE] 工具当前已禁用或依赖服务不可用：" + toolName);
++    }
++    return ToolAuthorizationDecision.allow();
++  }
++
+   /**
+    * 在「当前 Agent + 当前工具调用 + 当前任务工作区 + 增量输出发布口」上下文里执行工具。
+    *
+diff --git a/qualityos-core/src/main/java/com/qualityos/core/workflow/WorkflowStore.java b/qualityos-core/src/main/java/com/qualityos/core/workflow/WorkflowStore.java
+index 7437e39..6e0237a 100644
+--- a/qualityos-core/src/main/java/com/qualityos/core/workflow/WorkflowStore.java
++++ b/qualityos-core/src/main/java/com/qualityos/core/workflow/WorkflowStore.java
+@@ -19,6 +19,9 @@ public interface WorkflowStore {
+   List<WorkflowRun> listRuns(
+       String projectId, String env, String status, String workflowName, int limit);
+ 
++  /** 列出所有尚未终态的 Run（PENDING/RUNNING），供启动对账与看门狗收敛进程重启遗留的运行。 */
++  List<WorkflowRun> listNonTerminalRuns();
++
+   void saveNodeExecution(WorkflowNodeExecution execution);
+ 
+   List<WorkflowNodeExecution> listNodeExecutions(String workflowRunId);
+diff --git a/qualityos-core/src/test/java/com/qualityos/core/tool/ToolExecutorExplicitGrantTest.java b/qualityos-core/src/test/java/com/qualityos/core/tool/ToolExecutorExplicitGrantTest.java
+new file mode 100644
+index 0000000..db84204
+--- /dev/null
++++ b/qualityos-core/src/test/java/com/qualityos/core/tool/ToolExecutorExplicitGrantTest.java
+@@ -0,0 +1,134 @@
++package com.qualityos.core.tool;
++
++import static org.assertj.core.api.Assertions.assertThat;
++
++import com.fasterxml.jackson.databind.JsonNode;
++import com.qualityos.core.profile.Profile;
++import com.qualityos.core.profile.ProfileContext;
++import com.qualityos.core.provider.ToolCallRequest;
++import com.qualityos.core.run.RunContext;
++import com.qualityos.core.security.SensitiveDataSanitizer;
++import java.util.List;
++import java.util.Set;
++import java.util.concurrent.atomic.AtomicInteger;
++import org.junit.jupiter.api.AfterEach;
++import org.junit.jupiter.api.DisplayName;
++import org.junit.jupiter.api.Test;
++
++/** D3：无 Profile 时显式受限 ToolGrant 仍强制生效，不再因为 Profile 为空而直接放行。 */
++class ToolExecutorExplicitGrantTest {
++
++  private final AtomicInteger invocations = new AtomicInteger();
++
++  @AfterEach
++  void clearContext() {
++    ProfileContext.clear();
++    RunContext.open(null).close();
++  }
++
++  @Test
++  @DisplayName("无 Profile + RunContext 受限授权：授权内工具放行并带 runId 审计上下文")
++  void explicitGrantAllowsOnlyListedTool() {
++    ToolExecutor executor = executor();
++    RunContext context = context("wfr-tool-1");
++    context.toolGrant(new ToolGrant(Set.of("shell"), Set.of(), Set.of(), Set.of()));
++
++    ToolResult allowed;
++    try (RunContext.Scope ignored = RunContext.open(context)) {
++      allowed = executor.execute("wf-session", call("shell"));
++      assertThat(RunContext.current().runId()).isEqualTo("wfr-tool-1");
++    }
++    assertThat(allowed.success()).isTrue();
++    assertThat(invocations.get()).isEqualTo(1);
++  }
++
++  @Test
++  @DisplayName("无 Profile + 授权不含工具：拒绝 RUN_GRANT_DENIED 且不执行工具")
++  void explicitGrantDeniesMissingTool() {
++    ToolExecutor executor = executor();
++    RunContext context = context("wfr-tool-2");
++    context.toolGrant(new ToolGrant(Set.of("other"), Set.of(), Set.of(), Set.of()));
++
++    ToolResult denied;
++    try (RunContext.Scope ignored = RunContext.open(context)) {
++      denied = executor.execute("wf-session", call("shell"));
++    }
++    assertThat(denied.success()).isFalse();
++    assertThat(denied.errorMessage()).contains("RUN_GRANT_DENIED");
++    assertThat(invocations.get()).isZero();
++  }
++
++  @Test
++  @DisplayName("无 Profile + 运行级授权与 grantOverride 求交：override 只能进一步收窄")
++  void grantOverrideNarrowsRunContextGrantWithoutProfile() {
++    ToolExecutor executor = executor();
++    RunContext context = context("wfr-tool-3");
++    context.toolGrant(new ToolGrant(Set.of("shell"), Set.of(), Set.of(), Set.of()));
++
++    ToolResult denied;
++    try (RunContext.Scope ignored = RunContext.open(context)) {
++      denied =
++          executor.execute(
++              "wf-session",
++              call("shell"),
++              new ToolGrant(Set.of("other"), Set.of(), Set.of(), Set.of()));
++    }
++
++    assertThat(denied.success()).isFalse();
++    assertThat(denied.errorMessage()).contains("RUN_GRANT_DENIED");
++    assertThat(invocations.get()).isZero();
++  }
++
++  private ToolExecutor executor() {
++    ToolCatalog catalog =
++        new ToolCatalog() {
++          @Override
++          public List<QualityTool> toolsFor(Profile profile) {
++            return List.of(tool());
++          }
++
++          @Override
++          public QualityTool find(String name) {
++            return "shell".equals(name) || "other".equals(name) ? tool() : null;
++          }
++        };
++    return new ToolExecutor(
++        catalog,
++        (sessionId, toolName, inputJson, resultJson, success, errorMessage, durationMs) -> {},
++        new SensitiveDataSanitizer(List.of()),
++        new ToolAuthorizationService.ToolAuthorizationServiceImpl(catalog));
++  }
++
++  private QualityTool tool() {
++    return new QualityTool() {
++      @Override
++      public String getName() {
++        return "shell";
++      }
++
++      @Override
++      public String getDescription() {
++        return "shell";
++      }
++
++      @Override
++      public String getInputSchema() {
++        return "{}";
++      }
++
++      @Override
++      public ToolResult execute(JsonNode input) {
++        invocations.incrementAndGet();
++        return ToolResult.success("{\"ok\":true}");
++      }
++    };
++  }
++
++  private static RunContext context(String runId) {
++    return new RunContext(runId, null, "wf-session", "workflow", null, null, null, null);
++  }
++
++  private static ToolCallRequest call(String toolName) {
++    return new ToolCallRequest("call-1", toolName, "{}");
++  }
++}
+diff --git a/qualityos-storage/src/main/java/com/qualityos/storage/workflow/JpaWorkflowStore.java b/qualityos-storage/src/main/java/com/qualityos/storage/workflow/JpaWorkflowStore.java
+index 1bb35a6..090353f 100644
+--- a/qualityos-storage/src/main/java/com/qualityos/storage/workflow/JpaWorkflowStore.java
++++ b/qualityos-storage/src/main/java/com/qualityos/storage/workflow/JpaWorkflowStore.java
+@@ -133,6 +133,18 @@ public class JpaWorkflowStore implements WorkflowStore {
+     return List.copyOf(listed);
+   }
+ 
++  @Override
++  @Transactional(readOnly = true)
++  public List<WorkflowRun> listNonTerminalRuns() {
++    List<WorkflowRun> active = new ArrayList<>();
++    for (WorkflowRunEntity entity :
++        runs.findByStatusIn(
++            List.of(WorkflowStatus.PENDING.name(), WorkflowStatus.RUNNING.name()))) {
++      active.add(toRun(entity));
++    }
++    return List.copyOf(active);
++  }
++
+   @Override
+   @Transactional(rollbackFor = Exception.class)
+   public void saveNodeExecution(WorkflowNodeExecution execution) {
+diff --git a/qualityos-storage/src/main/java/com/qualityos/storage/workflow/WorkflowRunRepository.java b/qualityos-storage/src/main/java/com/qualityos/storage/workflow/WorkflowRunRepository.java
+index 924fa0d..5af5f87 100644
+--- a/qualityos-storage/src/main/java/com/qualityos/storage/workflow/WorkflowRunRepository.java
++++ b/qualityos-storage/src/main/java/com/qualityos/storage/workflow/WorkflowRunRepository.java
+@@ -20,4 +20,6 @@ public interface WorkflowRunRepository extends JpaRepository<WorkflowRunEntity,
+       @Param("status") String status,
+       @Param("workflowName") String workflowName,
+       Pageable pageable);
++
++  List<WorkflowRunEntity> findByStatusIn(java.util.Collection<String> statuses);
+ }
+diff --git a/qualityos-web/src/main/java/com/qualityos/web/api/WorkflowApiController.java b/qualityos-web/src/main/java/com/qualityos/web/api/WorkflowApiController.java
+index e6cecd2..e46ecf6 100644
+--- a/qualityos-web/src/main/java/com/qualityos/web/api/WorkflowApiController.java
++++ b/qualityos-web/src/main/java/com/qualityos/web/api/WorkflowApiController.java
+@@ -32,7 +32,8 @@ import org.springframework.web.bind.annotation.RestController;
+ @SuppressFBWarnings(
+     value = "SPRING_ENDPOINT",
+     justification =
+-        "本组端点先过 AccessAuthorizer.requireAuthenticated，再按主体 permitsProject 与对象级项目范围拒绝越权；"
++        "本组端点先过 AccessAuthorizer（注册要求 requireAdmin，其余 requireAuthenticated），"
++            + "再按主体 permitsProject 与对象级项目范围拒绝越权；"
+             + "SPRING_ENDPOINT 是无认证部署前提的通用提示，不适用于本控制器。")
+ public class WorkflowApiController {
+ 
+@@ -57,7 +58,7 @@ public class WorkflowApiController {
+   @PostMapping("/api/v1/workflows")
+   public ApiResponse<WorkflowDefinition> register(
+       HttpServletRequest request, @RequestBody(required = false) WorkflowDocumentBody body) {
+-    try (ProjectContextHolder.Scope ignored = authorize(request, body)) {
++    try (ProjectContextHolder.Scope ignored = authorize(request, body, true)) {
+       if (body == null || body.document() == null || body.document().isBlank()) {
+         throw new WorkflowValidationException("工作流定义不能为空");
+       }
+@@ -132,14 +133,30 @@ public class WorkflowApiController {
+   @PostMapping("/api/v1/workflow-runs/{workflowRunId}/resume")
+   public ApiResponse<WorkflowRunDetail> resume(
+       HttpServletRequest request, @PathVariable String workflowRunId) {
+-    try (ProjectContextHolder.Scope ignored = authorize(request, null)) {
+-      requireVisible(engine.getRun(workflowRunId));
++    Principal principal = authorizer.requireAuthenticated(PrincipalContext.current());
++    WorkflowRunDetail current = engine.getRun(workflowRunId);
++    WorkflowRun run = current.run();
++    ProjectContext saved = ProjectContext.ofOrDefault(run.projectId(), run.env());
++    // 恢复必须以 Run 落库的作用域为准，不能沿用请求头或线程默认作用域，否则子运行与工具审计会落到错误项目。
++    try (ProjectContextHolder.Scope ignored = ProjectContextHolder.open(saved)) {
++      if (!principal.permitsProject(saved.projectId(), saved.env())) {
++        throw new ForbiddenException("无权访问项目 " + saved.projectId());
++      }
++      requireVisible(current);
+       return ApiResponse.ok(visible(engine.resume(workflowRunId)));
+     }
+   }
+ 
+   private ProjectContextHolder.Scope authorize(HttpServletRequest request, Scoped body) {
+-    Principal principal = authorizer.requireAuthenticated(PrincipalContext.current());
++    return authorize(request, body, false);
++  }
++
++  private ProjectContextHolder.Scope authorize(
++      HttpServletRequest request, Scoped body, boolean requireAdmin) {
++    Principal principal =
++        requireAdmin
++            ? authorizer.requireAdmin(PrincipalContext.current())
++            : authorizer.requireAuthenticated(PrincipalContext.current());
+     String projectId = body == null ? null : body.projectId();
+     String env = body == null ? null : body.env();
+     ProjectContextHolder.Scope scope =
+diff --git a/qualityos-web/src/test/java/com/qualityos/web/api/WorkflowApiControllerTest.java b/qualityos-web/src/test/java/com/qualityos/web/api/WorkflowApiControllerTest.java
+index c7bdba6..fbdc78f 100644
+--- a/qualityos-web/src/test/java/com/qualityos/web/api/WorkflowApiControllerTest.java
++++ b/qualityos-web/src/test/java/com/qualityos/web/api/WorkflowApiControllerTest.java
+@@ -38,13 +38,29 @@ import org.springframework.http.MediaType;
+ import org.springframework.test.web.servlet.MockMvc;
+ import org.springframework.test.web.servlet.setup.MockMvcBuilders;
+ 
+-/** T015 / T018：工作流端点的项目隔离、404 与图校验 400。standaloneSetup，不启动完整容器。 */
++/** T015 / T018：工作流端点的项目隔离、404、注册权限与恢复作用域。standaloneSetup，不启动完整容器。 */
+ class WorkflowApiControllerTest {
+ 
+   private static final Instant STARTED = Instant.parse("2026-12-30T00:00:00Z");
+   private static final Principal ALICE =
+       new Principal(
+           "alice", PrincipalType.USER, Set.of(), Set.of(), Set.of("order"), Set.of("fat"));
++  private static final Principal ADMIN =
++      new Principal(
++          "admin",
++          PrincipalType.ADMIN,
++          Set.of("ADMIN"),
++          Set.of(),
++          Set.of("order", "payment"),
++          Set.of("fat", "prod"));
++  private static final Principal MULTI_PROJECT =
++      new Principal(
++          "bob",
++          PrincipalType.USER,
++          Set.of(),
++          Set.of(),
++          Set.of("order", "payment"),
++          Set.of("fat", "prod"));
+ 
+   private FakeEngine engine;
+   private MockMvc mvc;
+@@ -52,16 +68,23 @@ class WorkflowApiControllerTest {
+   @BeforeEach
+   void setUp() {
+     engine = new FakeEngine();
++    mvc = mvcFor(engine, ADMIN, new ProjectContext("order", "fat"));
++  }
++
++  private static MockMvc mvcFor(Principal principal, ProjectContext context) {
++    return mvcFor(new FakeEngine(), principal, context);
++  }
++
++  private static MockMvc mvcFor(FakeEngine fake, Principal principal, ProjectContext context) {
+     WorkflowApiController controller =
+         new WorkflowApiController(
+-            engine,
++            fake,
+             new DefaultAccessAuthorizer(false),
+             new SecurityProperties("enforced", List.of(), null, null));
+-    mvc =
+-        MockMvcBuilders.standaloneSetup(controller)
+-            .setControllerAdvice(new GlobalExceptionHandler())
+-            .addFilters(new ScopeFilter())
+-            .build();
++    return MockMvcBuilders.standaloneSetup(controller)
++        .setControllerAdvice(new GlobalExceptionHandler())
++        .addFilters(new ScopeFilter(principal, context))
++        .build();
+   }
+ 
+   @Test
+@@ -106,6 +129,35 @@ class WorkflowApiControllerTest {
+         .andExpect(jsonPath("$.message").value("工作流定义不能为空"));
+   }
+ 
++  @Test
++  @DisplayName("非管理员注册工作流返回 403")
++  void nonAdminRegisterIsForbidden() throws Exception {
++    MockMvc aliceMvc = mvcFor(ALICE, new ProjectContext("order", "fat"));
++
++    aliceMvc
++        .perform(
++            post("/api/v1/workflows")
++                .contentType(MediaType.APPLICATION_JSON)
++                .content("{\"projectId\":\"order\",\"env\":\"fat\",\"document\":\"name: ok\"}"))
++        .andExpect(status().isForbidden())
++        .andExpect(jsonPath("$.code").value(403));
++  }
++
++  @Test
++  @DisplayName("resume 以 Run 落库的 project/env 打开上下文，而不是请求线程当前作用域")
++  void resumeOpensRunProjectScope() throws Exception {
++    engine.stored = detail("wfr-pay", "payment", "prod", WorkflowStatus.CANCELLED);
++    engine.resumed = detail("wfr-pay", "payment", "prod", WorkflowStatus.SUCCEEDED);
++    MockMvc mvcHeaderOrderFat = mvcFor(engine, MULTI_PROJECT, new ProjectContext("order", "fat"));
++
++    mvcHeaderOrderFat
++        .perform(post("/api/v1/workflow-runs/wfr-pay/resume"))
++        .andExpect(status().isOk())
++        .andExpect(jsonPath("$.data.run.status").value("SUCCEEDED"));
++    assertThat(engine.resumedScope.projectId()).isEqualTo("payment");
++    assertThat(engine.resumedScope.env()).isEqualTo("prod");
++  }
++
+   @Test
+   @DisplayName("workflow run CI-Failure-Triage 返回 JSON 信封")
+   void startCiFailureTriageReturnsJson() throws Exception {
+@@ -155,12 +207,19 @@ class WorkflowApiControllerTest {
+ 
+   private static final class ScopeFilter implements Filter {
+ 
++    private final Principal principal;
++    private final ProjectContext context;
++
++    private ScopeFilter(Principal principal, ProjectContext context) {
++      this.principal = principal;
++      this.context = context;
++    }
++
+     @Override
+     public void doFilter(ServletRequest request, ServletResponse response, FilterChain chain)
+         throws IOException, ServletException {
+-      try (ProjectContextHolder.Scope ignored =
+-              ProjectContextHolder.open(new ProjectContext("order", "fat"));
+-          PrincipalContext.Scope principal = PrincipalContext.open(ALICE)) {
++      try (ProjectContextHolder.Scope ignored = ProjectContextHolder.open(context);
++          PrincipalContext.Scope principalScope = PrincipalContext.open(principal)) {
+         chain.doFilter(request, response);
+       }
+     }
+@@ -169,6 +228,8 @@ class WorkflowApiControllerTest {
+   private static final class FakeEngine implements WorkflowEngine {
+ 
+     private WorkflowRunDetail stored;
++    private WorkflowRunDetail resumed;
++    private ProjectContext resumedScope;
+     private RuntimeException getFailure;
+     private RuntimeException registerFailure;
+     private int gets;
+@@ -219,7 +280,11 @@ class WorkflowApiControllerTest {
+ 
+     @Override
+     public WorkflowRunDetail resume(String workflowRunId) {
+-      throw new UnsupportedOperationException("resume");
++      this.resumedScope = ProjectContextHolder.current();
++      if (resumed == null) {
++        throw new UnsupportedOperationException("resume");
++      }
++      return resumed;
+     }
+   }
+ }
+diff --git a/qualityos-workflow/src/main/java/com/qualityos/workflow/DefaultWorkflowEngine.java b/qualityos-workflow/src/main/java/com/qualityos/workflow/DefaultWorkflowEngine.java
+index c8352a6..5554f7a 100644
+--- a/qualityos-workflow/src/main/java/com/qualityos/workflow/DefaultWorkflowEngine.java
++++ b/qualityos-workflow/src/main/java/com/qualityos/workflow/DefaultWorkflowEngine.java
+@@ -8,7 +8,11 @@ import com.qualityos.core.filechange.FileRollbackService;
+ import com.qualityos.core.profile.Profile;
+ import com.qualityos.core.profile.ProfileContext;
+ import com.qualityos.core.project.ProjectContext;
++import com.qualityos.core.project.ProjectContextHolder;
+ import com.qualityos.core.provider.ToolCallRequest;
++import com.qualityos.core.run.CancellationToken;
++import com.qualityos.core.run.RunContext;
++import com.qualityos.core.run.RunMode;
+ import com.qualityos.core.run.RuntimeContextSnapshot;
+ import com.qualityos.core.schema.OutputSchemaSpec;
+ import com.qualityos.core.schema.QaSchemaCatalog;
+@@ -17,6 +21,7 @@ import com.qualityos.core.schema.StructuredOutputValidator;
+ import com.qualityos.core.security.Principal;
+ import com.qualityos.core.security.PrincipalContext;
+ import com.qualityos.core.tool.ToolExecutor;
++import com.qualityos.core.tool.ToolGrant;
+ import com.qualityos.core.tool.ToolResult;
+ import com.qualityos.core.trace.TraceContext;
+ import com.qualityos.core.webhook.WebhookDelivery;
+@@ -51,11 +56,16 @@ import java.util.Map;
+ import java.util.Objects;
+ import java.util.Set;
+ import java.util.UUID;
++import java.util.concurrent.CancellationException;
+ import java.util.concurrent.ConcurrentHashMap;
++import java.util.concurrent.ExecutionException;
+ import java.util.concurrent.ExecutorService;
+ import java.util.concurrent.Executors;
+ import java.util.concurrent.Future;
++import java.util.concurrent.FutureTask;
+ import java.util.concurrent.Semaphore;
++import java.util.concurrent.TimeUnit;
++import java.util.concurrent.TimeoutException;
+ import java.util.concurrent.atomic.AtomicBoolean;
+ import java.util.concurrent.atomic.AtomicReference;
+ import java.util.concurrent.locks.ReentrantLock;
+@@ -68,6 +78,17 @@ public final class DefaultWorkflowEngine implements WorkflowEngine, AutoCloseabl
+   private static final Logger LOG = LoggerFactory.getLogger(DefaultWorkflowEngine.class);
+   private static final int MAX_WEBHOOK_ATTEMPTS = 5;
+   private static final int DEFAULT_LIST_LIMIT = 50;
++  private static final long POLL_MS = 25L;
++
++  /** 确定性工具节点默认白名单：与六条内置流水线使用的工具一致；其他工具默认拒绝。 */
++  public static final Set<String> DEFAULT_ALLOWED_TOOLS =
++      Set.of(
++          "shell",
++          "git.diff",
++          "search_qa_knowledge",
++          "case.find_duplicates",
++          "case.save_draft",
++          "browser.snapshot");
+ 
+   private final WorkflowStore store;
+   private final WorkflowDocuments documents;
+@@ -85,6 +106,9 @@ public final class DefaultWorkflowEngine implements WorkflowEngine, AutoCloseabl
+   private final ObjectMapper mapper = new ObjectMapper();
+   private final QaSchemaCatalog schemas = QaSchemaCatalog.shared();
+   private final ConcurrentHashMap<String, RunControl> controls = new ConcurrentHashMap<>();
++  private final Set<String> allowedTools;
++  private final Thread watchdog;
++  private volatile boolean open = true;
+ 
+   @SuppressFBWarnings(
+       value = "EI_EXPOSE_REP2",
+@@ -100,6 +124,36 @@ public final class DefaultWorkflowEngine implements WorkflowEngine, AutoCloseabl
+       WebhookDeliveryStore webhooks,
+       WebhookUrlValidator webhookValidator,
+       Clock clock) {
++    this(
++        store,
++        documents,
++        validator,
++        toolExecutor,
++        agents,
++        canceller,
++        rollback,
++        webhooks,
++        webhookValidator,
++        clock,
++        DEFAULT_ALLOWED_TOOLS);
++  }
++
++  /** 可配置工具白名单的装配：空集合表示拒绝所有确定性工具节点。 */
++  @SuppressFBWarnings(
++      value = "EI_EXPOSE_REP2",
++      justification = "确认误报：存储、执行器和回退服务是注入的共享协作者，本类不把它们返回给调用方。" + "撤销条件：新增暴露这些字段的 getter。")
++  public DefaultWorkflowEngine(
++      WorkflowStore store,
++      WorkflowDocuments documents,
++      WorkflowGraphValidator validator,
++      ToolExecutor toolExecutor,
++      WorkflowAgentInvoker agents,
++      WorkflowChildRunCanceller canceller,
++      FileRollbackService rollback,
++      WebhookDeliveryStore webhooks,
++      WebhookUrlValidator webhookValidator,
++      Clock clock,
++      Set<String> allowedTools) {
+     this.store = Objects.requireNonNull(store, "store");
+     this.documents = documents == null ? new WorkflowDocuments() : documents;
+     this.validator = Objects.requireNonNull(validator, "validator");
+@@ -110,23 +164,103 @@ public final class DefaultWorkflowEngine implements WorkflowEngine, AutoCloseabl
+     this.webhooks = webhooks;
+     this.webhookValidator = webhookValidator;
+     this.clock = clock == null ? Clock.systemUTC() : clock;
++    this.allowedTools = allowedTools == null ? DEFAULT_ALLOWED_TOOLS : Set.copyOf(allowedTools);
+     this.asyncPool = newVirtualPool();
++    reconcileOnStartup();
++    this.watchdog =
++        Thread.ofVirtual().name("qualityos-workflow-watchdog").start(this::watchdogLoop);
+   }
+ 
+   @Override
+   public void close() {
++    open = false;
++    if (watchdog != null) {
++      watchdog.interrupt();
++    }
+     for (RunControl control : controls.values()) {
++      control.stopped.set(true);
++      control.interruptWorkers();
+       Future<?> task = control.asyncTask;
+-      if (task != null) {
+-        boolean cancelled = task.cancel(true);
+-        if (cancelled) {
+-          LOG.debug("workflow async task cancelled");
+-        }
++      if (task != null && task.cancel(true)) {
++        LOG.debug("workflow async task cancelled");
+       }
+     }
+     asyncPool.close();
+   }
+ 
++  /** 启动对账：把上次进程遗留的 PENDING/RUNNING 运行收敛为失败，允许后续 resume 续跑。 */
++  public int reconcileOnStartup() {
++    List<WorkflowRun> stale;
++    try {
++      stale = store.listNonTerminalRuns();
++    } catch (RuntimeException failure) {
++      LOG.warn("workflow startup reconcile scan failed: {}", safe(failure.getMessage()));
++      return 0;
++    }
++    int reconciled = 0;
++    for (WorkflowRun run : stale) {
++      if (run == null || run.status().terminal()) {
++        continue;
++      }
++      RunControl control = new RunControl();
++      control.stopped.set(true);
++      WorkflowRun done =
++          terminateRun(
++              run.workflowRunId(),
++              WorkflowStatus.FAILED,
++              "RESTART_INTERRUPTED",
++              run.outputJson(),
++              control,
++              WorkflowNodeStatus.FAILED,
++              "RESTART_INTERRUPTED",
++              false);
++      if (done != null && done.status() == WorkflowStatus.FAILED) {
++        reconciled = reconciled + 1;
++      }
++    }
++    if (reconciled > 0) {
++      LOG.info("workflow startup reconciled orphaned runs: count={}", reconciled);
++    }
++    return reconciled;
++  }
++
++  private void watchdogLoop() {
++    while (open) {
++      try {
++        Thread.sleep(POLL_MS);
++        sweepTimedOutRuns();
++      } catch (InterruptedException interrupted) {
++        Thread.currentThread().interrupt();
++        return;
++      } catch (RuntimeException failure) {
++        LOG.warn(
++            "workflow watchdog scan failed (continue next round): {}", safe(failure.getMessage()));
++      }
++    }
++  }
++
++  private void sweepTimedOutRuns() {
++    for (RunControl control : controls.values()) {
++      if (control.stopped.get()) {
++        continue;
++      }
++      WorkflowRun run;
++      try {
++        run = store.findRun(control.runId).orElse(null);
++      } catch (RuntimeException failure) {
++        LOG.debug("workflow watchdog run lookup failed: {}", safe(failure.getMessage()));
++        continue;
++      }
++      if (run == null || run.status().terminal()) {
++        control.stopped.set(true);
++        continue;
++      }
++      if (timedOut(run)) {
++        stopForTimeout(run.workflowRunId(), control);
++      }
++    }
++  }
++
+   @Override
+   public WorkflowDefinition register(String projectId, String document, boolean checkAgentExists) {
+     boolean builtin = WorkflowDocuments.BUILTIN_PROJECT.equals(projectId);
+@@ -185,7 +319,7 @@ public final class DefaultWorkflowEngine implements WorkflowEngine, AutoCloseabl
+             now,
+             null);
+     store.saveRun(run);
+-    RunControl control = control(runId);
++    RunControl control = freshControl(runId);
+     if (request.async()) {
+       RuntimeContextSnapshot snapshot = RuntimeContextSnapshot.capture();
+       control.asyncTask = asyncPool.submit(snapshot.wrapRunnable(() -> drive(runId)));
+@@ -217,17 +351,7 @@ public final class DefaultWorkflowEngine implements WorkflowEngine, AutoCloseabl
+       return detail(workflowRunId);
+     }
+     RunControl control = control(workflowRunId);
+-    control.cancelled.set(true);
+-    List<String> children;
+-    control.lock.lock();
+-    try {
+-      children = List.copyOf(control.active);
+-    } finally {
+-      control.lock.unlock();
+-    }
+-    for (String child : children) {
+-      cancelChild(child);
+-    }
++    stopForCancel(workflowRunId, control);
+     return detail(workflowRunId);
+   }
+ 
+@@ -240,52 +364,76 @@ public final class DefaultWorkflowEngine implements WorkflowEngine, AutoCloseabl
+     if (!run.status().terminal()) {
+       throw new WorkflowValidationException("运行尚未结束，不能续跑");
+     }
+-    RunControl control = control(workflowRunId);
+-    control.lock.lock();
++    RunControl previous = controls.remove(workflowRunId);
++    if (previous != null) {
++      previous.stopped.set(true);
++      previous.token.cancel(CancellationToken.Cause.USER_CANCELLED);
++      previous.interruptWorkers();
++    }
++    boolean saved = false;
++    RunControl control = freshControl(workflowRunId);
++    control.stateLock.lock();
+     try {
+-      control.cancelled.set(false);
+-      control.healArmed.set(false);
+-      control.healIds.clear();
+-      control.active.clear();
++      WorkflowRun current = store.findRun(workflowRunId).orElse(run);
++      if (current.status().terminal()) {
++        int nextCount = current.resumeCount() + 1;
++        store.saveRun(
++            new WorkflowRun(
++                current.workflowRunId(),
++                current.workflowName(),
++                current.workflowVersion(),
++                current.projectId(),
++                current.env(),
++                current.traceId(),
++                WorkflowStatus.RUNNING,
++                null,
++                WorkflowVars.withResumeCount(current.varsJson(), nextCount),
++                current.outputJson(),
++                current.callbackUrl(),
++                current.maxTotalTokens(),
++                current.maxTimeoutSeconds(),
++                current.promptTokens(),
++                current.completionTokens(),
++                current.cacheReadTokens(),
++                nextCount,
++                current.startedAt(),
++                null));
++        saved = true;
++      }
+     } finally {
+-      control.lock.unlock();
++      control.stateLock.unlock();
++    }
++    if (!saved) {
++      return detail(workflowRunId);
+     }
+-    int nextCount = run.resumeCount() + 1;
+-    store.saveRun(
+-        new WorkflowRun(
+-            run.workflowRunId(),
+-            run.workflowName(),
+-            run.workflowVersion(),
+-            run.projectId(),
+-            run.env(),
+-            run.traceId(),
+-            WorkflowStatus.RUNNING,
+-            null,
+-            WorkflowVars.withResumeCount(run.varsJson(), nextCount),
+-            run.outputJson(),
+-            run.callbackUrl(),
+-            run.maxTotalTokens(),
+-            run.maxTimeoutSeconds(),
+-            run.promptTokens(),
+-            run.completionTokens(),
+-            run.cacheReadTokens(),
+-            nextCount,
+-            run.startedAt(),
+-            null));
+     drive(workflowRunId);
+     return detail(workflowRunId);
+   }
+ 
+   private void drive(String runId) {
+     RunControl control = control(runId);
++    if (control.stopped.get()) {
++      return;
++    }
++    control.attach(Thread.currentThread());
+     try {
+-      walk(runId, control);
++      WorkflowRun run = requireRun(runId);
++      ProjectContext scope = ProjectContext.ofOrDefault(run.projectId(), run.env());
++      try (ProjectContextHolder.Scope ignored = ProjectContextHolder.open(scope)) {
++        walk(runId, control);
++      }
+     } catch (RuntimeException failure) {
++      if (control.stopped.get()) {
++        return;
++      }
+       LOG.debug("workflow drive failed: {}", safe(failure.getMessage()));
+       WorkflowRun run = store.findRun(runId).orElse(null);
+       if (run != null && !run.status().terminal()) {
+         finish(run, WorkflowStatus.FAILED, "运行失败", run.outputJson());
+       }
++    } finally {
++      control.detach(Thread.currentThread());
++      Thread.interrupted();
+     }
+   }
+ 
+@@ -299,14 +447,15 @@ public final class DefaultWorkflowEngine implements WorkflowEngine, AutoCloseabl
+     String lastOutput = run.outputJson();
+     while (cursor != null) {
+       run = requireRun(runId);
++      if (control.stopped.get()) {
++        return;
++      }
+       if (control.cancelled.get()) {
+-        finish(run, WorkflowStatus.CANCELLED, "cancelled", lastOutput);
+-        skipRemaining(definition, runId);
++        stopForCancel(runId, control);
+         return;
+       }
+       if (timedOut(run)) {
+-        finish(run, WorkflowStatus.TIMED_OUT, "timed out", lastOutput);
+-        skipRemaining(definition, runId);
++        stopForTimeout(runId, control);
+         return;
+       }
+       if (overBudget(run)) {
+@@ -321,13 +470,16 @@ public final class DefaultWorkflowEngine implements WorkflowEngine, AutoCloseabl
+       }
+       WorkflowNodeSpec node = definition.node(cursor);
+       Step step = execute(run, definition, node, outputs, control);
++      if (control.stopped.get()) {
++        return;
++      }
+       run = addTokens(requireRun(runId), step);
+       if (step.outputJson() != null) {
+         lastOutput = step.outputJson();
+         outputs.put(node.id(), readTree(step.outputJson()));
+       }
+       run = withOutput(run, lastOutput);
+-      store.saveRun(run);
++      persistRun(control, run);
+       if (step.status() != WorkflowNodeStatus.SUCCEEDED) {
+         finish(run, statusOf(step.status()), step.error(), lastOutput);
+         skipRemaining(definition, runId);
+@@ -380,10 +532,27 @@ public final class DefaultWorkflowEngine implements WorkflowEngine, AutoCloseabl
+             0,
+             started,
+             null);
+-    store.saveNodeExecution(running);
++    control.stateLock.lock();
+     try {
+-      if (control.cancelled.get()) {
+-        return complete(running, WorkflowNodeStatus.CANCELLED, null, "cancelled", 0, 0, 0, started);
++      if (control.stopped.get()) {
++        return new Step(WorkflowNodeStatus.CANCELLED, null, "cancelled", 0, 0, 0);
++      }
++      store.saveNodeExecution(running);
++    } finally {
++      control.stateLock.unlock();
++    }
++    try {
++      if (control.token.isCancelled()) {
++        return complete(
++            control,
++            running,
++            WorkflowNodeStatus.CANCELLED,
++            null,
++            cancelledReason(control),
++            0,
++            0,
++            0,
++            started);
+       }
+       if (node.type() == WorkflowNodeType.PARALLEL_BRANCH_NODE) {
+         return runParallel(run, definition, node, outputs, control, running, started);
+@@ -391,16 +560,28 @@ public final class DefaultWorkflowEngine implements WorkflowEngine, AutoCloseabl
+       if (node.type() == WorkflowNodeType.CONDITION_GATE_NODE) {
+         JsonNode incoming = incoming(definition, node, outputs);
+         String json = writeJson(incoming);
+-        return complete(running, WorkflowNodeStatus.SUCCEEDED, json, null, 0, 0, 0, started);
++        return complete(
++            control, running, WorkflowNodeStatus.SUCCEEDED, json, null, 0, 0, 0, started);
+       }
+       if (node.type() == WorkflowNodeType.DETERMINISTIC_TOOL_NODE) {
+-        return runTool(run, node, outputs, running, started);
++        return runTool(run, node, outputs, control, running, started);
+       }
+       return runAgent(run, node, outputs, control, running, started);
+     } catch (RuntimeException failure) {
++      if (control.stopped.get()) {
++        return new Step(WorkflowNodeStatus.CANCELLED, null, cancelledReason(control), 0, 0, 0);
++      }
+       LOG.debug("workflow node failed: {}", safe(failure.getMessage()));
+       return complete(
+-          running, WorkflowNodeStatus.FAILED, null, safe(failure.getMessage()), 0, 0, 0, started);
++          control,
++          running,
++          WorkflowNodeStatus.FAILED,
++          null,
++          safe(failure.getMessage()),
++          0,
++          0,
++          0,
++          started);
+     }
+   }
+ 
+@@ -408,26 +589,90 @@ public final class DefaultWorkflowEngine implements WorkflowEngine, AutoCloseabl
+       WorkflowRun run,
+       WorkflowNodeSpec node,
+       Map<String, JsonNode> outputs,
++      RunControl control,
+       WorkflowNodeExecution running,
+       Instant started) {
+     if (toolExecutor == null) {
+-      return complete(running, WorkflowNodeStatus.FAILED, null, "未装配工具执行器", 0, 0, 0, started);
++      return complete(
++          control, running, WorkflowNodeStatus.FAILED, null, "未装配工具执行器", 0, 0, 0, started);
++    }
++    if (node.toolName() == null || !allowedTools.contains(node.toolName())) {
++      return complete(
++          control,
++          running,
++          WorkflowNodeStatus.FAILED,
++          null,
++          "[DENIED:WORKFLOW_TOOL_NOT_ALLOWED] 工作流未授权工具：" + node.toolName(),
++          0,
++          0,
++          0,
++          started);
++    }
++    if (control.token.isCancelled()) {
++      return stoppedStep(control, running);
+     }
+     JsonNode vars = readTree(WorkflowVars.userVars(run.varsJson()));
+     String args = node.toolArgsJson() == null ? "{}" : node.toolArgsJson();
+     String substituted = substitutor.applyText(args, outputs, vars);
++    ToolGrant grant = new ToolGrant(Set.of(node.toolName()), Set.of(), Set.of(), Set.of());
++    RunContext workflowContext = toolRunContext(run, control, grant);
++    Bounded<ToolResult> bounded =
++        callWithBounds(
++            run,
++            control,
++            "wf-tool-" + run.workflowRunId(),
++            () -> invokeTool(workflowContext, running, node, substituted, grant));
++    if (bounded.stopped() || control.stopped.get()) {
++      return stoppedStep(control, running);
++    }
++    return toolResultStep(control, node, running, bounded.value(), started);
++  }
++
++  private RunContext toolRunContext(WorkflowRun run, RunControl control, ToolGrant grant) {
++    RunContext workflowContext =
++        new RunContext(
++            run.workflowRunId(),
++            null,
++            "wf:" + run.workflowRunId(),
++            "workflow",
++            RunMode.NORMAL,
++            deadlineOf(run),
++            control.token,
++            null);
++    workflowContext.toolGrant(grant);
++    Principal principal = PrincipalContext.currentOrNull();
++    if (principal != null && principal.id() != null) {
++      workflowContext.ownerPrincipalId(principal.id());
++    }
++    return workflowContext;
++  }
++
++  private ToolResult invokeTool(
++      RunContext workflowContext,
++      WorkflowNodeExecution running,
++      WorkflowNodeSpec node,
++      String substituted,
++      ToolGrant grant) {
+     Profile previous = ProfileContext.replace(null);
+-    ToolResult result;
+-    try {
+-      result =
+-          toolExecutor.execute(
+-              "wf:" + run.workflowRunId(),
+-              new ToolCallRequest(running.executionId(), node.toolName(), substituted));
++    try (RunContext.Scope ignored = RunContext.open(workflowContext)) {
++      return toolExecutor.execute(
++          "wf:" + workflowContext.runId(),
++          new ToolCallRequest(running.executionId(), node.toolName(), substituted),
++          grant);
+     } finally {
+       ProfileContext.restore(previous);
+     }
++  }
++
++  private Step toolResultStep(
++      RunControl control,
++      WorkflowNodeSpec node,
++      WorkflowNodeExecution running,
++      ToolResult result,
++      Instant started) {
+     if (result.success()) {
+       return complete(
++          control,
+           running,
+           WorkflowNodeStatus.SUCCEEDED,
+           writeJson(parseOrWrap(result.content())),
+@@ -441,11 +686,19 @@ public final class DefaultWorkflowEngine implements WorkflowEngine, AutoCloseabl
+       JsonNode captured = jsonAfterNewline(result.errorMessage());
+       if (captured != null) {
+         return complete(
+-            running, WorkflowNodeStatus.SUCCEEDED, writeJson(captured), null, 0, 0, 0, started);
++            control,
++            running,
++            WorkflowNodeStatus.SUCCEEDED,
++            writeJson(captured),
++            null,
++            0,
++            0,
++            0,
++            started);
+       }
+     }
+     return complete(
+-        running, WorkflowNodeStatus.FAILED, null, result.errorMessage(), 0, 0, 0, started);
++        control, running, WorkflowNodeStatus.FAILED, null, result.errorMessage(), 0, 0, 0, started);
+   }
+ 
+   private Step runAgent(
+@@ -456,32 +709,64 @@ public final class DefaultWorkflowEngine implements WorkflowEngine, AutoCloseabl
+       WorkflowNodeExecution running,
+       Instant started) {
+     if (agents == null) {
+-      return complete(running, WorkflowNodeStatus.FAILED, null, "未装配 Agent 调用器", 0, 0, 0, started);
++      return complete(
++          control, running, WorkflowNodeStatus.FAILED, null, "未装配 Agent 调用器", 0, 0, 0, started);
++    }
++    if (control.token.isCancelled()) {
++      return stoppedStep(control, running);
+     }
+     JsonNode vars = readTree(WorkflowVars.userVars(run.varsJson()));
+     String template = node.promptTemplate() == null ? "" : node.promptTemplate();
+     JsonNode rendered = substitutor.apply(TextNode.valueOf(template), outputs, vars);
+     String prompt = rendered.isTextual() ? rendered.asText() : writeJson(rendered);
+     AtomicReference<String> child = new AtomicReference<>();
+-    WorkflowAgentOutcome outcome =
+-        agents.invoke(
+-            new WorkflowAgentCall(
+-                run.workflowRunId(),
+-                node.id(),
+-                node.agentName(),
+-                node.outputSchema(),
+-                prompt,
+-                run.traceId(),
+-                run.projectId(),
+-                run.env(),
+-                control.cancelled::get,
+-                id -> rememberChild(control, running, child, id)));
++    WorkflowAgentCall call = agentCall(run, node, prompt, control, running, child);
++    Bounded<WorkflowAgentOutcome> bounded =
++        callWithBounds(run, control, "wf-agent-" + run.workflowRunId(), () -> agents.invoke(call));
++    if (bounded.stopped() || control.stopped.get()) {
++      return stoppedStep(control, running);
++    }
++    return agentOutcomeStep(control, node, running, child, bounded.value(), started);
++  }
++
++  private WorkflowAgentCall agentCall(
++      WorkflowRun run,
++      WorkflowNodeSpec node,
++      String prompt,
++      RunControl control,
++      WorkflowNodeExecution running,
++      AtomicReference<String> child) {
++    return new WorkflowAgentCall(
++        run.workflowRunId(),
++        node.id(),
++        node.agentName(),
++        node.outputSchema(),
++        prompt,
++        run.traceId(),
++        run.projectId(),
++        run.env(),
++        control.token::isCancelled,
++        id -> rememberChild(control, running, child, id));
++  }
++
++  private Step agentOutcomeStep(
++      RunControl control,
++      WorkflowNodeSpec node,
++      WorkflowNodeExecution running,
++      AtomicReference<String> child,
++      WorkflowAgentOutcome outcome,
++      Instant started) {
+     if (outcome.childRunId() != null) {
+       rememberChild(control, running, child, outcome.childRunId());
+     }
+-    if (outcome.cancelled() || control.cancelled.get()) {
++    if (control.token.isCancelled()) {
++      return stoppedStep(control, running);
++    }
++    WorkflowNodeExecution bound = withChild(running, child.get());
++    if (outcome.cancelled()) {
+       return complete(
+-          withChild(running, child.get()),
++          control,
++          bound,
+           WorkflowNodeStatus.CANCELLED,
+           null,
+           "cancelled",
+@@ -492,7 +777,8 @@ public final class DefaultWorkflowEngine implements WorkflowEngine, AutoCloseabl
+     }
+     if (!outcome.success()) {
+       return complete(
+-          withChild(running, child.get()),
++          control,
++          bound,
+           WorkflowNodeStatus.FAILED,
+           null,
+           outcome.errorMessage(),
+@@ -505,7 +791,8 @@ public final class DefaultWorkflowEngine implements WorkflowEngine, AutoCloseabl
+         validateOutput(node.outputSchema(), outcome.outputJson());
+     if (!checked.valid()) {
+       return complete(
+-          withChild(running, child.get()),
++          control,
++          bound,
+           WorkflowNodeStatus.FAILED,
+           null,
+           String.join("; ", checked.errors()),
+@@ -515,7 +802,8 @@ public final class DefaultWorkflowEngine implements WorkflowEngine, AutoCloseabl
+           started);
+     }
+     return complete(
+-        withChild(running, child.get()),
++        control,
++        bound,
+         WorkflowNodeStatus.SUCCEEDED,
+         writeJson(checked.parsedJson()),
+         null,
+@@ -525,7 +813,6 @@ public final class DefaultWorkflowEngine implements WorkflowEngine, AutoCloseabl
+         started);
+   }
+ 
+-  @SuppressWarnings("PMD.ThreadPoolCreationRule")
+   private Step runParallel(
+       WorkflowRun run,
+       WorkflowDefinition definition,
+@@ -534,6 +821,38 @@ public final class DefaultWorkflowEngine implements WorkflowEngine, AutoCloseabl
+       RunControl control,
+       WorkflowNodeExecution running,
+       Instant started) {
++    List<Step> steps;
++    try {
++      steps = executeBranches(run, definition, node, outputs, control);
++    } catch (RuntimeException failure) {
++      if (control.stopped.get() || control.token.isCancelled()) {
++        return stoppedStep(control, running);
++      }
++      LOG.debug("parallel branch failed: {}", safe(failure.getMessage()));
++      return complete(
++          control,
++          running,
++          WorkflowNodeStatus.FAILED,
++          null,
++          safe(failure.getMessage()),
++          0,
++          0,
++          0,
++          started);
++    }
++    if (control.stopped.get() || control.token.isCancelled()) {
++      return stoppedStep(control, running);
++    }
++    return completeParallel(control, node, running, steps, started);
++  }
++
++  @SuppressWarnings("PMD.ThreadPoolCreationRule")
++  private List<Step> executeBranches(
++      WorkflowRun run,
++      WorkflowDefinition definition,
++      WorkflowNodeSpec node,
++      Map<String, JsonNode> outputs,
++      RunControl control) {
+     int permits = node.maxParallelBranches();
+     if (permits < 1) {
+       permits = node.branches().size();
+@@ -544,51 +863,74 @@ public final class DefaultWorkflowEngine implements WorkflowEngine, AutoCloseabl
+     Semaphore semaphore = new Semaphore(permits);
+     RuntimeContextSnapshot snapshot = RuntimeContextSnapshot.capture();
+     ExecutorService pool = Executors.newVirtualThreadPerTaskExecutor();
+-    List<Step> steps = new ArrayList<>();
++    List<Future<Step>> futures = new ArrayList<>();
+     try {
+-      List<Future<Step>> futures = new ArrayList<>();
+       for (String branchId : node.branches()) {
+         WorkflowNodeSpec branch = definition.node(branchId);
+         futures.add(
+             pool.submit(
+                 snapshot.wrapCallable(
+-                    () -> {
+-                      if (control.cancelled.get()) {
+-                        return cancelledBranch(run, branch);
+-                      }
+-                      semaphore.acquire();
+-                      try {
+-                        if (control.cancelled.get()) {
+-                          return cancelledBranch(run, branch);
+-                        }
+-                        return execute(run, definition, branch, outputs, control);
+-                      } finally {
+-                        semaphore.release();
+-                      }
+-                    })));
++                    () -> runBranch(run, definition, branch, outputs, control, semaphore))));
+       }
++      List<Step> steps = new ArrayList<>();
+       for (Future<Step> future : futures) {
+-        steps.add(future.get());
++        steps.add(awaitBranch(run, control, future));
++        if (control.stopped.get()) {
++          cancelFutures(futures);
++          return List.of();
++        }
++      }
++      return steps;
++    } catch (RuntimeException failure) {
++      cancelFutures(futures);
++      throw failure;
++    } finally {
++      pool.shutdownNow();
++    }
++  }
++
++  private Step runBranch(
++      WorkflowRun run,
++      WorkflowDefinition definition,
++      WorkflowNodeSpec branch,
++      Map<String, JsonNode> outputs,
++      RunControl control,
++      Semaphore semaphore) {
++    control.attach(Thread.currentThread());
++    try {
++      if (control.token.isCancelled()) {
++        return cancelledBranch(run, branch, control);
++      }
++      try {
++        semaphore.acquire();
++      } catch (InterruptedException interrupted) {
++        Thread.currentThread().interrupt();
++        return cancelledBranch(run, branch, control);
++      }
++      try {
++        if (control.token.isCancelled()) {
++          return cancelledBranch(run, branch, control);
++        }
++        return execute(run, definition, branch, outputs, control);
++      } finally {
++        semaphore.release();
+       }
+-    } catch (InterruptedException interrupted) {
+-      Thread.currentThread().interrupt();
+-      LOG.debug("parallel workflow interrupted");
+-      return complete(running, WorkflowNodeStatus.CANCELLED, null, "cancelled", 0, 0, 0, started);
+-    } catch (java.util.concurrent.ExecutionException failure) {
+-      LOG.debug("parallel branch failed: {}", safe(failure.getMessage()));
+-      return complete(
+-          running, WorkflowNodeStatus.FAILED, null, safe(failure.getMessage()), 0, 0, 0, started);
+     } finally {
+-      pool.close();
++      control.detach(Thread.currentThread());
+     }
++  }
++
++  private Step completeParallel(
++      RunControl control,
++      WorkflowNodeSpec node,
++      WorkflowNodeExecution running,
++      List<Step> steps,
++      Instant started) {
+     ObjectNode combined = mapper.createObjectNode();
+     int prompt = 0;
+     int completion = 0;
+     int cache = 0;
+     WorkflowNodeStatus status = WorkflowNodeStatus.SUCCEEDED;
+-    if (control.cancelled.get()) {
+-      status = WorkflowNodeStatus.CANCELLED;
+-    }
+     for (int index = 0; index < steps.size(); index++) {
+       Step step = steps.get(index);
+       combined.set(node.branches().get(index), readTree(step.outputJson()));
+@@ -601,10 +943,134 @@ public final class DefaultWorkflowEngine implements WorkflowEngine, AutoCloseabl
+     }
+     String error = status == WorkflowNodeStatus.SUCCEEDED ? null : status.name();
+     return complete(
+-        running, status, writeJson(combined), error, prompt, completion, cache, started);
++        control, running, status, writeJson(combined), error, prompt, completion, cache, started);
+   }
+ 
+-  private Step cancelledBranch(WorkflowRun run, WorkflowNodeSpec branch) {
++  private Step awaitBranch(WorkflowRun run, RunControl control, Future<Step> future) {
++    while (true) {
++      if (control.stopped.get() || control.token.isCancelled()) {
++        future.cancel(true);
++        return stoppedStep(control, null);
++      }
++      if (timedOut(run)) {
++        stopForTimeout(run.workflowRunId(), control);
++        future.cancel(true);
++        return stoppedStep(control, null);
++      }
++      long remaining = remainingMillis(run);
++      long wait = remaining <= 0L ? 1L : Math.min(POLL_MS, remaining);
++      try {
++        return future.get(wait, TimeUnit.MILLISECONDS);
++      } catch (TimeoutException ignored) {
++        // 继续轮询取消与硬截止。
++      } catch (InterruptedException interrupted) {
++        Thread.currentThread().interrupt();
++        future.cancel(true);
++        return stoppedStep(control, null);
++      } catch (CancellationException cancelled) {
++        return stoppedStep(control, null);
++      } catch (ExecutionException failure) {
++        Throwable cause = failure.getCause();
++        if (cause instanceof RuntimeException runtime) {
++          throw runtime;
++        }
++        if (cause instanceof Error error) {
++          throw error;
++        }
++        throw new IllegalStateException("parallel branch failed", cause);
++      }
++    }
++  }
++
++  private static void cancelFutures(List<Future<Step>> futures) {
++    for (Future<Step> future : futures) {
++      future.cancel(true);
++    }
++  }
++
++  private boolean timedOut(WorkflowRun run) {
++    Integer seconds = run.maxTimeoutSeconds();
++    if (seconds == null || seconds < 1) {
++      return false;
++    }
++    Instant deadline = run.startedAt().plusSeconds(seconds);
++    return clock.instant().isAfter(deadline);
++  }
++
++  private long remainingMillis(WorkflowRun run) {
++    Integer seconds = run.maxTimeoutSeconds();
++    if (seconds == null || seconds < 1) {
++      return Long.MAX_VALUE;
++    }
++    return java.time.Duration.between(clock.instant(), run.startedAt().plusSeconds(seconds))
++        .toMillis();
++  }
++
++  private Instant deadlineOf(WorkflowRun run) {
++    Integer seconds = run.maxTimeoutSeconds();
++    if (seconds == null || seconds < 1) {
++      return null;
++    }
++    return run.startedAt().plusSeconds(seconds);
++  }
++
++  private <T> Bounded<T> callWithBounds(
++      WorkflowRun run, RunControl control, String name, java.util.concurrent.Callable<T> body) {
++    RuntimeContextSnapshot snapshot = RuntimeContextSnapshot.capture();
++    FutureTask<T> task = new FutureTask<>(snapshot.wrapCallable(body));
++    Thread worker = Thread.ofVirtual().name(name).start(task);
++    control.attach(worker);
++    try {
++      while (true) {
++        if (control.stopped.get() || control.token.isCancelled()) {
++          task.cancel(true);
++          worker.interrupt();
++          return Bounded.stoppedResult();
++        }
++        if (timedOut(run)) {
++          stopForTimeout(run.workflowRunId(), control);
++          task.cancel(true);
++          worker.interrupt();
++          return Bounded.stoppedResult();
++        }
++        long remaining = remainingMillis(run);
++        long wait = remaining <= 0L ? 1L : Math.min(POLL_MS, remaining);
++        try {
++          return Bounded.done(task.get(wait, TimeUnit.MILLISECONDS));
++        } catch (TimeoutException ignored) {
++          // 继续轮询取消与硬截止。
++        } catch (InterruptedException interrupted) {
++          Thread.currentThread().interrupt();
++          task.cancel(true);
++          worker.interrupt();
++          return Bounded.stoppedResult();
++        } catch (CancellationException cancelled) {
++          return Bounded.stoppedResult();
++        } catch (ExecutionException failure) {
++          Throwable cause = failure.getCause();
++          if (cause instanceof RuntimeException runtime) {
++            throw runtime;
++          }
++          if (cause instanceof Error error) {
++            throw error;
++          }
++          throw new IllegalStateException("workflow node failed", cause);
++        }
++      }
++    } finally {
++      control.detach(worker);
++    }
++  }
++
++  private Step stoppedStep(RunControl control, WorkflowNodeExecution running) {
++    return new Step(WorkflowNodeStatus.CANCELLED, null, cancelledReason(control), 0, 0, 0);
++  }
++
++  private static String cancelledReason(RunControl control) {
++    return control.token.cause() == CancellationToken.Cause.TIMED_OUT ? "timed out" : "cancelled";
++  }
++
++  private Step cancelledBranch(WorkflowRun run, WorkflowNodeSpec branch, RunControl control) {
+     Instant started = clock.instant();
+     WorkflowNodeExecution row =
+         execution(
+@@ -616,14 +1082,24 @@ public final class DefaultWorkflowEngine implements WorkflowEngine, AutoCloseabl
+             null,
+             null,
+             null,
+-            "cancelled",
++            cancelledReason(control),
+             0,
+             0,
+             0,
+             started,
+             clock.instant());
+-    store.saveNodeExecution(row);
+-    return new Step(WorkflowNodeStatus.CANCELLED, null, "cancelled", 0, 0, 0);
++    saveNode(control, row);
++    return new Step(WorkflowNodeStatus.CANCELLED, null, cancelledReason(control), 0, 0, 0);
++  }
++
++  private record Bounded<T>(T value, boolean stopped) {
++    private static <T> Bounded<T> done(T value) {
++      return new Bounded<>(value, false);
++    }
++
++    private static <T> Bounded<T> stoppedResult() {
++      return new Bounded<>(null, true);
++    }
+   }
+ 
+   private Route route(
+@@ -742,38 +1218,206 @@ public final class DefaultWorkflowEngine implements WorkflowEngine, AutoCloseabl
+       control.lock.unlock();
+     }
+     child.set(id);
+-    store.saveNodeExecution(withChild(running, id));
++    if (control.stopped.get()) {
++      cancelChild(id);
++    }
++    saveNode(control, withChild(running, id));
+   }
+ 
+   private void finish(WorkflowRun run, WorkflowStatus status, String reason, String output) {
+-    if (run.status().terminal()) {
++    RunControl control = control(run.workflowRunId());
++    if (control.stopped.get()) {
+       return;
+     }
+-    WorkflowRun done =
+-        new WorkflowRun(
+-            run.workflowRunId(),
+-            run.workflowName(),
+-            run.workflowVersion(),
+-            run.projectId(),
+-            run.env(),
+-            run.traceId(),
+-            status,
+-            clip(reason),
+-            run.varsJson(),
+-            output,
+-            run.callbackUrl(),
+-            run.maxTotalTokens(),
+-            run.maxTimeoutSeconds(),
+-            run.promptTokens(),
+-            run.completionTokens(),
+-            run.cacheReadTokens(),
+-            run.resumeCount(),
+-            run.startedAt(),
+-            clock.instant());
+-    store.saveRun(done);
++    WorkflowRun done;
++    control.stateLock.lock();
++    try {
++      if (control.stopped.get()) {
++        return;
++      }
++      WorkflowRun current = store.findRun(run.workflowRunId()).orElse(run);
++      if (current.status().terminal()) {
++        return;
++      }
++      done = terminal(current, status, reason, output);
++      store.saveRun(done);
++    } finally {
++      control.stateLock.unlock();
++    }
+     enqueue(done);
+   }
+ 
++  private WorkflowRun terminal(
++      WorkflowRun run, WorkflowStatus status, String reason, String output) {
++    return new WorkflowRun(
++        run.workflowRunId(),
++        run.workflowName(),
++        run.workflowVersion(),
++        run.projectId(),
++        run.env(),
++        run.traceId(),
++        status,
++        clip(reason),
++        run.varsJson(),
++        output,
++        run.callbackUrl(),
++        run.maxTotalTokens(),
++        run.maxTimeoutSeconds(),
++        run.promptTokens(),
++        run.completionTokens(),
++        run.cacheReadTokens(),
++        run.resumeCount(),
++        run.startedAt(),
++        clock.instant());
++  }
++
++  private void persistRun(RunControl control, WorkflowRun run) {
++    control.stateLock.lock();
++    try {
++      if (control.stopped.get()) {
++        return;
++      }
++      WorkflowRun current = store.findRun(run.workflowRunId()).orElse(null);
++      if (current != null && current.status().terminal()) {
++        return;
++      }
++      store.saveRun(run);
++    } finally {
++      control.stateLock.unlock();
++    }
++  }
++
++  private void saveNode(RunControl control, WorkflowNodeExecution execution) {
++    control.stateLock.lock();
++    try {
++      if (control.stopped.get()) {
++        return;
++      }
++      store.saveNodeExecution(execution);
++    } finally {
++      control.stateLock.unlock();
++    }
++  }
++
++  private void stopForCancel(String runId, RunControl control) {
++    control.cancelled.set(true);
++    boolean first = !control.stopped.getAndSet(true);
++    if (first) {
++      control.token.cancel(CancellationToken.Cause.USER_CANCELLED);
++    }
++    control.interruptWorkers();
++    control.cancelAsync();
++    cancelActiveChildren(control);
++    terminateRun(
++        runId,
++        WorkflowStatus.CANCELLED,
++        "cancelled",
++        null,
++        control,
++        WorkflowNodeStatus.CANCELLED,
++        "cancelled",
++        true);
++  }
++
++  private void stopForTimeout(String runId, RunControl control) {
++    boolean first = !control.stopped.getAndSet(true);
++    if (first) {
++      control.token.cancel(CancellationToken.Cause.TIMED_OUT);
++    }
++    control.interruptWorkers();
++    control.cancelAsync();
++    cancelActiveChildren(control);
++    terminateRun(
++        runId,
++        WorkflowStatus.TIMED_OUT,
++        "timed out",
++        null,
++        control,
++        WorkflowNodeStatus.FAILED,
++        "timed out",
++        true);
++  }
++
++  private void cancelActiveChildren(RunControl control) {
++    List<String> children;
++    control.lock.lock();
++    try {
++      children = List.copyOf(control.active);
++    } finally {
++      control.lock.unlock();
++    }
++    for (String child : children) {
++      cancelChild(child);
++    }
++  }
++
++  private WorkflowRun terminateRun(
++      String runId,
++      WorkflowStatus status,
++      String reason,
++      String output,
++      RunControl control,
++      WorkflowNodeStatus nodeStatus,
++      String nodeError,
++      boolean skipRest) {
++    WorkflowRun done = null;
++    control.stateLock.lock();
++    try {
++      markRunningNodes(runId, nodeStatus, nodeError);
++      WorkflowRun current = store.findRun(runId).orElse(null);
++      if (current != null && !current.status().terminal()) {
++        done = terminal(current, status, reason, output == null ? current.outputJson() : output);
++        store.saveRun(done);
++      }
++    } finally {
++      control.stateLock.unlock();
++    }
++    if (done != null) {
++      enqueue(done);
++      if (skipRest) {
++        try {
++          skipRemaining(loadDefinition(done), runId);
++        } catch (RuntimeException failure) {
++          LOG.debug("workflow skip remaining failed: {}", safe(failure.getMessage()));
++        }
++      }
++    }
++    return done;
++  }
++
++  private void markRunningNodes(String runId, WorkflowNodeStatus status, String error) {
++    Instant now = clock.instant();
++    for (WorkflowNodeExecution execution : store.listNodeExecutions(runId)) {
++      if (execution.status() != WorkflowNodeStatus.RUNNING) {
++        continue;
++      }
++      long duration =
++          Math.max(
++              0L,
++              execution.startedAt() == null
++                  ? 0L
++                  : java.time.Duration.between(execution.startedAt(), now).toMillis());
++      store.saveNodeExecution(
++          new WorkflowNodeExecution(
++              execution.executionId(),
++              execution.workflowRunId(),
++              execution.nodeId(),
++              execution.nodeType(),
++              execution.attempt(),
++              status,
++              execution.childRunId(),
++              execution.inputJson(),
++              execution.outputJson(),
++              error,
++              execution.promptTokens(),
++              execution.completionTokens(),
++              execution.cacheReadTokens(),
++              duration,
++              execution.startedAt(),
++              now));
++    }
++  }
++
+   private void enqueue(WorkflowRun run) {
+     if (webhooks == null || run.callbackUrl() == null) {
+       return;
+@@ -875,6 +1519,7 @@ public final class DefaultWorkflowEngine implements WorkflowEngine, AutoCloseabl
+   }
+ 
+   private Step complete(
++      RunControl control,
+       WorkflowNodeExecution running,
+       WorkflowNodeStatus status,
+       String output,
+@@ -885,24 +1530,38 @@ public final class DefaultWorkflowEngine implements WorkflowEngine, AutoCloseabl
+       Instant started) {
+     Instant finished = clock.instant();
+     long duration = Math.max(0L, java.time.Duration.between(started, finished).toMillis());
+-    store.saveNodeExecution(
+-        execution(
+-            running.executionId(),
+-            running.workflowRunId(),
+-            running.nodeId(),
+-            running.nodeType(),
+-            running.attempt(),
+-            status,
+-            running.childRunId(),
+-            output,
+-            error,
++    control.stateLock.lock();
++    try {
++      if (control.stopped.get()) {
++        return new Step(
++            WorkflowNodeStatus.CANCELLED,
++            null,
++            cancelledReason(control),
+             prompt,
+             completion,
+-            cache,
+-            duration,
+-            started,
+-            finished));
+-    return new Step(status, output, error, prompt, completion, cache);
++            cache);
++      }
++      store.saveNodeExecution(
++          execution(
++              running.executionId(),
++              running.workflowRunId(),
++              running.nodeId(),
++              running.nodeType(),
++              running.attempt(),
++              status,
++              running.childRunId(),
++              output,
++              error,
++              prompt,
++              completion,
++              cache,
++              duration,
++              started,
++              finished));
++      return new Step(status, output, error, prompt, completion, cache);
++    } finally {
++      control.stateLock.unlock();
++    }
+   }
+ 
+   private WorkflowRun addTokens(WorkflowRun run, Step step) {
+@@ -1048,15 +1707,6 @@ public final class DefaultWorkflowEngine implements WorkflowEngine, AutoCloseabl
+     return count;
+   }
+ 
+-  private boolean timedOut(WorkflowRun run) {
+-    Integer seconds = run.maxTimeoutSeconds();
+-    if (seconds == null || seconds < 1) {
+-      return false;
+-    }
+-    Instant deadline = run.startedAt().plusSeconds(seconds);
+-    return clock.instant().isAfter(deadline);
+-  }
+-
+   private boolean overBudget(WorkflowRun run) {
+     Integer cap = run.maxTotalTokens();
+     if (cap == null) {
+@@ -1084,7 +1734,13 @@ public final class DefaultWorkflowEngine implements WorkflowEngine, AutoCloseabl
+   }
+ 
+   private RunControl control(String runId) {
+-    return controls.computeIfAbsent(runId, key -> new RunControl());
++    return controls.computeIfAbsent(runId, RunControl::new);
++  }
++
++  private RunControl freshControl(String runId) {
++    RunControl control = new RunControl(runId);
++    controls.put(runId, control);
++    return control;
+   }
+ 
+   private void cancelChild(String child) {
+@@ -1240,12 +1896,56 @@ public final class DefaultWorkflowEngine implements WorkflowEngine, AutoCloseabl
+   }
+ 
+   private static final class RunControl {
++    private final String runId;
+     private final AtomicBoolean cancelled = new AtomicBoolean();
++    private final AtomicBoolean stopped = new AtomicBoolean();
+     private final AtomicBoolean healArmed = new AtomicBoolean();
++    private final CancellationToken token = new CancellationToken();
+     private final ReentrantLock lock = new ReentrantLock();
++    private final ReentrantLock stateLock = new ReentrantLock();
+     private final List<String> active = new ArrayList<>();
+     private final List<String> healIds = new ArrayList<>();
+-    private Future<?> asyncTask;
++    private final Set<Thread> workers = ConcurrentHashMap.newKeySet();
++    private volatile Future<?> asyncTask;
++
++    private RunControl() {
++      this("");
++    }
++
++    private RunControl(String runId) {
++      this.runId = runId;
++    }
++
++    private void attach(Thread thread) {
++      if (thread != null) {
++        workers.add(thread);
++      }
++    }
++
++    private void detach(Thread thread) {
++      if (thread != null) {
++        workers.remove(thread);
++      }
++    }
++
++    private void interruptWorkers() {
++      Thread self = Thread.currentThread();
++      for (Thread worker : workers) {
++        if (worker != self) {
++          worker.interrupt();
++        }
++      }
++    }
++
++    private void cancelAsync() {
++      Future<?> task = asyncTask;
++      if (task != null) {
++        boolean cancelled = task.cancel(true);
++        if (cancelled) {
++          LOG.debug("workflow async task cancelled");
++        }
++      }
++    }
+   }
+ 
+   private record Route(String next, boolean exhausted, boolean rollback) {
+diff --git a/qualityos-workflow/src/main/java/com/qualityos/workflow/MemoryWorkflowStore.java b/qualityos-workflow/src/main/java/com/qualityos/workflow/MemoryWorkflowStore.java
+index 575dc2c..883f053 100644
+--- a/qualityos-workflow/src/main/java/com/qualityos/workflow/MemoryWorkflowStore.java
++++ b/qualityos-workflow/src/main/java/com/qualityos/workflow/MemoryWorkflowStore.java
+@@ -86,6 +86,18 @@ public final class MemoryWorkflowStore implements WorkflowStore {
+     return List.copyOf(matched);
+   }
+ 
++  @Override
++  public List<WorkflowRun> listNonTerminalRuns() {
++    List<WorkflowRun> active = new ArrayList<>();
++    for (WorkflowRun run : runs.values()) {
++      if (!run.status().terminal()) {
++        active.add(run);
++      }
++    }
++    active.sort(Comparator.comparing(WorkflowRun::startedAt));
++    return List.copyOf(active);
++  }
++
+   @Override
+   public void saveNodeExecution(WorkflowNodeExecution execution) {
+     executions.put(execution.executionId(), execution);
+diff --git a/qualityos-workflow/src/test/java/com/qualityos/workflow/WorkflowGraphValidatorTest.java b/qualityos-workflow/src/test/java/com/qualityos/workflow/WorkflowGraphValidatorTest.java
+index 82637a6..985be49 100644
+--- a/qualityos-workflow/src/test/java/com/qualityos/workflow/WorkflowGraphValidatorTest.java
++++ b/qualityos-workflow/src/test/java/com/qualityos/workflow/WorkflowGraphValidatorTest.java
+@@ -197,6 +197,11 @@ class WorkflowGraphValidatorTest {
+       return delegate.listRuns(projectId, env, status, workflowName, limit);
+     }
+ 
++    @Override
++    public List<WorkflowRun> listNonTerminalRuns() {
++      return delegate.listNonTerminalRuns();
++    }
++
+     @Override
+     public void saveNodeExecution(WorkflowNodeExecution execution) {
+       delegate.saveNodeExecution(execution);
+diff --git a/qualityos-workflow/src/test/java/com/qualityos/workflow/WorkflowToolAndLifecycleTest.java b/qualityos-workflow/src/test/java/com/qualityos/workflow/WorkflowToolAndLifecycleTest.java
+new file mode 100644
+index 0000000..552744f
+--- /dev/null
++++ b/qualityos-workflow/src/test/java/com/qualityos/workflow/WorkflowToolAndLifecycleTest.java
+@@ -0,0 +1,578 @@
++package com.qualityos.workflow;
++
++import static org.assertj.core.api.Assertions.assertThat;
++
++import com.fasterxml.jackson.databind.JsonNode;
++import com.qualityos.core.profile.Profile;
++import com.qualityos.core.profile.ProfileContext;
++import com.qualityos.core.profile.ProfileRegistry;
++import com.qualityos.core.project.ProjectContext;
++import com.qualityos.core.project.ProjectContextHolder;
++import com.qualityos.core.run.RunContext;
++import com.qualityos.core.schema.QaSchemaCatalog;
++import com.qualityos.core.security.SensitiveDataSanitizer;
++import com.qualityos.core.tool.QualityTool;
++import com.qualityos.core.tool.ToolAuthorizationService;
++import com.qualityos.core.tool.ToolCatalog;
++import com.qualityos.core.tool.ToolExecutor;
++import com.qualityos.core.tool.ToolResult;
++import com.qualityos.core.workflow.WorkflowNodeExecution;
++import com.qualityos.core.workflow.WorkflowNodeStatus;
++import com.qualityos.core.workflow.WorkflowRun;
++import com.qualityos.core.workflow.WorkflowRunDetail;
++import com.qualityos.core.workflow.WorkflowStartRequest;
++import com.qualityos.core.workflow.WorkflowStatus;
++import java.time.Clock;
++import java.time.Duration;
++import java.time.Instant;
++import java.util.List;
++import java.util.Set;
++import java.util.UUID;
++import java.util.concurrent.CountDownLatch;
++import java.util.concurrent.TimeUnit;
++import java.util.concurrent.atomic.AtomicBoolean;
++import java.util.concurrent.atomic.AtomicInteger;
++import java.util.concurrent.atomic.AtomicReference;
++import org.junit.jupiter.api.DisplayName;
++import org.junit.jupiter.api.Test;
++
++/** D3 / D4：工具节点受限授权与上下文、取消/超时硬截止、启动对账与孤立运行收敛。 */
++class WorkflowToolAndLifecycleTest {
++
++  private static final String GATE =
++      "{\"verdict\":\"PASS\",\"summary\":\"ok\",\"blockers\":[],\"metrics\":{},\"evidenceRefs\":[]}";
++
++  @Test
++  @DisplayName("D3 工具节点在受限 ToolGrant + RunContext + 项目作用域内执行，无 Profile 也不绕过授权")
++  void toolNodeRunsWithRestrictedGrantAndRunContext() {
++    MemoryWorkflowStore store = new MemoryWorkflowStore();
++    AtomicReference<String> runId = new AtomicReference<>();
++    AtomicReference<Set<String>> granted = new AtomicReference<>();
++    AtomicReference<Boolean> profileNull = new AtomicReference<>();
++    AtomicReference<String> project = new AtomicReference<>();
++    AtomicInteger invocations = new AtomicInteger();
++    QualityTool shell =
++        tool(
++            "shell",
++            input -> {
++              invocations.incrementAndGet();
++              RunContext context = RunContext.current();
++              runId.set(context == null ? null : context.runId());
++              granted.set(
++                  context == null || context.toolGrant() == null
++                      ? Set.of()
++                      : context.toolGrant().directTools());
++              profileNull.set(ProfileContext.current() == null);
++              project.set(ProjectContextHolder.current().projectId());
++              return ToolResult.success("{\"ok\":true}");
++            });
++    ToolCatalog catalog = catalog(shell);
++    ToolExecutor executor = executor(catalog);
++    try (DefaultWorkflowEngine engine =
++        new DefaultWorkflowEngine(
++            store,
++            new WorkflowDocuments(),
++            validator(),
++            executor,
++            null,
++            null,
++            null,
++            null,
++            null,
++            Clock.systemUTC(),
++            Set.of("shell"))) {
++      engine.register("order", toolYaml("tool-sec", "shell"), true);
++      try (ProjectContextHolder.Scope ignored =
++          ProjectContextHolder.open(new ProjectContext("order", "fat"))) {
++        WorkflowRunDetail detail =
++            engine.start(
++                new WorkflowStartRequest(
++                    "order", "fat", "tool-sec", "{}", null, null, null, false, null));
++
++        assertThat(detail.run().status()).isEqualTo(WorkflowStatus.SUCCEEDED);
++        assertThat(invocations.get()).isEqualTo(1);
++        assertThat(runId.get()).isEqualTo(detail.run().workflowRunId());
++        assertThat(granted.get()).containsExactly("shell");
++        assertThat(profileNull.get()).isTrue();
++        assertThat(project.get()).isEqualTo("order");
++        assertThat(node(detail, "t").status()).isEqualTo(WorkflowNodeStatus.SUCCEEDED);
++      }
++    }
++  }
++
++  @Test
++  @DisplayName("D3 白名单外工具节点直接失败且不调用工具执行器")
++  void toolOutsideWhitelistIsDenied() {
++    MemoryWorkflowStore store = new MemoryWorkflowStore();
++    AtomicInteger invocations = new AtomicInteger();
++    QualityTool other =
++        tool(
++            "other",
++            input -> {
++              invocations.incrementAndGet();
++              return ToolResult.success("{\"ok\":true}");
++            });
++    ToolExecutor executor = executor(catalog(other));
++    try (DefaultWorkflowEngine engine =
++        new DefaultWorkflowEngine(
++            store,
++            new WorkflowDocuments(),
++            validator(),
++            executor,
++            null,
++            null,
++            null,
++            null,
++            null,
++            Clock.systemUTC(),
++            Set.of("shell"))) {
++      engine.register("order", toolYaml("tool-denied", "other"), true);
++      WorkflowRunDetail detail =
++          engine.start(
++              new WorkflowStartRequest(
++                  "order", "fat", "tool-denied", "{}", null, null, null, false, null));
++
++      assertThat(detail.run().status()).isEqualTo(WorkflowStatus.FAILED);
++      assertThat(invocations.get()).isZero();
++      assertThat(node(detail, "t").status()).isEqualTo(WorkflowNodeStatus.FAILED);
++      assertThat(node(detail, "t").errorMessage()).contains("WORKFLOW_TOOL_NOT_ALLOWED");
++    }
++  }
++
++  @Test
++  @DisplayName("D4 取消中断阻塞工具节点、立即落 CANCELLED 终态并允许 resume")
++  void cancelInterruptsToolAndAllowsResume() throws Exception {
++    MemoryWorkflowStore store = new MemoryWorkflowStore();
++    CountDownLatch started = new CountDownLatch(1);
++    AtomicBoolean interrupted = new AtomicBoolean();
++    AtomicInteger invocations = new AtomicInteger();
++    QualityTool shell =
++        tool(
++            "shell",
++            input -> {
++              int attempt = invocations.incrementAndGet();
++              if (attempt == 1) {
++                started.countDown();
++                try {
++                  new CountDownLatch(1).await();
++                } catch (InterruptedException failure) {
++                  interrupted.set(true);
++                  Thread.currentThread().interrupt();
++                  return ToolResult.failure("interrupted", false);
++                }
++              }
++              return ToolResult.success("{\"ok\":true}");
++            });
++    try (DefaultWorkflowEngine engine =
++        new DefaultWorkflowEngine(
++            store,
++            new WorkflowDocuments(),
++            validator(),
++            executor(catalog(shell)),
++            null,
++            null,
++            null,
++            null,
++            null,
++            Clock.systemUTC(),
++            Set.of("shell"))) {
++      engine.register("order", toolYaml("tool-cancel", "shell"), true);
++      WorkflowRunDetail startedRun =
++          engine.start(
++              new WorkflowStartRequest(
++                  "order", "fat", "tool-cancel", "{}", null, null, null, true, null));
++      String runId = startedRun.run().workflowRunId();
++      assertThat(started.await(5, TimeUnit.SECONDS)).isTrue();
++
++      WorkflowRunDetail cancelled = engine.cancel(runId);
++
++      assertThat(cancelled.run().status()).isEqualTo(WorkflowStatus.CANCELLED);
++      assertThat(cancelled.run().finishedAt()).isNotNull();
++      awaitTrue(interrupted, Duration.ofSeconds(2));
++      assertThat(interrupted.get()).isTrue();
++      assertThat(node(cancelled, "t").status()).isEqualTo(WorkflowNodeStatus.CANCELLED);
++      WorkflowRunDetail resumed = engine.resume(runId);
++      assertThat(resumed.run().status()).isEqualTo(WorkflowStatus.SUCCEEDED);
++      assertThat(invocations.get()).isEqualTo(2);
++    }
++  }
++
++  @Test
++  @DisplayName("D4 节点内部硬截止：忽略中断的工具节点也会在超时后收敛为 TIMED_OUT")
++  void timeoutInsideToolNodeCutsOffHardDeadline() throws Exception {
++    MemoryWorkflowStore store = new MemoryWorkflowStore();
++    CountDownLatch entered = new CountDownLatch(1);
++    QualityTool stubborn =
++        tool(
++            "shell",
++            input -> {
++              entered.countDown();
++              long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(3000L);
++              while (System.nanoTime() < deadline) {
++                try {
++                  Thread.sleep(50L);
++                } catch (InterruptedException ignored) {
++                  // 模拟不响应中断的工具实现。
++                }
++              }
++              return ToolResult.success("{\"ok\":true}");
++            });
++    try (DefaultWorkflowEngine engine =
++        new DefaultWorkflowEngine(
++            store,
++            new WorkflowDocuments(),
++            validator(),
++            executor(catalog(stubborn)),
++            null,
++            null,
++            null,
++            null,
++            null,
++            Clock.systemUTC(),
++            Set.of("shell"))) {
++      engine.register("order", toolThenAgentYaml(), true);
++      long startedAt = System.nanoTime();
++      WorkflowRunDetail startedRun =
++          engine.start(
++              new WorkflowStartRequest(
++                  "order", "fat", "tool-timeout", "{}", null, 1, null, true, null));
++      String runId = startedRun.run().workflowRunId();
++      assertThat(entered.await(5, TimeUnit.SECONDS)).isTrue();
++
++      WorkflowRunDetail done = awaitTerminal(engine, runId, Duration.ofSeconds(5));
++      long elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startedAt);
++
++      assertThat(done.run().status()).isEqualTo(WorkflowStatus.TIMED_OUT);
++      assertThat(elapsedMs).isLessThan(2200L);
++      assertThat(node(done, "t").status()).isNotEqualTo(WorkflowNodeStatus.RUNNING);
++      assertThat(node(done, "after").status()).isEqualTo(WorkflowNodeStatus.SKIPPED);
++    }
++  }
++
++  @Test
++  @DisplayName("D4 并行分支内部同样受硬截止约束，不等待忽略中断的分支自行结束")
++  void timeoutInsideParallelBranchCutsOffHardDeadline() throws Exception {
++    MemoryWorkflowStore store = new MemoryWorkflowStore();
++    WorkflowAgentInvoker stubborn =
++        call -> {
++          long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(3000L);
++          while (System.nanoTime() < deadline) {
++            try {
++              Thread.sleep(50L);
++            } catch (InterruptedException ignored) {
++              // 模拟不响应中断的 Agent 调用。
++            }
++          }
++          return new WorkflowAgentOutcome(
++              true, false, GATE, null, "child-" + call.nodeId(), 0, 0, 0);
++        };
++    try (DefaultWorkflowEngine engine = engine(store, stubborn, null)) {
++      engine.register("order", parallelAgentYaml(), true);
++      long startedAt = System.nanoTime();
++      WorkflowRunDetail startedRun =
++          engine.start(
++              new WorkflowStartRequest(
++                  "order", "fat", "parallel-timeout", "{}", null, 1, null, true, null));
++      String runId = startedRun.run().workflowRunId();
++
++      WorkflowRunDetail done = awaitTerminal(engine, runId, Duration.ofSeconds(5));
++      long elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startedAt);
++
++      assertThat(done.run().status()).isEqualTo(WorkflowStatus.TIMED_OUT);
++      assertThat(elapsedMs).isLessThan(2200L);
++      assertThat(node(done, "b1").status()).isNotEqualTo(WorkflowNodeStatus.RUNNING);
++      assertThat(node(done, "b2").status()).isNotEqualTo(WorkflowNodeStatus.RUNNING);
++      assertThat(node(done, "after").status()).isEqualTo(WorkflowNodeStatus.SKIPPED);
++    }
++  }
++
++  @Test
++  @DisplayName("D4 进程重启后启动对账把遗留 RUNNING 收敛为 FAILED，并可 resume 续跑")
++  void startupReconciliationAllowsResume() throws Exception {
++    MemoryWorkflowStore store = new MemoryWorkflowStore();
++    CountDownLatch entered = new CountDownLatch(1);
++    WorkflowAgentInvoker blocking =
++        call -> {
++          call.bindChildRun().accept("wfc" + UUID.randomUUID().toString().replace("-", ""));
++          entered.countDown();
++          waitUntilCancelled(call);
++          return new WorkflowAgentOutcome(false, true, null, "cancelled", null, 0, 0, 0);
++        };
++    String runId;
++    try (DefaultWorkflowEngine first = engine(store, blocking, null)) {
++      first.register("order", serialAgentYaml("restart-wf"), true);
++      WorkflowRunDetail started =
++          first.start(
++              new WorkflowStartRequest(
++                  "order", "fat", "restart-wf", "{}", null, null, null, true, null));
++      runId = started.run().workflowRunId();
++      assertThat(entered.await(5, TimeUnit.SECONDS)).isTrue();
++    }
++    assertThat(store.findRun(runId).orElseThrow().status()).isEqualTo(WorkflowStatus.RUNNING);
++
++    WorkflowAgentInvoker healthy =
++        call ->
++            new WorkflowAgentOutcome(true, false, GATE, null, "child-" + call.nodeId(), 0, 0, 0);
++    try (DefaultWorkflowEngine second = engine(store, healthy, null)) {
++      WorkflowRunDetail reconciled = second.getRun(runId);
++      assertThat(reconciled.run().status()).isEqualTo(WorkflowStatus.FAILED);
++      assertThat(reconciled.run().stopReason()).isEqualTo("RESTART_INTERRUPTED");
++      assertThat(node(reconciled, "n1").status()).isEqualTo(WorkflowNodeStatus.FAILED);
++      assertThat(node(reconciled, "n1").errorMessage()).isEqualTo("RESTART_INTERRUPTED");
++
++      WorkflowRunDetail resumed = second.resume(runId);
++      assertThat(resumed.run().status()).isEqualTo(WorkflowStatus.SUCCEEDED);
++    }
++  }
++
++  @Test
++  @DisplayName("D4 无活动驱动线程的孤立 RUNNING 运行，cancel 直接落终态且随后可 resume")
++  void cancelOrphanRunningRunTransitionsTerminal() {
++    MemoryWorkflowStore store = new MemoryWorkflowStore();
++    WorkflowAgentInvoker healthy =
++        call ->
++            new WorkflowAgentOutcome(true, false, GATE, null, "child-" + call.nodeId(), 0, 0, 0);
++    try (DefaultWorkflowEngine engine = engine(store, healthy, null)) {
++      engine.register("order", serialAgentYaml("orphan-wf"), true);
++      String runId = "wfr-orphan-1";
++      Instant now = Instant.now();
++      store.saveRun(
++          new WorkflowRun(
++              runId,
++              "orphan-wf",
++              1,
++              "order",
++              "fat",
++              "trc-orphan",
++              WorkflowStatus.RUNNING,
++              null,
++              "{}",
++              null,
++              null,
++              null,
++              null,
++              0,
++              0,
++              0,
++              0,
++              now,
++              null));
++
++      WorkflowRunDetail cancelled = engine.cancel(runId);
++
++      assertThat(cancelled.run().status()).isEqualTo(WorkflowStatus.CANCELLED);
++      assertThat(cancelled.run().finishedAt()).isNotNull();
++      WorkflowRunDetail resumed = engine.resume(runId);
++      assertThat(resumed.run().status()).isEqualTo(WorkflowStatus.SUCCEEDED);
++    }
++  }
++
++  private static ToolExecutor executor(ToolCatalog catalog) {
++    return new ToolExecutor(
++        catalog,
++        (sessionId, toolName, inputJson, resultJson, success, errorMessage, durationMs) -> {},
++        new SensitiveDataSanitizer(List.of()),
++        new ToolAuthorizationService.ToolAuthorizationServiceImpl(catalog));
++  }
++
++  private static DefaultWorkflowEngine engine(
++      MemoryWorkflowStore store, WorkflowAgentInvoker agents, Set<String> allowedTools) {
++    return new DefaultWorkflowEngine(
++        store,
++        new WorkflowDocuments(),
++        validator(),
++        null,
++        agents,
++        child -> {},
++        null,
++        null,
++        null,
++        Clock.systemUTC(),
++        allowedTools == null ? DefaultWorkflowEngine.DEFAULT_ALLOWED_TOOLS : allowedTools);
++  }
++
++  private static WorkflowGraphValidator validator() {
++    ProfileRegistry profiles =
++        new ProfileRegistry() {
++          @Override
++          public boolean exists(String name) {
++            return name != null && name.startsWith("qa-");
++          }
++        };
++    return new WorkflowGraphValidator(profiles, QaSchemaCatalog.shared());
++  }
++
++  private static ToolCatalog catalog(QualityTool tool) {
++    return new ToolCatalog() {
++      @Override
++      public List<QualityTool> toolsFor(Profile profile) {
++        return List.of(tool);
++      }
++
++      @Override
++      public QualityTool find(String name) {
++        return tool.getName().equals(name) ? tool : null;
++      }
++    };
++  }
++
++  private static QualityTool tool(
++      String name, java.util.function.Function<JsonNode, ToolResult> body) {
++    return new QualityTool() {
++      @Override
++      public String getName() {
++        return name;
++      }
++
++      @Override
++      public String getDescription() {
++        return name;
++      }
++
++      @Override
++      public String getInputSchema() {
++        return "{}";
++      }
++
++      @Override
++      public ToolResult execute(JsonNode input) {
++        return body.apply(input);
++      }
++    };
++  }
++
++  private static WorkflowNodeExecution node(WorkflowRunDetail detail, String nodeId) {
++    WorkflowNodeExecution latest = null;
++    for (WorkflowNodeExecution execution : detail.nodeExecutions()) {
++      if (nodeId.equals(execution.nodeId())) {
++        latest = execution;
++      }
++    }
++    if (latest == null) {
++      throw new AssertionError("缺少节点 " + nodeId);
++    }
++    return latest;
++  }
++
++  private static void awaitTrue(AtomicBoolean flag, Duration timeout) throws Exception {
++    Instant deadline = Instant.now().plus(timeout);
++    while (!flag.get() && Instant.now().isBefore(deadline)) {
++      Thread.sleep(10L);
++    }
++  }
++
++  private static WorkflowRunDetail awaitTerminal(
++      DefaultWorkflowEngine engine, String runId, Duration timeout) throws Exception {
++    Instant deadline = Instant.now().plus(timeout);
++    WorkflowRunDetail detail = engine.getRun(runId);
++    while (Instant.now().isBefore(deadline) && !detail.run().status().terminal()) {
++      Thread.sleep(20L);
++      detail = engine.getRun(runId);
++    }
++    return detail;
++  }
++
++  private static void waitUntilCancelled(WorkflowAgentCall call) {
++    Instant deadline = Instant.now().plus(Duration.ofSeconds(10));
++    while (Instant.now().isBefore(deadline)) {
++      if (call.cancelled() != null && call.cancelled().getAsBoolean()) {
++        return;
++      }
++      try {
++        Thread.sleep(20L);
++      } catch (InterruptedException failure) {
++        Thread.currentThread().interrupt();
++        return;
++      }
++    }
++  }
++
++  private static String toolYaml(String name, String toolName) {
++    return """
++        name: %s
++        version: 1
++        entryNode: t
++        nodes:
++          - id: t
++            type: DETERMINISTIC_TOOL_NODE
++            toolName: %s
++            toolArgsJson: '{}'
++        """
++        .formatted(name, toolName);
++  }
++
++  private static String toolThenAgentYaml() {
++    return """
++        name: tool-timeout
++        version: 1
++        entryNode: t
++        nodes:
++          - id: t
++            type: DETERMINISTIC_TOOL_NODE
++            toolName: shell
++            toolArgsJson: '{}'
++          - id: after
++            type: AGENT_NODE
++            agentName: qa-gate
++            outputSchema: qa.quality_gate.v1
++            promptTemplate: after
++        edges:
++          - from: t
++            to: after
++        """;
++  }
++
++  private static String parallelAgentYaml() {
++    return """
++        name: parallel-timeout
++        version: 1
++        entryNode: fanout
++        nodes:
++          - id: fanout
++            type: PARALLEL_BRANCH_NODE
++            branches: [b1, b2]
++            maxParallelBranches: 2
++          - id: b1
++            type: AGENT_NODE
++            agentName: qa-risk
++            outputSchema: qa.quality_gate.v1
++            promptTemplate: one
++          - id: b2
++            type: AGENT_NODE
++            agentName: qa-risk
++            outputSchema: qa.quality_gate.v1
++            promptTemplate: two
++          - id: after
++            type: AGENT_NODE
++            agentName: qa-gate
++            outputSchema: qa.quality_gate.v1
++            promptTemplate: after
++        edges:
++          - from: fanout
++            to: after
++        """;
++  }
++
++  private static String serialAgentYaml(String name) {
++    return """
++        name: %s
++        version: 1
++        entryNode: n1
++        nodes:
++          - id: n1
++            type: AGENT_NODE
++            agentName: qa-gate
++            outputSchema: qa.quality_gate.v1
++            promptTemplate: one
++          - id: n2
++            type: AGENT_NODE
++            agentName: qa-gate
++            outputSchema: qa.quality_gate.v1
++            promptTemplate: two
++        edges:
++          - from: n1
++            to: n2
++        """
++        .formatted(name);
++  }
++}
+-- 
+2.47.3
+
