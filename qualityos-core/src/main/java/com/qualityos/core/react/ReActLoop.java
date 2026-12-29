@@ -56,6 +56,10 @@ public final class ReActLoop {
   /** 只读工具连续重复失败达到阈值时提前收尾的固定终止文案（035 US3）。 */
   static final String REPEATED_FAILURE_REPLY = "同一只读工具连续重复失败，已提前停止";
 
+  /** 068：声明了 Schema 却因只读工具连续重复失败提前收尾时的终态失败原因。 */
+  private static final String REPEATED_FAILURE_SCHEMA_ERROR =
+      "$: 因只读工具连续重复失败提前停止，未给出符合 JSON Schema 的最终输出";
+
   /** 022：可挂起的执行结果。 */
   public sealed interface ReActOutcome permits ReActOutcome.Finished, ReActOutcome.Suspended {
 
@@ -203,7 +207,36 @@ public final class ReActLoop {
    * @throws BudgetExceededException 必需输入加预留输出超过模型窗口（Provider 调用数为 0）
    */
   public ReActOutcome.Finished runWithReason(Session session, String userMessage, Profile profile) {
-    session.appendUserMessage(userMessage);
+    return runWithReason0(session, userMessage, profile, List.of());
+  }
+
+  /**
+   * PRD-Q04：与 {@link #runWithReason} 同一循环，但本轮用户消息可携带图片块。
+   *
+   * <p>图片只以 {@link com.qualityos.core.media.ImagePart} 元数据进入 {@code parts}；{@code images}
+   * 为空时与既有方法逐字节一致。
+   *
+   * @param images 本轮用户消息的图片块（空表 = 纯文本）
+   */
+  public ReActOutcome.Finished runWithReason(
+      Session session,
+      String userMessage,
+      Profile profile,
+      List<com.qualityos.core.media.ContentPart> images) {
+    // 无图时必须走与既有 3 参方法完全相同的路径：既有单测按 3 参方法打桩。
+    if (images == null || images.isEmpty()) {
+      return runWithReason(session, userMessage, profile);
+    }
+    return runWithReason0(session, userMessage, profile, images);
+  }
+
+  /** 带图 / 无图共用的循环主体（无图时 {@code images} 为空表）。 */
+  private ReActOutcome.Finished runWithReason0(
+      Session session,
+      String userMessage,
+      Profile profile,
+      List<com.qualityos.core.media.ContentPart> images) {
+    session.appendUserMessage(userMessage, images);
     int maxIterations = profile.settings().maxIterations();
     RepeatedFailureState repeatedFailures = newState(profile);
     StructuredOutputRepair pendingRepair = null;
@@ -212,6 +245,7 @@ public final class ReActLoop {
       checkpoint();
       int turn = i + 1;
       ModelStep step = modelStep(turn, session, profile, pendingRepair != null);
+      // 068：本轮的纠偏反馈已消费，非纠偏轮不得再被标成纠偏轮（a90273b9 的同一口径）。
       pendingRepair = null;
       clearPendingRepair();
       PromptBuildResult built = step.build();
@@ -252,6 +286,8 @@ public final class ReActLoop {
       }
       if (round.repeatedFailureStop() != null) {
         // 035 US3：同一个只读工具、等价参数、同一种失败连续达到阈值——不再发起下一轮模型，直接给出可识别的停止原因。
+        // 068：声明了 Schema 的运行不能以「重复失败」冒充完成。
+        failIfSchemaUnsatisfied(profile, REPEATED_FAILURE_SCHEMA_ERROR);
         return repeatedFailureStop(profile, turn, round.repeatedFailureStop());
       }
     }
@@ -293,6 +329,19 @@ public final class ReActLoop {
    */
   public ReActOutcome runInterruptible(Session session, String userMessage, Profile profile) {
     session.appendUserMessage(userMessage);
+    return runIterations(session, profile, 1, List.of(), 0, List.of(), false, newState(profile));
+  }
+
+  /** PRD-Q04：交互运行入口的可带图重载（{@code images} 为空时与既有行为一致）。 */
+  public ReActOutcome runInterruptible(
+      Session session,
+      String userMessage,
+      Profile profile,
+      List<com.qualityos.core.media.ContentPart> images) {
+    if (images == null || images.isEmpty()) {
+      return runInterruptible(session, userMessage, profile);
+    }
+    session.appendUserMessage(userMessage, images);
     return runIterations(session, profile, 1, List.of(), 0, List.of(), false, newState(profile));
   }
 
@@ -426,6 +475,7 @@ public final class ReActLoop {
       RepeatedFailureState.StopDecision stop =
           observeRound(repeatedFailures, pairWithCalls(calls, done), threshold);
       if (stop != null) {
+        failIfSchemaUnsatisfied(profile, REPEATED_FAILURE_SCHEMA_ERROR);
         return repeatedFailureStop(profile, iteration, stop);
       }
       pending = false;
@@ -887,10 +937,15 @@ public final class ReActLoop {
    * <p>同样按结构化输出失败收尾：返回 {@link RunStopReason#MAX_ITERATIONS} 会让上游把一次没有交付物的运行当成成功。
    */
   private static void failIfSchemaUnsatisfied(Profile profile) {
+    failIfSchemaUnsatisfied(profile, "$: 达到最大轮数仍未给出符合 JSON Schema 的最终输出");
+  }
+
+  /** 068：声明了 Schema 却提前收尾（轮数耗尽 / 只读工具连续失败）的统一失败出口。 */
+  private static void failIfSchemaUnsatisfied(Profile profile, String error) {
     if (PromptBuilder.effectiveOutputSchema(profile) == null) {
       return;
     }
-    List<String> errors = List.of("$: 达到最大轮数仍未给出符合 JSON Schema 的最终输出");
+    List<String> errors = List.of(error);
     recordStructuredOutputErrors(errors);
     throw new StructuredOutputValidationException(errors);
   }

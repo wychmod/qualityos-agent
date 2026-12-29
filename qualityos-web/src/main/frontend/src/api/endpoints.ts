@@ -45,6 +45,8 @@ import type {
 export interface StreamRunOptions {
   interactive?: boolean
   waitTimeoutSeconds?: number
+  /** PRD-Q04：本轮附带的受管图片标识。 */
+  mediaIds?: string[]
 }
 
 function runStreamBody(content: string, options: StreamRunOptions): Record<string, unknown> {
@@ -54,6 +56,10 @@ function runStreamBody(content: string, options: StreamRunOptions): Record<strin
   }
   if (options.waitTimeoutSeconds !== undefined) {
     body.waitTimeoutSeconds = options.waitTimeoutSeconds
+  }
+  // PRD-Q04：本轮附图。空表时不写该键，请求体与 Q03 逐字节一致。
+  if (options.mediaIds !== undefined && options.mediaIds.length > 0) {
+    body.mediaIds = options.mediaIds
   }
   return body
 }
@@ -68,10 +74,18 @@ export function createSession(payload: CreateSessionPayload): Promise<SessionVie
   })
 }
 
-export function sendSessionMessage(id: string, content: string): Promise<ReplyView> {
+export function sendSessionMessage(
+  id: string,
+  content: string,
+  mediaIds: string[] = [],
+): Promise<ReplyView> {
+  const body: Record<string, unknown> = { content }
+  if (mediaIds.length > 0) {
+    body.mediaIds = mediaIds
+  }
   return request<ReplyView>(`${sessionPath(id)}/messages`, {
     method: 'POST',
-    body: { content },
+    body,
     timeoutMs: 90_000,
   })
 }

@@ -179,7 +179,14 @@ public class ToolConfiguration {
       com.qualityos.core.mcp.McpServerConfigStore mcpServerConfigStore,
       com.qualityos.core.mcp.CredentialResolver credentialResolver,
       com.qualityos.core.security.SensitiveDataSanitizer sensitiveDataSanitizer,
-      Sandbox sandbox) {
+      Sandbox sandbox,
+      // PRD-Q04：MCP 截图的受管媒体入库口。可选注入——只跑工具子集的轻量切片没有媒体装配，
+      // 此时 ImageContent 只留占位文本，不会启动失败。
+      org.springframework.beans.factory.ObjectProvider<com.qualityos.core.media.MediaStore>
+          mediaStore,
+      org.springframework.beans.factory.ObjectProvider<
+              com.qualityos.core.media.MediaSecurityValidator>
+          mediaSecurityValidator) {
     // 27 节：MCP 配置跟随工作区根（默认 .qualityos），供 qualityos.root 覆盖整机工作区。
     return new McpClientService(
         new McpConfigLoader(Path.of(workspaceRoot, "mcp_servers.yaml")),
@@ -194,7 +201,9 @@ public class ToolConfiguration {
         url ->
             sandbox.enforce(
                 new com.qualityos.tool.sandbox.SandboxAction(
-                    com.qualityos.tool.sandbox.ActionType.HTTP_REQUEST, url)));
+                    com.qualityos.tool.sandbox.ActionType.HTTP_REQUEST, url)),
+        mediaStore.getIfAvailable(),
+        mediaSecurityValidator.getIfAvailable());
   }
 
   /**

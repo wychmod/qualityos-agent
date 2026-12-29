@@ -199,10 +199,38 @@ public final class AgentService {
    * @throws IllegalArgumentException 会话声明的 Agent 未在注册表登记（点名 profile 名）
    */
   public String process(Session session, String userMessage) {
+    return process0(session, userMessage, java.util.List.of());
+  }
+
+  /**
+   * PRD-Q04：处理一条带图片的用户消息。
+   *
+   * <p>图片只作为 {@link com.qualityos.core.media.ContentPart} 元数据进入会话历史，真正的字节由 provider 层在组装上游请求时按需读取；
+   * {@code images} 为空时行为与 {@link #process(Session, String)} 完全一致。
+   *
+   * @param images 本轮用户消息的图片块（空表 = 纯文本）
+   * @return 最终答复文本
+   */
+  public String process(
+      Session session,
+      String userMessage,
+      java.util.List<com.qualityos.core.media.ContentPart> images) {
+    // 无图时走与既有 2 参方法完全相同的路径：既有单测按 2 参方法打桩。
+    if (images == null || images.isEmpty()) {
+      return process(session, userMessage);
+    }
+    return process0(session, userMessage, images);
+  }
+
+  /** 带图 / 无图共用的处理主体（无图时 {@code images} 为空表）。 */
+  private String process0(
+      Session session,
+      String userMessage,
+      java.util.List<com.qualityos.core.media.ContentPart> images) {
     boolean queued = runCoordinator != null && RunContext.current() != null;
     String runId = queued ? RunContext.current().runId() : null;
     try {
-      return processChecked(session, userMessage, queued);
+      return processChecked(session, userMessage, images, queued);
     } catch (RunCancelledException | RunTimedOutException stopped) {
       // 排队阶段取消/超时：尚未进入 runLocked，由这里补一次终态迁移。
       if (queued) {
@@ -217,7 +245,11 @@ public final class AgentService {
     }
   }
 
-  private String processChecked(Session session, String userMessage, boolean queued) {
+  private String processChecked(
+      Session session,
+      String userMessage,
+      java.util.List<com.qualityos.core.media.ContentPart> images,
+      boolean queued) {
     Profile profile = profileRegistry.get(session.profileName());
     if (profile == null) {
       throw new IllegalArgumentException("未注册的 Agent：" + session.profileName());
@@ -242,7 +274,7 @@ public final class AgentService {
       try (TraceContext.Scope ignored = TraceContext.openIfAbsent();
           TraceContext.Scope business =
               TraceContext.attachBusiness(session.id(), profile.name(), session.channel())) {
-        return runLocked(session, userMessage, profile, queued);
+        return runLocked(session, userMessage, images, profile, queued);
       } finally {
         ProfileContext.clear();
       }
@@ -251,7 +283,12 @@ public final class AgentService {
     }
   }
 
-  private String runLocked(Session session, String userMessage, Profile profile, boolean queued) {
+  private String runLocked(
+      Session session,
+      String userMessage,
+      java.util.List<com.qualityos.core.media.ContentPart> images,
+      Profile profile,
+      boolean queued) {
     String runId = queued ? RunContext.current().runId() : null;
     RunContext context = RunContext.current();
     if (queued
@@ -259,11 +296,16 @@ public final class AgentService {
         && context.interactiveEnabled()
         && interactionStore != null
         && runCoordinator != null) {
-      ReActLoop.ReActOutcome outcome = reActLoop.runInterruptible(session, userMessage, profile);
+      ReActLoop.ReActOutcome outcome =
+          images.isEmpty()
+              ? reActLoop.runInterruptible(session, userMessage, profile)
+              : reActLoop.runInterruptible(session, userMessage, profile, images);
       return completeOutcome(session, profile, outcome, runId);
     }
     ReActLoop.ReActOutcome.Finished finished =
-        reActLoop.runWithReason(session, userMessage, profile);
+        images.isEmpty()
+            ? reActLoop.runWithReason(session, userMessage, profile)
+            : reActLoop.runWithReason(session, userMessage, profile, images);
     String reply = finished.reply();
     if (queued && cancelledOrExpired()) {
       runCoordinator.convergeFromToken(runId);

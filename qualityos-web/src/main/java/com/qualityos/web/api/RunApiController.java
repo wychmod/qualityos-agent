@@ -97,6 +97,9 @@ public class RunApiController {
   /** 068：同步入口复用的 60 秒调用出口（可空：轻量装配下同步端点返回 404，而不是装配失败）。 */
   private final AgentCallExecutor agentCallExecutor;
 
+  /** PRD-Q04：请求附图解析器（未启用媒体时带图请求明确 400）。 */
+  private final MediaReferenceResolver mediaReferenceResolver;
+
   public RunApiController(
       SessionManager sessionManager,
       ProfileRegistry profileRegistry,
@@ -233,7 +236,6 @@ public class RunApiController {
       justification =
           "确认误报：resumePreflight 是装配根注入的只读协作者（内部只持有只读端口），"
               + "本类不返回它，只在端点里调用校验。撤销条件：新增暴露该字段的 getter。")
-  @org.springframework.beans.factory.annotation.Autowired
   public RunApiController(
       SessionManager sessionManager,
       ProfileRegistry profileRegistry,
@@ -252,6 +254,118 @@ public class RunApiController {
       com.qualityos.core.checkpoint.RunCheckpointService checkpointService,
       com.qualityos.core.checkpoint.ResumePreflight resumePreflight,
       AgentCallExecutor agentCallExecutor) {
+    this(
+        sessionManager,
+        profileRegistry,
+        agentService,
+        coordinator,
+        bus,
+        auditReader,
+        summaryReader,
+        authorizer,
+        interactionService,
+        executor,
+        objectMapper,
+        securityProperties,
+        interactionPolicy,
+        contextDiagnosticsStore,
+        checkpointService,
+        resumePreflight,
+        agentCallExecutor,
+        (MediaReferenceResolver) null);
+  }
+
+  /**
+   * PRD-Q04 完整装配：额外注入受管媒体读取口与安全校验器，用于把请求里的 {@code mediaIds} 解析为图片块。
+   *
+   * <p>两者用 {@code ObjectProvider} 可选注入：只跑运行端点的轻量切片没有媒体装配，此时带图请求明确 400（而不是静默丢图）。
+   */
+  @org.springframework.beans.factory.annotation.Autowired
+  @edu.umd.cs.findbugs.annotations.SuppressFBWarnings(
+      value = "CT_CONSTRUCTOR_THROW",
+      justification =
+          "确认误报：本构造器只做字段赋值与一次纯函数式映射（依赖缺席 → 「未启用」解析器），自身不抛异常；"
+              + "被委派的内部主构造同样只赋值。类无 finalize，也不暴露 this 给外部。"
+              + "撤销条件：构造器开始执行可失败的副作用或把 this 传出。")
+  public RunApiController(
+      SessionManager sessionManager,
+      ProfileRegistry profileRegistry,
+      AgentService agentService,
+      RunCoordinator coordinator,
+      RunEventBus bus,
+      RunAuditReader auditReader,
+      com.qualityos.core.run.RunSummaryReader summaryReader,
+      AccessAuthorizer authorizer,
+      InteractionService interactionService,
+      @Qualifier("agentCallTaskExecutor") AsyncTaskExecutor executor,
+      ObjectMapper objectMapper,
+      SecurityProperties securityProperties,
+      InteractionPolicy interactionPolicy,
+      com.qualityos.core.prompt.ContextDiagnosticsStore contextDiagnosticsStore,
+      com.qualityos.core.checkpoint.RunCheckpointService checkpointService,
+      com.qualityos.core.checkpoint.ResumePreflight resumePreflight,
+      AgentCallExecutor agentCallExecutor,
+      org.springframework.beans.factory.ObjectProvider<com.qualityos.core.media.MediaStore>
+          mediaStore,
+      org.springframework.beans.factory.ObjectProvider<
+              com.qualityos.core.media.MediaSecurityValidator>
+          mediaSecurityValidator) {
+    this(
+        sessionManager,
+        profileRegistry,
+        agentService,
+        coordinator,
+        bus,
+        auditReader,
+        summaryReader,
+        authorizer,
+        interactionService,
+        executor,
+        objectMapper,
+        securityProperties,
+        interactionPolicy,
+        contextDiagnosticsStore,
+        checkpointService,
+        resumePreflight,
+        agentCallExecutor,
+        resolveMediaReferenceResolver(
+            mediaStore.getIfAvailable(), mediaSecurityValidator.getIfAvailable()));
+  }
+
+  /**
+   * 装配期解析媒体引用器：任一依赖缺席即「未启用」（带图请求随后明确 400，而不是静默丢图）。
+   *
+   * <p>刻意写成静态方法而不是在构造器里 new：构造器里抛出异常会被判为「半初始化对象可被终结器攻击」 （{@code
+   * CT_CONSTRUCTOR_THROW}），而这里只需一个纯函数式的映射。
+   */
+  private static MediaReferenceResolver resolveMediaReferenceResolver(
+      com.qualityos.core.media.MediaStore store,
+      com.qualityos.core.media.MediaSecurityValidator validator) {
+    return store == null || validator == null
+        ? MediaReferenceResolver.disabled()
+        : new MediaReferenceResolver(store, validator);
+  }
+
+  /** 内部主构造：显式解析器（可空 = 本部署未启用媒体能力）。 */
+  public RunApiController(
+      SessionManager sessionManager,
+      ProfileRegistry profileRegistry,
+      AgentService agentService,
+      RunCoordinator coordinator,
+      RunEventBus bus,
+      RunAuditReader auditReader,
+      com.qualityos.core.run.RunSummaryReader summaryReader,
+      AccessAuthorizer authorizer,
+      InteractionService interactionService,
+      @Qualifier("agentCallTaskExecutor") AsyncTaskExecutor executor,
+      ObjectMapper objectMapper,
+      SecurityProperties securityProperties,
+      InteractionPolicy interactionPolicy,
+      com.qualityos.core.prompt.ContextDiagnosticsStore contextDiagnosticsStore,
+      com.qualityos.core.checkpoint.RunCheckpointService checkpointService,
+      com.qualityos.core.checkpoint.ResumePreflight resumePreflight,
+      AgentCallExecutor agentCallExecutor,
+      MediaReferenceResolver mediaReferenceResolver) {
     this.sessionManager = sessionManager;
     this.profileRegistry = profileRegistry;
     this.agentService = agentService;
@@ -273,6 +387,8 @@ public class RunApiController {
     this.checkpointService = checkpointService;
     this.resumePreflight = resumePreflight;
     this.agentCallExecutor = agentCallExecutor;
+    this.mediaReferenceResolver =
+        mediaReferenceResolver == null ? MediaReferenceResolver.disabled() : mediaReferenceResolver;
   }
 
   /**
@@ -583,8 +699,10 @@ public class RunApiController {
       HttpServletRequest httpRequest,
       HttpServletResponse response) {
     Principal principal = authorizer.requireAuthenticated(PrincipalContext.current());
+    java.util.List<String> mediaIds = request == null ? java.util.List.of() : request.mediaIds();
     String content =
-        ApiConstraints.requireMessage(request == null ? null : request.content(), "消息");
+        ApiConstraints.requireMessageOrMedia(
+            request == null ? null : request.content(), mediaIds.size(), "消息");
     String bodyProject = request == null ? null : request.projectId();
     String bodyEnv = request == null ? null : request.env();
     try (ProjectContextHolder.Scope ignored =
@@ -593,7 +711,9 @@ public class RunApiController {
       Session session =
           sessionManager.get(id).orElseThrow(() -> new ResourceNotFoundException("会话不存在: " + id));
       authorizer.requireSessionAccess(principal, session, SessionAction.RUN);
-      return start(session, content, "web_stream", principal, response, request);
+      java.util.List<com.qualityos.core.media.ContentPart> images =
+          mediaReferenceResolver.resolve(mediaIds, session.id(), principal);
+      return start(session, content, "web_stream", principal, response, request, images);
     }
   }
 
@@ -609,8 +729,10 @@ public class RunApiController {
     if (!profileRegistry.exists(name)) {
       throw new ResourceNotFoundException("Agent 不存在: " + name);
     }
+    java.util.List<String> mediaIds = request == null ? java.util.List.of() : request.mediaIds();
     String content =
-        ApiConstraints.requireMessage(request == null ? null : request.content(), "消息");
+        ApiConstraints.requireMessageOrMedia(
+            request == null ? null : request.content(), mediaIds.size(), "消息");
     String bodyProject = request == null ? null : request.projectId();
     String bodyEnv = request == null ? null : request.env();
     try (ProjectContextHolder.Scope ignored =
@@ -620,7 +742,9 @@ public class RunApiController {
       // 在「流式入口」（硬编码保护）与「旧入口」（跟随模式）之间出现可见性翻转。
       Session session = AdminConsoleSession.open(sessionManager, name, enforced);
       authorizer.requireSessionAccess(principal, session, SessionAction.RUN);
-      return start(session, content, "web_admin_stream", principal, response, request);
+      java.util.List<com.qualityos.core.media.ContentPart> images =
+          mediaReferenceResolver.resolve(mediaIds, session.id(), principal);
+      return start(session, content, "web_admin_stream", principal, response, request, images);
     }
   }
 
@@ -649,7 +773,8 @@ public class RunApiController {
     if (!profileRegistry.exists(profileName)) {
       throw new ResourceNotFoundException("Agent 不存在: " + profileName);
     }
-    String content = ApiConstraints.requireMessage(request.message(), "消息");
+    java.util.List<String> mediaIds = request.mediaIds();
+    String content = ApiConstraints.requireMessageOrMedia(request.message(), mediaIds.size(), "消息");
     // 068：Schema 先于作用域与受理校验——非法声明零模型调用、零运行行。
     OutputSchemaSpec outputSchema = OutputSchemaRequest.resolve(request.outputSchema());
     try (ProjectContextHolder.Scope ignored =
@@ -657,8 +782,10 @@ public class RunApiController {
             httpRequest, request.projectId(), request.env(), principal, enforced)) {
       Session session = AdminConsoleSession.open(sessionManager, profileName, enforced);
       authorizer.requireSessionAccess(principal, session, SessionAction.RUN);
+      java.util.List<com.qualityos.core.media.ContentPart> images =
+          mediaReferenceResolver.resolve(mediaIds, session.id(), principal);
       AgentCallExecutor.SyncResult result =
-          agentCallExecutor.runSync(session, content, "web_sync", outputSchema);
+          agentCallExecutor.runSync(session, content, "web_sync", outputSchema, images);
       return ApiResponse.ok(
           new SyncRunView(
               result.status(),
@@ -788,7 +915,8 @@ public class RunApiController {
       String entryPoint,
       Principal principal,
       HttpServletResponse response,
-      StartRunRequest request) {
+      StartRunRequest request,
+      java.util.List<com.qualityos.core.media.ContentPart> images) {
     boolean interactive = request != null && Boolean.TRUE.equals(request.interactive());
     if (interactive && !enforced) {
       throw new com.qualityos.core.security.ForbiddenException("本地模式不支持交互运行");
@@ -835,7 +963,7 @@ public class RunApiController {
       executor.submit(
           () -> {
             try {
-              agentService.process(session, content);
+              agentService.process(session, content, images);
             } catch (RuntimeException ex) {
               // 失败终态由 AgentService 写入。这里吞掉是为了不让执行器再打一条未处理异常。
             }

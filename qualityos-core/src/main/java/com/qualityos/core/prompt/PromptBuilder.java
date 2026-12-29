@@ -122,8 +122,23 @@ public final class PromptBuilder {
    */
   private final com.qualityos.core.provider.ModelCapabilityRegistry modelCapabilityRegistry;
 
+  /**
+   * PRD-Q04：图片 token 估算基线（{@code low=85 / auto=512 / high=1024}）；null 时用 {@link
+   * ImageTokenBudget#DEFAULT}。
+   *
+   * <p>带图历史每张「保留的原图」都按它计入 {@code mandatory} / {@code totalInput} / EMA {@code raw}，否则预算判定会系统性
+   * 低估，直到上游 {@code context_length_exceeded} 才暴露（FR-005）。
+   */
+  private final ImageTokenBudget imageTokenBudget;
+
+  /** PRD-Q04：保留原图的最近历史轮数（默认 2）；更早轮次的图降级为文本占位。 */
+  private final int retainRecentImageTurns;
+
   /** 068：结构化输出指令块的分隔标题（全仓库只此一处拼写）。 */
   private static final String OUTPUT_SCHEMA_HEADING = "## 结构化输出要求（必须严格遵守）";
+
+  /** PRD-Q04：保留原图的最近历史轮数默认值（契约 §4）。 */
+  public static final int DEFAULT_RETAIN_RECENT_IMAGE_TURNS = 2;
 
   /**
    * 068：指令块里 Schema 原文的字符上限——与 {@code StructuredOutputValidator} 的 64 KiB 上限同源，防止提示词段被超长 Schema 撑爆。
@@ -379,6 +394,60 @@ public final class PromptBuilder {
       ContextDiagnosticsStore diagnosticsStore,
       boolean diagnosticsEnabled,
       com.qualityos.core.provider.ModelCapabilityRegistry modelCapabilityRegistry) {
+    this(
+        contextLoader,
+        toolCatalog,
+        memoryProvider,
+        zone,
+        policy,
+        tokenEstimator,
+        refStore,
+        summaryStore,
+        summarizer,
+        toolAuthorizationService,
+        toolDiscoveryState,
+        readStalenessChecker,
+        diagnosticsStore,
+        diagnosticsEnabled,
+        modelCapabilityRegistry,
+        null,
+        DEFAULT_RETAIN_RECENT_IMAGE_TURNS);
+  }
+
+  /**
+   * PRD-Q04 完整装配：在 068 之上补图片 token 基线与原图保留轮数。
+   *
+   * <p>两者都会给安全默认（{@link ImageTokenBudget#DEFAULT} 与 2 轮），因此轻量切片与既有单测无需改动；只有带图请求才会产生额外 token
+   * 计入与历史降级。
+   *
+   * @param imageTokenBudget 图片 token 估算基线（可空 → 默认）
+   * @param retainRecentImageTurns 保留原图的最近历史轮数（负数按 0 处理）
+   */
+  @SuppressFBWarnings(
+      value = "EI_EXPOSE_REP2",
+      justification =
+          "确认误报：全部字段均为注入的协作者引用（ContextLoader / ToolCatalog / MemoryProvider / TokenEstimator / "
+              + "ToolResultRefStore / SessionSummaryStore / SessionSummarizer / ModelCapabilityRegistry 等），"
+              + "本类不返回它们，也不暴露其内部集合；策略与估算器在运行期只读。"
+              + "撤销条件：新增暴露这些字段的 getter 或 public 字段。")
+  public PromptBuilder(
+      ContextLoader contextLoader,
+      ToolCatalog toolCatalog,
+      MemoryProvider memoryProvider,
+      ZoneId zone,
+      ContextBudgetPolicy policy,
+      TokenEstimator tokenEstimator,
+      ToolResultRefStore refStore,
+      SessionSummaryStore summaryStore,
+      SessionSummarizer summarizer,
+      com.qualityos.core.tool.ToolAuthorizationService toolAuthorizationService,
+      com.qualityos.core.tool.SessionToolDiscoveryState toolDiscoveryState,
+      ReadStalenessChecker readStalenessChecker,
+      ContextDiagnosticsStore diagnosticsStore,
+      boolean diagnosticsEnabled,
+      com.qualityos.core.provider.ModelCapabilityRegistry modelCapabilityRegistry,
+      ImageTokenBudget imageTokenBudget,
+      int retainRecentImageTurns) {
     this.contextLoader = contextLoader;
     this.toolCatalog = toolCatalog;
     this.memoryProvider = memoryProvider;
@@ -397,6 +466,8 @@ public final class PromptBuilder {
     this.diagnosticsStore = diagnosticsStore;
     this.diagnosticsEnabled = diagnosticsEnabled;
     this.modelCapabilityRegistry = modelCapabilityRegistry;
+    this.imageTokenBudget = imageTokenBudget == null ? ImageTokenBudget.DEFAULT : imageTokenBudget;
+    this.retainRecentImageTurns = Math.max(0, retainRecentImageTurns);
   }
 
   /** 本实例的 token 估算器；未装配时为 null（调用方据此跳过用量回传）。 */
@@ -601,6 +672,7 @@ public final class PromptBuilder {
     int flexible = context.window().availableInputTokens() - mandatory.tokens();
 
     // 1) 当前轮工具配对组：整组保留；超预算工具结果替换为受控片段 + 引用（FR-002 / FR-003）。
+    // PRD-Q04：当前轮自身的图片始终保留原图（委托给上游视觉模型），不做降级。
     List<ToolResultRef> refs = new ArrayList<>();
     TurnRender currentTurn = renderCurrentTurn(context, flexible, refs);
 
@@ -621,7 +693,9 @@ public final class PromptBuilder {
 
     String finalContent =
         assembleContent(context, mandatory, summary, history.units(), currentTurn.units());
-    int totalInput = estimate(context, finalContent);
+    // PRD-Q04：保留下来的原图必须计入 totalInput 与 EMA raw，否则带图会话会被系统性低估。
+    int retainedImageTokens = imageTokensOf(history.units()) + imageTokensOf(currentTurn.units());
+    int totalInput = estimate(context, finalContent) + retainedImageTokens;
     boolean exceeded =
         totalInput + context.window().reservedOutputTokens() > context.window().windowTokens();
     BudgetBreakdown breakdown =
@@ -633,8 +707,10 @@ public final class PromptBuilder {
       throw budgetExceeded(context.overflowBreakdown(breakdown, mandatory));
     }
 
-    // 与上游 promptTokens 同口径：正文 + 本次注入的工具定义（Major 4，避免工具多时系统性高估校准系数）。
-    int raw = context.estimator().estimateRawPromptTokens(finalContent, availableTools);
+    // 与上游 promptTokens 同口径：正文 + 本次注入的工具定义 + 保留图片（Major 4 / PRD-Q04 FR-005）。
+    int raw =
+        context.estimator().estimateRawPromptTokens(finalContent, availableTools)
+            + retainedImageTokens;
     // 020：同时给出结构化消息（角色与工具配对完整）；content 保留作为拍平估算与兼容回退。
     List<ChatMessage> structured =
         assembleMessages(mandatory, summary, history.units(), currentTurn.units());
@@ -990,11 +1066,31 @@ public final class PromptBuilder {
             .estimator()
             .estimateToolSchemas(context.providerName(), context.modelName(), availableTools);
     int currentTaskTokens =
-        estimate(context, currentTaskText(context.messages(), context.lastUserIndex()));
+        estimate(context, currentTaskText(context.messages(), context.lastUserIndex()))
+            + currentTurnImageTokens(context);
     int total =
         systemTokens + memoryTokens + toolTokens + currentTaskTokens + FRAMING_RESERVE_TOKENS;
     return new MandatorySections(
         systemPrompt, memory, systemTokens, memoryTokens, toolTokens, currentTaskTokens, total);
+  }
+
+  /**
+   * PRD-Q04：当前轮（最后一条用户消息起）保留原图的等效 token。
+   *
+   * <p>当前轮的图属于必发内容，计入「当前任务」必需段：窗口连它都装不下时按 {@link BudgetExceededException} 快速失败，而不是带上
+   * 一张注定被上游拒绝的图去浪费一次调用（FR-005）。
+   */
+  private int currentTurnImageTokens(BudgetContext context) {
+    if (context.currentUnitIndex() < 0) {
+      return 0;
+    }
+    int total = 0;
+    for (int index = context.currentUnitIndex(); index < context.units().size(); index++) {
+      for (SessionMessage message : context.units().get(index).messages()) {
+        total += imageTokensOf(context, message);
+      }
+    }
+    return total;
   }
 
   /** 当前轮（最后一个用户消息起）渲染结果。 */
@@ -1077,36 +1173,54 @@ public final class PromptBuilder {
     List<HistoryUnit> earlier = context.units().subList(start, currentUnitIndex);
     int budget = Math.max(0, historyBudget);
     int used = 0;
+    // PRD-Q04：从最新（当前轮之前）往旧数，只有最近 retainRecentImageTurns 个带图单元保留原图，
+    // 更早的一律降级为文本占位。当前轮自身的图在 renderCurrentTurn 里始终保留（见 #renderCurrentTurn）。
+    int imageUnitsSeen = 0;
     for (int index = earlier.size() - 1; index >= 0; index--) {
       // 049：处在「有摘要覆盖但本轮未注入」区间的单元，其缺席原因是摘要没进去，而不是预算不够。
       ContextDiagnostics.Reason skipReason =
           start + index < notInjectedUntil
               ? ContextDiagnostics.Reason.SUMMARY_NOT_INJECTED
               : ContextDiagnostics.Reason.BUDGET_INSUFFICIENT;
+      HistoryUnit unit = earlier.get(index);
+      boolean keepImages = !hasImages(unit) || imageUnitsSeen < retainRecentImageTurns;
+      if (hasImages(unit)) {
+        imageUnitsSeen++;
+      }
+      int remaining = budget - used;
       // 044：预算试探阶段不核验 read_file 版本（零磁盘 IO）；被整组跳过的单元不应为一次不会发生的
       // 渲染付读盘 + 沙箱校验的代价。
-      RenderedUnit probe = renderUnit(context, earlier.get(index), budget - used, false);
-      if (probe.tokens() > budget - used) {
-        // 整组跳过，继续尝试更早的单元；未选中的单元不落库、不计数。
-        if (diagnose) {
-          decisions.add(
-              ContextDiagnostics.ContextDecision.skipped(
-                  earlier.get(index), probe.tokens(), skipReason));
+      RenderedUnit probe = renderUnit(context, unit, remaining, false, keepImages);
+      boolean degraded = false;
+      if (probe.tokens() > remaining && keepImages && hasImages(unit)) {
+        // PRD-Q04：预算压力下先降图再判是否整组裁掉——丢图比丢整段历史信息损失更小（FR-005）。
+        RenderedUnit withoutImages = renderUnit(context, unit, remaining, false, false);
+        if (withoutImages.tokens() <= remaining) {
+          probe = withoutImages;
+          keepImages = false;
         }
+      }
+      if (probe.tokens() > remaining) {
+        // 整组跳过，继续尝试更早的单元；未选中的单元不落库、不计数。
+        recordSkipped(diagnose, decisions, unit, probe.tokens(), skipReason);
         continue;
       }
       // 确定入选才核验。核验会追加状态说明（几行固定文案），因此必须按同一预算再判一次：
       // 试探值偏小只会让单元更容易进入这一分支，不能让它绕过最终尺寸检查。
-      RenderedUnit candidate = renderUnit(context, earlier.get(index), budget - used, true);
-      if (candidate.tokens() > budget - used) {
-        if (diagnose) {
-          decisions.add(
-              ContextDiagnostics.ContextDecision.skipped(
-                  earlier.get(index), candidate.tokens(), skipReason));
-        }
+      RenderedUnitCandidate finalChoice = confirmUnit(context, unit, remaining, keepImages);
+      if (finalChoice.unit().tokens() > remaining) {
+        recordSkipped(diagnose, decisions, unit, finalChoice.unit().tokens(), skipReason);
         continue;
       }
-      RenderedUnit committed = commitUnit(context, candidate, refs);
+      boolean imageDegraded = degraded || finalChoice.degraded();
+      if (imageDegraded && LOG.isDebugEnabled()) {
+        LOG.debug(
+            "会话历史图片降级为文本占位：sessionId={} unit=[{}, {})",
+            safeText(context.session().id()),
+            unit.startIndex(),
+            unit.endIndex());
+      }
+      RenderedUnit committed = commitUnit(context, finalChoice.unit(), refs);
       chosen.add(0, committed);
       used += committed.tokens();
       if (diagnose) {
@@ -1114,6 +1228,55 @@ public final class PromptBuilder {
       }
     }
     return new HistorySelection(chosen, earlier.size() - chosen.size(), decisions);
+  }
+
+  /**
+   * 入选前的最终渲染：核验版本，并在因追加状态说明而超预算时先尝试降图（PRD-Q04）。
+   *
+   * <p>与试探阶段同口径：降图后仍需满足同一预算，绝不因「降过图」而放宽尺寸检查。
+   */
+  private RenderedUnitCandidate confirmUnit(
+      BudgetContext context, HistoryUnit unit, int remaining, boolean keepImages) {
+    RenderedUnit candidate = renderUnit(context, unit, remaining, true, keepImages);
+    if (candidate.tokens() <= remaining || !keepImages || !hasImages(unit)) {
+      return new RenderedUnitCandidate(candidate, false);
+    }
+    RenderedUnit withoutImages = renderUnit(context, unit, remaining, true, false);
+    return new RenderedUnitCandidate(withoutImages, true);
+  }
+
+  /** PRD-Q04：一次入选判定（渲染结果 + 是否发生了图片降级）。 */
+  private record RenderedUnitCandidate(RenderedUnit unit, boolean degraded) {}
+
+  /** 047：为没有进入上下文的单元记一条诊断原因（关闭诊断时零开销）。 */
+  private static void recordSkipped(
+      boolean diagnose,
+      List<ContextDiagnostics.ContextDecision> decisions,
+      HistoryUnit unit,
+      int tokens,
+      ContextDiagnostics.Reason reason) {
+    if (diagnose) {
+      decisions.add(ContextDiagnostics.ContextDecision.skipped(unit, tokens, reason));
+    }
+  }
+
+  /** PRD-Q04：一组已渲染单元里保留的原图等效 token 合计。 */
+  private static int imageTokensOf(List<RenderedUnit> units) {
+    int total = 0;
+    for (RenderedUnit unit : units) {
+      total += unit.imageTokens();
+    }
+    return total;
+  }
+
+  /** PRD-Q04：该历史单元是否承载图片（用户附件，或工具返回的受管附件）。 */
+  private static boolean hasImages(HistoryUnit unit) {
+    for (SessionMessage message : unit.messages()) {
+      if (message.hasImages()) {
+        return true;
+      }
+    }
+    return false;
   }
 
   /** 提交一个已确定进入上下文的单元的引用：落库并按最终 refId 对齐行内片段。 */
@@ -1142,7 +1305,8 @@ public final class PromptBuilder {
         messages,
         unit.tokens(),
         List.of(),
-        remapDecisionRefIds(unit.decisions(), refIdMapping));
+        remapDecisionRefIds(unit.decisions(), refIdMapping),
+        unit.imageTokens());
   }
 
   /** 把诊断里的草案 refId 换成最终落库的 refId（无映射时原样返回）。 */
@@ -1270,8 +1434,28 @@ public final class PromptBuilder {
    */
   private RenderedUnit renderUnit(
       BudgetContext context, HistoryUnit unit, int availableTokens, boolean verify) {
+    return renderUnit(context, unit, availableTokens, verify, true);
+  }
+
+  /**
+   * PRD-Q04：渲染历史单元，并决定其中的图片是否保留为原图。
+   *
+   * <p>返回 {@link RenderedUnit} 时，{@code tokens} 已包含保留原图的等效 token（{@link
+   * ImageTokenBudget}），与纯文本文本估算相加， 避免带图历史被系统性低估。{@code keepImages=false} 时图片降级为文本占位（{@code [image
+   * omitted: mediaId=...]}）—— 这是「保留最近 N 轮原图」与「预算压力下先降图再裁单元」的共同落点（FR-005）。
+   *
+   * @param verify 是否核验 {@code read_file} 结果的当前版本
+   * @param keepImages 是否把图片保留为原图（false = 降级为文本占位）
+   */
+  private RenderedUnit renderUnit(
+      BudgetContext context,
+      HistoryUnit unit,
+      int availableTokens,
+      boolean verify,
+      boolean keepImages) {
     StringBuilder out = new StringBuilder();
     int tokens = 0;
+    int imageTokens = 0;
     List<PendingRef> pendingRefs = new ArrayList<>();
     List<ContextDiagnostics.ContextDecision> decisions = new ArrayList<>();
     List<String> renderedParts = new ArrayList<>();
@@ -1316,17 +1500,55 @@ public final class PromptBuilder {
         rendered = render(message);
         structuredContent = message.content();
       }
+      if (!keepImages && !message.parts().isEmpty()) {
+        // PRD-Q04：降级时把图块换成文本占位，模型因此仍知道"这里曾有一张图"，但不再付出图片 token。
+        rendered = renderWithOmittedImages(message);
+        structuredContent = message.content();
+      }
       int renderedTokens = estimate(context, rendered) + RENDER_OVERHEAD_TOKENS;
+      int partImageTokens = keepImages ? imageTokensOf(context, message) : 0;
       if (out.length() > 0) {
         out.append(LINE_BREAK);
       }
       out.append(rendered);
       renderedParts.add(rendered);
       contentParts.add(structuredContent);
-      tokens += renderedTokens;
+      tokens += renderedTokens + partImageTokens;
+      imageTokens += partImageTokens;
     }
-    List<ChatMessage> messages = toChatMessages(unit, renderedParts, contentParts);
-    return new RenderedUnit(out.toString(), messages, tokens, pendingRefs, decisions);
+    List<ChatMessage> messages = toChatMessages(unit, renderedParts, contentParts, keepImages);
+    return new RenderedUnit(out.toString(), messages, tokens, pendingRefs, decisions, imageTokens);
+  }
+
+  /** PRD-Q04：把一条消息里的图片块渲染为丢图后的文本形态（工具结果与用户消息共用）。 */
+  private static String renderWithOmittedImages(SessionMessage message) {
+    if (message.role() == MessageRole.USER) {
+      return "User: " + text(message.content()) + omittedImagesSuffix(message.parts());
+    }
+    return render(message) + omittedImagesSuffix(message.parts());
+  }
+
+  /** 丢图占位：逐个 mediaId 列出，保持顺序与可追溯性。 */
+  private static String omittedImagesSuffix(List<com.qualityos.core.media.ContentPart> parts) {
+    if (parts == null || parts.isEmpty()) {
+      return "";
+    }
+    StringBuilder suffix = new StringBuilder();
+    for (com.qualityos.core.media.ContentPart part : parts) {
+      if (part instanceof com.qualityos.core.media.ImagePart image) {
+        suffix
+            .append(LINE_BREAK)
+            .append("[image omitted: mediaId=")
+            .append(image.mediaId())
+            .append(']');
+      }
+    }
+    return suffix.toString();
+  }
+
+  /** PRD-Q04：一条消息里图片块的等效 token（只计图，文本仍由文本估算器负责）。 */
+  private int imageTokensOf(BudgetContext context, SessionMessage message) {
+    return imageTokenBudget.tokensForParts(message.parts());
   }
 
   /**
@@ -1396,12 +1618,12 @@ public final class PromptBuilder {
    * toolCallId</b>，整组降级为一条只读兼容文本（保留用户内容、助手文本与工具事实）。
    */
   private static List<ChatMessage> toChatMessages(
-      HistoryUnit unit, List<String> renderedParts, List<String> contentParts) {
+      HistoryUnit unit, List<String> renderedParts, List<String> contentParts, boolean keepImages) {
     List<SessionMessage> messages = unit.messages();
     if (unit.kind() != HistoryUnit.Kind.TOOL_PAIR_GROUP) {
       SessionMessage message = messages.get(0);
       return switch (message.role()) {
-        case USER -> List.of(ChatMessage.user(text(message.content())));
+        case USER -> List.of(userChatMessage(message, keepImages));
         case ASSISTANT -> List.of(ChatMessage.assistant(message.content(), List.of()));
         case TOOL -> List.of(ChatMessage.assistant(compatText(renderedParts), List.of()));
       };
@@ -1425,6 +1647,24 @@ public final class PromptBuilder {
           ChatMessage.toolResult(tool.toolCallId(), tool.toolName(), contentParts.get(index + 1)));
     }
     return List.copyOf(result);
+  }
+
+  /**
+   * PRD-Q04：把用户消息翻译为带图或纯文本的结构化消息。
+   *
+   * <p>{@code keepImages=true} 且消息确实带图时，{@code parts} 原样进入请求（provider 层按 {@code mediaId} 从 {@code
+   * MediaStore} 读字节）；否则退回纯文本，图的存在由渲染段的 {@code [image omitted: mediaId=...]} 占位表达。
+   */
+  private static ChatMessage userChatMessage(SessionMessage message, boolean keepImages) {
+    if (keepImages && !message.parts().isEmpty()) {
+      return ChatMessage.user(text(message.content()), message.parts());
+    }
+    if (!message.parts().isEmpty()) {
+      // 降级时结构化消息里也必须留下占位：真正发给上游的是 messages，不是拍平文本。
+      return ChatMessage.user(
+          text(message.content()) + omittedImagesSuffix(message.parts()).replace(LINE_BREAK, " "));
+    }
+    return ChatMessage.user(text(message.content()));
   }
 
   /**
@@ -2204,13 +2444,29 @@ public final class PromptBuilder {
     }
   }
 
-  /** 已渲染单元：拍平文本、结构化消息、估算 token、待提交引用与本次取舍诊断。 */
+  /**
+   * 已渲染单元：拍平文本、结构化消息、估算 token、待提交引用与本次取舍诊断。
+   *
+   * @param imageTokens PRD-Q04：本单元里真正保留的原图等效 token（已计入 {@code tokens}，此处单独留档供断言与诊断）
+   */
   private record RenderedUnit(
       String text,
       List<ChatMessage> messages,
       int tokens,
       List<PendingRef> pendingRefs,
-      List<ContextDiagnostics.ContextDecision> decisions) {}
+      List<ContextDiagnostics.ContextDecision> decisions,
+      int imageTokens) {
+
+    /** 无图的单元（既有全部路径）。 */
+    RenderedUnit(
+        String text,
+        List<ChatMessage> messages,
+        int tokens,
+        List<PendingRef> pendingRefs,
+        List<ContextDiagnostics.ContextDecision> decisions) {
+      this(text, messages, tokens, pendingRefs, decisions, 0);
+    }
+  }
 
   /**
    * 采用的摘要段落、占用 token、已覆盖单元数、实际摘要记录与「未注入的覆盖区单元数」（049）。

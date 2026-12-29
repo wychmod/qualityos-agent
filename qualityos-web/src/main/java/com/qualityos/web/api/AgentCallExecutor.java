@@ -65,11 +65,11 @@ final class AgentCallExecutor {
    * @throws AgentTimeoutException 超过上限
    */
   String process(Session session, String userMessage) {
-    return process(session, userMessage, "web_sync", null).reply();
+    return process(session, userMessage, "web_sync", null, java.util.List.of()).reply();
   }
 
   String process(Session session, String userMessage, String entryPoint) {
-    return process(session, userMessage, entryPoint, null).reply();
+    return process(session, userMessage, entryPoint, null, java.util.List.of()).reply();
   }
 
   /**
@@ -85,6 +85,20 @@ final class AgentCallExecutor {
       String userMessage,
       String entryPoint,
       com.qualityos.core.schema.OutputSchemaSpec outputSchema) {
+    return process(session, userMessage, entryPoint, outputSchema, java.util.List.of());
+  }
+
+  /**
+   * PRD-Q04：带图片的完整处理。
+   *
+   * @param images 本轮用户消息的图片块（空表 = 既有行为）
+   */
+  CallResult process(
+      Session session,
+      String userMessage,
+      String entryPoint,
+      com.qualityos.core.schema.OutputSchemaSpec outputSchema,
+      java.util.List<com.qualityos.core.media.ContentPart> images) {
     if (runCoordinator != null) {
       var waiting = runCoordinator.waitingForSession(session.id());
       if (waiting.isPresent()) {
@@ -95,7 +109,7 @@ final class AgentCallExecutor {
     }
     if (runCoordinator == null) {
       return new CallResult(
-          await(executor.submit(() -> agentService.process(session, userMessage))),
+          await(executor.submit(() -> processAgent(session, userMessage, images))),
           null,
           java.util.List.of());
     }
@@ -117,7 +131,7 @@ final class AgentCallExecutor {
       if (outputSchema != null) {
         RunContext.current().outputSchema(outputSchema);
       }
-      Future<String> future = executor.submit(() -> agentService.process(session, userMessage));
+      Future<String> future = executor.submit(() -> processAgent(session, userMessage, images));
       try {
         String reply = await(future);
         return new CallResult(
@@ -182,8 +196,19 @@ final class AgentCallExecutor {
       String userMessage,
       String entryPoint,
       com.qualityos.core.schema.OutputSchemaSpec outputSchema) {
+    return runSync(session, userMessage, entryPoint, outputSchema, java.util.List.of());
+  }
+
+  /** PRD-Q04：带图片的同步运行。 */
+  SyncResult runSync(
+      Session session,
+      String userMessage,
+      String entryPoint,
+      com.qualityos.core.schema.OutputSchemaSpec outputSchema,
+      java.util.List<com.qualityos.core.media.ContentPart> images) {
     if (runCoordinator == null) {
-      String reply = await(executor.submit(() -> agentService.process(session, userMessage)));
+      String reply =
+          await(executor.submit(() -> agentService.process(session, userMessage, images)));
       return new SyncResult(
           "COMPLETED", null, reply, null, session.id(), null, java.util.List.of());
     }
@@ -211,7 +236,7 @@ final class AgentCallExecutor {
       if (outputSchema != null) {
         RunContext.current().outputSchema(outputSchema);
       }
-      Future<String> future = executor.submit(() -> agentService.process(session, userMessage));
+      Future<String> future = executor.submit(() -> processAgent(session, userMessage, images));
       try {
         String reply = await(future);
         return new SyncResult(
@@ -236,6 +261,16 @@ final class AgentCallExecutor {
         throw timeoutError;
       }
     }
+  }
+
+  /** PRD-Q04：无图时走与既有 2 参方法完全相同的路径（既有单测按 2 参方法打桩，行为也必须逐字节一致）。 */
+  private String processAgent(
+      Session session,
+      String userMessage,
+      java.util.List<com.qualityos.core.media.ContentPart> images) {
+    return images == null || images.isEmpty()
+        ? agentService.process(session, userMessage)
+        : agentService.process(session, userMessage, images);
   }
 
   private String await(Future<String> future) {

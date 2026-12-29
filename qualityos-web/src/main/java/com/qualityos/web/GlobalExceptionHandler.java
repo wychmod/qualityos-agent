@@ -39,6 +39,9 @@ public class GlobalExceptionHandler {
 
   private static final Logger LOG = LoggerFactory.getLogger(GlobalExceptionHandler.class);
 
+  /** Schema / 媒体 400 对外消息的字符上限：净化换行并截断，避免超长名称撑爆响应体。 */
+  private static final int SCHEMA_ERROR_MAX_CHARS = 300;
+
   /** 401 — 未认证。 */
   @ExceptionHandler(com.qualityos.core.security.UnauthenticatedException.class)
   public ResponseEntity<ApiResponse<Void>> handleUnauthenticated(
@@ -109,8 +112,24 @@ public class GlobalExceptionHandler {
   @ExceptionHandler(com.qualityos.core.schema.InvalidSchemaException.class)
   public ResponseEntity<ApiResponse<Void>> handleInvalidSchema(
       com.qualityos.core.schema.InvalidSchemaException ex) {
-    LOG.warn("Invalid output schema: {}", sanitize(ex.getMessage()));
-    return badRequest(ex.getMessage());
+    String message = sanitize(truncate(ex.getMessage(), SCHEMA_ERROR_MAX_CHARS));
+    LOG.warn("Invalid output schema: {}", message);
+    return badRequest(message);
+  }
+
+  /**
+   * 400 — PRD-Q04 媒体校验失败：MIME 非白名单 / Magic Bytes 不符 / 超体积 / 超张数 / 标识非法 / 读不到。
+   *
+   * <p>消息由 {@code MediaValidationException} 构造，只含受控标识与上限数字，不含调用方原文或二进制片段。
+   */
+  @ExceptionHandler(com.qualityos.core.media.MediaValidationException.class)
+  public ResponseEntity<ApiResponse<Void>> handleMediaValidation(
+      com.qualityos.core.media.MediaValidationException ex) {
+    // 与 068 反序列化 / Schema 错误同口径：净化换行并截断，绝不把超长或带换行的内容反射进 400 响应体。
+    String message =
+        sanitize(truncate(ex.reason() + " - " + ex.getMessage(), SCHEMA_ERROR_MAX_CHARS));
+    LOG.warn("Media rejected: {}", message);
+    return badRequest(message);
   }
 
   /** 400 — 所选模型不支持本次调用必需能力（020）：在发往上游前拦截，message 点名 provider / model / 能力。 */
@@ -632,6 +651,14 @@ public class GlobalExceptionHandler {
     }
     String message = ex.getMessage();
     return message == null || message.isBlank() ? "Bad request" : message;
+  }
+
+  /** 先截断再净化：超长名称不得撑爆 400 响应体（净化必须紧贴日志调用，findsecbugs 才认）。 */
+  private static String truncate(String value, int maxChars) {
+    if (value == null) {
+      return "";
+    }
+    return value.length() > maxChars ? value.substring(0, maxChars) + "…" : value;
   }
 
   private static String sanitize(String value) {

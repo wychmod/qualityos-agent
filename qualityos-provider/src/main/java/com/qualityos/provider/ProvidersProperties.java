@@ -164,6 +164,7 @@ public record ProvidersProperties(List<Provider> providers) {
    * @param supportsNativeToolCalling 是否支持原生结构化工具往返
    * @param supportsCacheUsage 是否可能回传缓存用量
    * @param supportsStructuredOutput 068：是否支持原生 {@code response_format: json_schema}（null 继承内置基线）
+   * @param supportsVision PRD-Q04：是否接受多模态图片输入（null 继承内置基线）
    */
   public record ModelConfig(
       Integer contextWindowTokens,
@@ -171,7 +172,8 @@ public record ProvidersProperties(List<Provider> providers) {
       Boolean supportsStreamingText,
       Boolean supportsNativeToolCalling,
       Boolean supportsCacheUsage,
-      Boolean supportsStructuredOutput) {
+      Boolean supportsStructuredOutput,
+      Boolean supportsVision) {
 
     /**
      * <b>必须显式 {@code @ConstructorBinding}</b>：本 record 有第二个构造器后，Spring Boot 无法自行判断该用哪个， 启动期会报
@@ -197,6 +199,25 @@ public record ProvidersProperties(List<Provider> providers) {
           supportsStreamingText,
           supportsNativeToolCalling,
           supportsCacheUsage,
+          null,
+          null);
+    }
+
+    /** 068 的 6 参兼容构造：声明了结构化输出，但未声明视觉能力（继承内置基线）。 */
+    public ModelConfig(
+        Integer contextWindowTokens,
+        Integer maxOutputTokens,
+        Boolean supportsStreamingText,
+        Boolean supportsNativeToolCalling,
+        Boolean supportsCacheUsage,
+        Boolean supportsStructuredOutput) {
+      this(
+          contextWindowTokens,
+          maxOutputTokens,
+          supportsStreamingText,
+          supportsNativeToolCalling,
+          supportsCacheUsage,
+          supportsStructuredOutput,
           null);
     }
   }

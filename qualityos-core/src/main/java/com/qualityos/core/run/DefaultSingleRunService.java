@@ -98,6 +98,10 @@ public final class DefaultSingleRunService implements SingleRunService {
   /** 056：v2 结果的推导器；清单存储未装配时降级为 {@code NOT_AVAILABLE}。 */
   private final SingleRunOutcomeResolver outcomeResolver;
 
+  /** PRD-Q04：本请求预解析的图片块（CLI {@code --image} 在阶段 A 之后、受理之前解析并挂上）。 */
+  private volatile java.util.List<com.qualityos.core.media.ContentPart> requestImages =
+      java.util.List.of();
+
   public DefaultSingleRunService(
       ProfileRegistry profileRegistry,
       SessionManager sessionManager,
@@ -296,6 +300,18 @@ public final class DefaultSingleRunService implements SingleRunService {
           "确认误报：service 是装配根注入的共享协作者，安装共享同一引用正是意图；本类不返回它，也不暴露其内部集合。" + "撤销条件：新增暴露该字段的 getter。")
   public void installCheckpointService(com.qualityos.core.checkpoint.RunCheckpointService service) {
     this.checkpointService = service;
+  }
+
+  /**
+   * PRD-Q04：挂上本次请求的图片块（由 CLI 在受理前解析）。
+   *
+   * <p>与 {@link #installResumePlanner} 同一取舍：不新增构造参数，避免「哪个重载装配了什么」变得不可读；未挂载时 {@link #execute}
+   * 的行为与既有逐字节一致。恢复运行不接受图片（{@code --resume} 与 {@code --image} 互斥，由 CLI 阶段 A 拦）。
+   *
+   * @param images 图片块（null / 空表 = 纯文本）
+   */
+  public void requestImages(java.util.List<com.qualityos.core.media.ContentPart> images) {
+    this.requestImages = images == null ? java.util.List.of() : java.util.List.copyOf(images);
   }
 
   @Override
@@ -713,7 +729,7 @@ public final class DefaultSingleRunService implements SingleRunService {
         reply =
             request.resume()
                 ? agentService.resumeFromCheckpoint(session, runId, resumeNoticeIds)
-                : agentService.process(session, request.message());
+                : processAgent(session, request.message());
       } finally {
         // 作用域在这里关闭，之后协调器还会把活跃上下文出表：两者之前不取走，交付物就再也拿不到了。
         // 失败路径（异常穿透）同样记录：终态视图要用 errorDetail 给出字段路径。
@@ -725,6 +741,14 @@ public final class DefaultSingleRunService implements SingleRunService {
                     reply, context.structuredOutput(), context.structuredOutputErrors()));
       }
     }
+  }
+
+  /** PRD-Q04：无图时走与既有 2 参方法完全相同的路径（既有单测按 2 参方法打桩）；有图才走 3 参重载。 */
+  private String processAgent(Session session, String message) {
+    java.util.List<com.qualityos.core.media.ContentPart> images = requestImages;
+    return images.isEmpty()
+        ? agentService.process(session, message)
+        : agentService.process(session, message, images);
   }
 
   /** 068：一次 Agent 调用的产物（答复 + 结构化输出 + 失败明细），在运行作用域关闭前取走。 */

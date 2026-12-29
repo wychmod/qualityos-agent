@@ -136,6 +136,17 @@ public class RunCommand implements Callable<Integer> {
       description = "结构化输出 Schema：内置名（qa.*.v1）或 .json 文件（≤ 64 KiB），与 --resume 互斥")
   String schema;
 
+  /**
+   * PRD-Q04：本轮附图（可重复）。阶段 A 只做路径 / 体积 / Magic Bytes 校验，失败在任何 Spring 启动前以退出码 2 返回。
+   *
+   * <p>与 {@code --resume} 互斥：恢复沿用原运行的任务，中途换图等于换任务。
+   */
+  @Option(
+      names = "--image",
+      paramLabel = "<path>",
+      description = "本轮附带的本地图片（可重复；PNG/JPEG/WebP，≤ 5 MiB），与 --resume 互斥")
+  List<String> images = List.of();
+
   private final Duration defaultTimeout;
   private final Duration maxTimeout;
   private final Duration shutdownGrace;
@@ -166,21 +177,7 @@ public class RunCommand implements Callable<Integer> {
 
   @Override
   public Integer call() {
-    StageA stage =
-        validateStageA(
-            agent,
-            message,
-            stdin,
-            resumeRunId,
-            sessionId,
-            exitOnPartial,
-            timeoutSeconds,
-            output,
-            System.in,
-            defaultTimeout,
-            maxTimeout,
-            skills,
-            schema);
+    StageA stage = stageA();
     PrintStream machineOut = new PrintStream(System.out, true, StandardCharsets.UTF_8);
     if (stage.error() != null) {
       return reject(machineOut, stage, stage.error());
@@ -191,8 +188,39 @@ public class RunCommand implements Callable<Integer> {
     }
 
     SingleRunRequest request = toRequest(stage);
-    CancellationToken cancellationToken = new CancellationToken();
     SingleRunOutputWriter writer = new SingleRunOutputWriter(machineOut);
+    int exitCode = executeAndRender(stage, request, writer);
+    machineOut.flush();
+    return exitCode;
+  }
+
+  /** 阶段 A 的参数快照（把 {@code call()} 压到可读长度）。 */
+  private StageA stageA() {
+    return validateStageA(
+        agent,
+        message,
+        stdin,
+        resumeRunId,
+        sessionId,
+        exitOnPartial,
+        timeoutSeconds,
+        output,
+        System.in,
+        defaultTimeout,
+        maxTimeout,
+        skills,
+        schema,
+        images);
+  }
+
+  /**
+   * 真正跑一次并渲染结果：stdout 只承载机器可读正文，日志被临时改道 stderr，信号钩子负责有界收尾。
+   *
+   * <p>PRD-Q04：{@code --image} 的本地路径在这里随请求一起进入 Spring，入库为受管附件后再执行。
+   */
+  private int executeAndRender(
+      StageA stage, SingleRunRequest request, SingleRunOutputWriter writer) {
+    CancellationToken cancellationToken = new CancellationToken();
     Consumer<RunEvent> events = stage.format().isJsonLines() ? writer::writeEvent : null;
 
     String previousLogTarget = System.getProperty(LOG_TARGET_PROPERTY);
@@ -205,7 +233,10 @@ public class RunCommand implements Callable<Integer> {
       System.setProperty(UNATTENDED_PROPERTY, "true");
       System.setOut(System.err);
       hook = SingleRunShutdownHook.install(cancellationToken, shutdownGrace, haltAction);
-      SingleRunExecutor runtime = executor == null ? this::runSpring : executor;
+      SingleRunExecutor runtime =
+          executor == null
+              ? (req, token, evt) -> runSpring(req, token, evt, stage.images())
+              : executor;
       SingleRunOutput result = runtime.execute(request, cancellationToken, events);
       writer.writeFinal(stage.format(), result);
       reportMaxIterationsWarning(result);
@@ -242,7 +273,6 @@ public class RunCommand implements Callable<Integer> {
         hook.uninstall();
       }
     }
-    machineOut.flush();
     return exitCode;
   }
 
@@ -326,8 +356,19 @@ public class RunCommand implements Callable<Integer> {
     System.err.println("qos-agent run: 提示 - " + MAX_ITERATIONS_REASON + "（达到最大轮数，已停止）");
   }
 
+  /**
+   * PRD-Q04：启动 Spring、把 {@code --image} 的本地图片入库为受管附件，再执行单次运行。
+   *
+   * <p>入库发生在受理之前：失败时零运行行、零模型调用。入库后的图片块只携带元数据（{@code mediaId} 等），真正字节在组装上游请求时 由 provider
+   * 层按需读取，因此会话与审计里不会出现 Base64。
+   *
+   * @param imagePaths 阶段 A 已校验过的本地图片路径
+   */
   private SingleRunOutput runSpring(
-      SingleRunRequest request, CancellationToken cancellationToken, Consumer<RunEvent> events) {
+      SingleRunRequest request,
+      CancellationToken cancellationToken,
+      Consumer<RunEvent> events,
+      List<String> imagePaths) {
     try (ConfigurableApplicationContext context =
         new SpringApplicationBuilder(QualityOsRuntime.class)
             .web(WebApplicationType.NONE)
@@ -336,7 +377,57 @@ public class RunCommand implements Callable<Integer> {
             .registerShutdownHook(false)
             .properties(UNATTENDED_PROPERTY + "=true")
             .run()) {
-      return context.getBean(SingleRunService.class).execute(request, cancellationToken, events);
+      SingleRunService service = context.getBean(SingleRunService.class);
+      if (imagePaths != null && !imagePaths.isEmpty()) {
+        java.util.List<com.qualityos.core.media.ContentPart> parts =
+            ingestImages(
+                context,
+                imagePaths,
+                ProjectContext.ofOrDefault(request.projectId(), request.env()));
+        if (service instanceof com.qualityos.core.run.DefaultSingleRunService single) {
+          single.requestImages(parts);
+        }
+      }
+      return service.execute(request, cancellationToken, events);
+    }
+  }
+
+  /**
+   * 把本地图片写入受管媒体存储。整个入库在请求作用域内完成（与运行同一个 {@code ProjectContext}）， 因此附件的作用域与运行一致，不会出现"运行在
+   * order/fat、图却登记在 default/local"。
+   */
+  private static java.util.List<com.qualityos.core.media.ContentPart> ingestImages(
+      ConfigurableApplicationContext context, List<String> imagePaths, ProjectContext scope) {
+    com.qualityos.core.media.MediaStore mediaStore =
+        context.getBeanProvider(com.qualityos.core.media.MediaStore.class).getIfAvailable();
+    if (mediaStore == null) {
+      throw new IllegalStateException("本部署未启用媒体能力，无法处理 --image");
+    }
+    try (com.qualityos.core.project.ProjectContextHolder.Scope ignored =
+        com.qualityos.core.project.ProjectContextHolder.open(scope)) {
+      java.util.List<com.qualityos.core.media.ContentPart> parts =
+          new java.util.ArrayList<>(imagePaths.size());
+      for (String imagePath : imagePaths) {
+        byte[] bytes;
+        try {
+          bytes = Files.readAllBytes(Path.of(imagePath));
+        } catch (IOException failure) {
+          throw new IllegalStateException("读取 --image 失败: " + clampPath(imagePath));
+        }
+        String mime = com.qualityos.core.media.MediaSecurityValidator.detectMime(bytes);
+        com.qualityos.core.media.MediaAttachment attachment =
+            mediaStore.save(
+                new com.qualityos.core.media.MediaStore.SaveCommand(
+                    bytes,
+                    mime,
+                    scope.projectId(),
+                    scope.env(),
+                    null,
+                    null,
+                    System.getProperty("user.name", "unknown")));
+        parts.add(attachment.toImagePart(com.qualityos.core.media.ImagePart.DETAIL_AUTO, ""));
+      }
+      return List.copyOf(parts);
     }
   }
 
@@ -457,6 +548,46 @@ public class RunCommand implements Callable<Integer> {
       Duration maxTimeout,
       List<String> skills,
       String schema) {
+    return validateStageA(
+        agent,
+        message,
+        stdin,
+        resumeRunId,
+        sessionId,
+        exitOnPartial,
+        timeoutSeconds,
+        output,
+        input,
+        defaultTimeout,
+        maxTimeout,
+        skills,
+        schema,
+        List.of());
+  }
+
+  /**
+   * PRD-Q04：在 068 之上解析 {@code --image}（可重复）。
+   *
+   * <p>这里完成「路径存在且是普通文件 + Magic Bytes + MIME + 体积」的全部校验，因此非法图片在任何 Spring 启动之前以退出码 2 结束
+   * （零模型调用、零运行行）。返回的 {@link StageA#images()} 是待入库的本地路径，受理前由 Spring 侧入库为受管附件。
+   *
+   * @param images {@code --image} 取值（可重复；null / 空表 = 不走图）
+   */
+  static StageA validateStageA(
+      String agent,
+      String message,
+      boolean stdin,
+      String resumeRunId,
+      String sessionId,
+      boolean exitOnPartial,
+      Integer timeoutSeconds,
+      String output,
+      InputStream input,
+      Duration defaultTimeout,
+      Duration maxTimeout,
+      List<String> skills,
+      String schema,
+      List<String> images) {
     SingleRunOutputFormat format = SingleRunOutputFormat.fromCli(output);
     if (format == null) {
       return StageA.error(
@@ -485,23 +616,21 @@ public class RunCommand implements Callable<Integer> {
               SingleRunError.INVALID_ARGUMENT, "timeout 必须在 1.." + maxBudget.toSeconds() + " 秒之间"));
     }
     if (resumeRunId != null) {
-      if (skills != null && !skills.isEmpty()) {
-        return StageA.error(
-            format,
-            agent,
-            new SingleRunError(
-                SingleRunError.INVALID_ARGUMENT, "--resume 与 --skill 互斥：恢复沿用原运行的提示"));
+      SingleRunError conflict = resumeConflict(skills, schema, images);
+      if (conflict != null) {
+        return StageA.error(format, agent, conflict);
       }
-      if (schema != null && !schema.isBlank()) {
-        return StageA.error(
-            format,
-            agent,
-            new SingleRunError(
-                SingleRunError.INVALID_ARGUMENT, "--resume 与 --schema 互斥：恢复沿用原运行的结构化输出契约"));
-      }
-      StageA resumed =
-          validateResumeStageA(agent, message, stdin, resumeRunId, sessionId, timeout, format);
-      return resumed;
+      return validateResumeStageA(agent, message, stdin, resumeRunId, sessionId, timeout, format);
+    }
+    List<String> imagePaths;
+    try {
+      imagePaths = validateImagePaths(images);
+    } catch (ImageInputException | com.qualityos.core.media.MediaValidationException invalid) {
+      // 路径 / 体积 / Magic Bytes / 张数上限：全部必须在阶段 A 以退出码 2 结束。
+      return StageA.error(
+          format,
+          agent,
+          new SingleRunError(SingleRunError.INVALID_ARGUMENT, safe(invalid.getMessage())));
     }
     OutputSchemaSpec outputSchema;
     try {
@@ -513,7 +642,100 @@ public class RunCommand implements Callable<Integer> {
           new SingleRunError(SingleRunError.INVALID_ARGUMENT, safe(invalid.getMessage())));
     }
     return validateNewTaskStageA(
-        agent, message, stdin, input, format, timeout, exitOnPartial, skills, outputSchema);
+        agent,
+        message,
+        stdin,
+        input,
+        format,
+        timeout,
+        exitOnPartial,
+        skills,
+        outputSchema,
+        imagePaths);
+  }
+
+  /** 恢复分支的参数组合冲突（{@code --resume} 与点名 Skill / Schema / 图片互斥）。 */
+  private static SingleRunError resumeConflict(
+      List<String> skills, String schema, List<String> images) {
+    if (skills != null && !skills.isEmpty()) {
+      return new SingleRunError(
+          SingleRunError.INVALID_ARGUMENT, "--resume 与 --skill 互斥：恢复沿用原运行的提示");
+    }
+    if (schema != null && !schema.isBlank()) {
+      return new SingleRunError(
+          SingleRunError.INVALID_ARGUMENT, "--resume 与 --schema 互斥：恢复沿用原运行的结构化输出契约");
+    }
+    if (images != null && !images.isEmpty()) {
+      return new SingleRunError(
+          SingleRunError.INVALID_ARGUMENT, "--resume 与 --image 互斥：恢复沿用原运行的任务");
+    }
+    return null;
+  }
+
+  /**
+   * PRD-Q04：校验 {@code --image} 路径（存在 / 普通文件 / 体积 / Magic Bytes / 张数），返回绝对路径清单。
+   *
+   * <p>零 Spring、零模型调用；只读文件首 12 字节判 Magic Bytes，不整读大文件（先 {@code Files.size()} 再读头）。
+   */
+  static List<String> validateImagePaths(List<String> raw) {
+    if (raw == null || raw.isEmpty()) {
+      return List.of();
+    }
+    com.qualityos.core.media.MediaSecurityValidator validator =
+        new com.qualityos.core.media.MediaSecurityValidator();
+    validator.validateCount(raw.size());
+    List<String> resolved = new java.util.ArrayList<>(raw.size());
+    for (String entry : raw) {
+      if (entry == null || entry.isBlank()) {
+        throw new ImageInputException("--image 路径不能为空");
+      }
+      Path path;
+      try {
+        path = Path.of(entry.trim());
+      } catch (java.nio.file.InvalidPathException invalidPath) {
+        throw new ImageInputException("--image 路径非法: " + clampPath(entry));
+      }
+      if (!Files.isRegularFile(path)) {
+        throw new ImageInputException("--image 不是普通文件: " + clampPath(entry));
+      }
+      try {
+        long size = Files.size(path);
+        if (size <= 0) {
+          throw new ImageInputException("--image 文件为空: " + clampPath(entry));
+        }
+        if (size > validator.maxBytes()) {
+          throw new ImageInputException(
+              "--image 超过体积上限（"
+                  + size
+                  + " > "
+                  + validator.maxBytes()
+                  + " 字节）: "
+                  + clampPath(entry));
+        }
+        byte[] header;
+        try (InputStream input = Files.newInputStream(path)) {
+          header =
+              input.readNBytes(com.qualityos.core.media.MediaSecurityValidator.MAGIC_PROBE_BYTES);
+        }
+        if (com.qualityos.core.media.MediaSecurityValidator.detectMime(header) == null) {
+          throw new ImageInputException("--image 内容不是受支持的图片（PNG/JPEG/WebP）: " + clampPath(entry));
+        }
+      } catch (IOException failure) {
+        throw new ImageInputException("--image 读取失败: " + clampPath(entry));
+      }
+      resolved.add(path.toAbsolutePath().toString());
+    }
+    return List.copyOf(resolved);
+  }
+
+  /** 阶段 A 图片输入错误：只用于把 {@link SingleRunError} 带出，不跨阶段传播。 */
+  static final class ImageInputException extends RuntimeException {
+
+    private static final long serialVersionUID = 1L;
+
+    ImageInputException(String message) {
+      super(message);
+    }
   }
 
   /**
@@ -531,7 +753,16 @@ public class RunCommand implements Callable<Integer> {
       return null;
     }
     String value = raw.strip();
-    Path path = looksLikeFile(value) ? Path.of(value) : null;
+    // 契约顺序：先查内置目录，再判定为 .json/已存在文件（避免同名本地文件遮蔽内置 Schema）。
+    if (QaSchemaCatalog.shared().isBuiltIn(value)) {
+      return QaSchemaCatalog.shared().resolve(value);
+    }
+    Path path;
+    try {
+      path = looksLikeFile(value) ? Path.of(value) : null;
+    } catch (java.nio.file.InvalidPathException invalidPath) {
+      throw new InvalidSchemaException("非法的 Schema 文件路径: " + clampPath(value));
+    }
     if (path == null) {
       return QaSchemaCatalog.shared().resolve(value);
     }
@@ -639,6 +870,7 @@ public class RunCommand implements Callable<Integer> {
    *
    * <p>051 的点名 Skill 只做语法校验（安全名 / 空白 / 上限 / 去重），不读盘——阶段 A 是零 Spring 入口。
    */
+  /** PRD-Q04：带图片路径的新任务校验（{@code imagePaths} 已由 {@link #validateImagePaths} 校验）。 */
   private static StageA validateNewTaskStageA(
       String agent,
       String message,
@@ -648,12 +880,21 @@ public class RunCommand implements Callable<Integer> {
       Duration timeout,
       boolean exitOnPartial,
       List<String> skills,
-      OutputSchemaSpec outputSchema) {
+      OutputSchemaSpec outputSchema,
+      List<String> imagePaths) {
     if (agent == null || agent.isBlank()) {
       return StageA.error(
           format, agent, new SingleRunError(SingleRunError.INVALID_ARGUMENT, "必须指定 --agent"));
     }
-    if (stdin == (message != null)) {
+    // 纯图消息（--image 且无文字）允许既不给 --message 也不给 --stdin。
+    boolean hasImages = imagePaths != null && !imagePaths.isEmpty();
+    if (!hasImages && stdin == (message != null)) {
+      return StageA.error(
+          format,
+          agent,
+          new SingleRunError(SingleRunError.INVALID_ARGUMENT, "必须且只能指定 --message 或 --stdin 之一"));
+    }
+    if (hasImages && stdin && message != null) {
       return StageA.error(
           format,
           agent,
@@ -667,6 +908,10 @@ public class RunCommand implements Callable<Integer> {
         return StageA.error(
             format, agent, new SingleRunError(SingleRunError.INVALID_ARGUMENT, "读取标准输入失败"));
       }
+    }
+    if (text == null) {
+      // 纯图消息：正文按空串处理（与 Web 侧 requireMessageOrMedia 同口径）。
+      text = "";
     }
     SingleRunRequest request =
         new SingleRunRequest(
@@ -683,7 +928,10 @@ public class RunCommand implements Callable<Integer> {
             exitOnPartial ? Boolean.TRUE : null);
     SingleRunError inputError = request.stageOneInputError();
     if (inputError != null) {
-      return StageA.error(format, agent, inputError);
+      // 纯图消息的空正文是合法的：只有"无图且正文为空"才按 EMPTY_INPUT 拒绝（stageOneInputError 已覆盖无图场景）。
+      if (!(hasImages && inputError.code().equals(SingleRunError.EMPTY_INPUT))) {
+        return StageA.error(format, agent, inputError);
+      }
     }
     return new StageA(
         format,
@@ -694,7 +942,8 @@ public class RunCommand implements Callable<Integer> {
         false,
         null,
         SkillSelection.normalize(skills).skills(),
-        outputSchema);
+        outputSchema,
+        imagePaths);
   }
 
   /** 恢复分支的阶段 A 校验：只拦参数组合错误，不去碰存储（拒绝留给阶段 B）。 */
@@ -791,10 +1040,39 @@ public class RunCommand implements Callable<Integer> {
       boolean resume,
       String resumeRunId,
       List<String> skills,
-      OutputSchemaSpec outputSchema) {
+      OutputSchemaSpec outputSchema,
+      List<String> images) {
+
+    StageA {
+      images = images == null ? List.of() : List.copyOf(images);
+    }
+
+    /** 既有 9 参兼容构造：不带图片。 */
+    StageA(
+        SingleRunOutputFormat format,
+        String agent,
+        String message,
+        Duration timeout,
+        SingleRunError error,
+        boolean resume,
+        String resumeRunId,
+        List<String> skills,
+        OutputSchemaSpec outputSchema) {
+      this(
+          format,
+          agent,
+          message,
+          timeout,
+          error,
+          resume,
+          resumeRunId,
+          skills,
+          outputSchema,
+          List.of());
+    }
 
     private static StageA error(SingleRunOutputFormat format, String agent, SingleRunError error) {
-      return new StageA(format, agent, null, null, error, false, null, List.of(), null);
+      return new StageA(format, agent, null, null, error, false, null, List.of(), null, List.of());
     }
   }
 

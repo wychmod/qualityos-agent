@@ -62,7 +62,11 @@ public class ProviderConfiguration {
       ToolSchemaAdapter toolSchemaAdapter,
       LlmCallAuditor llmCallAuditor,
       ModelCapabilityRegistry modelCapabilityRegistry,
-      ProviderErrorClassifier providerErrorClassifier) {
+      ProviderErrorClassifier providerErrorClassifier,
+      // PRD-Q04：受管媒体读取口。用 ObjectProvider 可选注入——只跑 provider 的轻量切片没有媒体装配，
+      // 此时含图消息降级为占位文本而不是启动失败。
+      org.springframework.beans.factory.ObjectProvider<com.qualityos.core.media.MediaStore>
+          mediaStore) {
     providersProperties.validate();
     Map<String, ChatModel> models = new ProviderChatModelFactory().build(providersProperties);
     return new SpringAiProviderServiceImpl(
@@ -71,7 +75,8 @@ public class ProviderConfiguration {
         toolSchemaAdapter,
         llmCallAuditor,
         modelCapabilityRegistry,
-        providerErrorClassifier);
+        providerErrorClassifier,
+        mediaStore.getIfAvailable());
   }
 
   /** 020：显式配置 > 内置基线 > 保守兜底的能力注册表，供预算 / 流式 / 前置校验共享。 */

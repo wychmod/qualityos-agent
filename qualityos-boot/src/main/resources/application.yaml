@@ -115,6 +115,21 @@ qualityos:
     default-project-id: ${QUALITYOS_PROJECT_DEFAULT_ID:default}
     default-env: ${QUALITYOS_PROJECT_DEFAULT_ENV:local}
 
+  # --- 多模态媒体（PRD-Q04）---
+  # 图片二进制只落 <workspace.root>/media/<projectId>/<env>/，metadata 落 media_attachments（Flyway V26）；
+  # 会话与审计 JSON 只出现 mediaId，绝不出现 Base64。
+  # multipart 层上限是 25MB（见 spring.servlet.multipart），因此 max-bytes 与 25MB 之间的载荷会由
+  # MediaSecurityValidator 明确 400，而不是被容器提前截断成难以诊断的失败。
+  media:
+    max-bytes: ${QUALITYOS_MEDIA_MAX_BYTES:5242880}
+    max-images-per-request: ${QUALITYOS_MEDIA_MAX_IMAGES_PER_REQUEST:8}
+    # 历史里保留原图的最近轮数；更早轮次的图降级为 [image omitted: mediaId=...]
+    retain-recent-image-turns: ${QUALITYOS_MEDIA_RETAIN_RECENT_IMAGE_TURNS:2}
+    tokens:
+      low: ${QUALITYOS_MEDIA_TOKENS_LOW:85}
+      auto: ${QUALITYOS_MEDIA_TOKENS_AUTO:512}
+      high: ${QUALITYOS_MEDIA_TOKENS_HIGH:1024}
+
   # --- 提示词时区 ---
   # 提示词里「当前时间」所用时区（IANA 名，如 Asia/Shanghai）。
   # 留空 = 回落 JVM 默认时区；容器常为 UTC，与定时任务用的 profile.zone 错位时

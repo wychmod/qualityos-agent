@@ -59,11 +59,36 @@ export interface ApiEnvelope<T> {
 
 export type MessageRole = 'USER' | 'ASSISTANT' | 'TOOL'
 
+/**
+ * PRD-Q04：会话消息里的一条受管附件引用（后端 `MediaRefView`）。只有轻量元数据，
+ * 缩略图由 `api/media.ts` 的 `fetchMediaObjectUrl` 带凭据取回。
+ */
+export interface MediaRefView {
+  mediaId: string
+  mimeType: string
+  sizeBytes: number
+  altText: string
+}
+
 export interface SessionMessage {
   role: MessageRole
   content: string | null
   toolName: string | null
   success: boolean | null
+  /** PRD-Q04：用户附图或工具截图；空表 / 缺省表示无图。 */
+  attachments?: MediaRefView[]
+}
+
+/** PRD-Q04：上传成功后的受管媒体元数据（后端 `MediaView`）。 */
+export interface MediaView {
+  mediaId: string
+  mimeType: string
+  sizeBytes: number
+  sha256: string
+  projectId: string
+  env: string
+  detailLevel: string
+  altText: string
 }
 
 export interface SessionView {

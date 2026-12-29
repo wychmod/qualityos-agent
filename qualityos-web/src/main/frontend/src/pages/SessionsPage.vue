@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, ref, shallowRef, watch } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import AppIcon from '../components/AppIcon.vue'
 import ConfirmDialog from '../components/ConfirmDialog.vue'
@@ -18,6 +18,7 @@ import RunProgressPanel, {
 } from '../components/RunProgressPanel.vue'
 import SessionTodoPanel from '../components/SessionTodoPanel.vue'
 import { ApiError, bearerToken, normalizeError } from '../api/client'
+import { fetchMediaObjectUrl, localPreviewUrl, uploadMedia } from '../api/media'
 import {
   archiveSession,
   cancelRun,
@@ -35,6 +36,8 @@ import { refreshTick } from '../composables/useRefreshSignal'
 import { useRunInteractions } from '../composables/useRunInteractions'
 import { openDiagnostics, pushToast, reportError } from '../composables/useUiFeedback'
 import type {
+  MediaRefView,
+  MediaView,
   RunEvent,
   RunSummaryView,
   SessionMessage,
@@ -94,6 +97,22 @@ const creating = ref(false)
 const createError = shallowRef<ApiError | null>(null)
 const createNotice = ref('')
 
+/** PRD-Q04：待发送的附图（已上传为受管附件，只持有元数据与本地预览 URL）。 */
+interface PendingImage {
+  mediaId: string
+  mimeType: string
+  sizeBytes: number
+  previewUrl: string
+}
+
+const pendingImages = ref<PendingImage[]>([])
+const uploadingImages = ref(false)
+const imageError = shallowRef<string | null>(null)
+/** 历史上已加载的缩略图（mediaId → object URL）；会话切换与卸载时统一 revoke。 */
+const historyThumbs = ref<Record<string, string>>({})
+/** 会话切换代次：异步取图回来时若已切换，丢弃结果并 revoke，避免把旧会话的图挂到新会话上。 */
+let sessionEpoch = 0
+
 const messageDraft = ref('')
 const interactiveEnabled = ref(false)
 const sending = ref(false)
@@ -148,12 +167,14 @@ const waitingForInteraction = computed(
 const messages = computed(() => currentSession.value?.messages ?? [])
 const charCount = computed(() => messageDraft.value.length)
 const overLimit = computed(() => charCount.value > MAX_MESSAGE_CHARS)
+// PRD-Q04：纯图消息（无文字但有图）也应可发送，与后端 ApiConstraints.requireMessageOrMedia 同口径。
 const canSend = computed(
   () =>
     Boolean(currentSession.value) &&
     !sending.value &&
     !waitingForInteraction.value &&
-    messageDraft.value.trim().length > 0 &&
+    !uploadingImages.value &&
+    (messageDraft.value.trim().length > 0 || pendingImages.value.length > 0) &&
     !overLimit.value,
 )
 
@@ -354,12 +375,17 @@ async function openById(rawId: string = sessionInput.value): Promise<void> {
   resetLiveProgress()
   // FR-004：先清空上一会话的清单（并作废在途请求），再按新会话加载。
   clearTodos()
+  // PRD-Q04：切会话即释放上一会话的图片内存（待发送预览与历史缩略图），并作废在途取图。
+  sessionEpoch += 1
+  clearPendingImages()
+  releaseHistoryThumbs()
 
   try {
     const session = await getSession(id)
     currentSession.value = session
     messageDraft.value = ''
     rememberSession(session.id)
+    loadHistoryThumbs()
     void router.replace({ name: 'sessions', query: { id: session.id } })
     await scrollTimelineToBottom()
     await Promise.all([restoreWaitingForSession(session.id), loadTodos(session.id)])
@@ -382,6 +408,7 @@ async function refreshCurrentSession(silent = false): Promise<boolean> {
     currentSession.value = session
     rememberSession(session.id)
     await scrollTimelineToBottom()
+    loadHistoryThumbs()
     // 手动刷新与刷新信号都要带上清单；清单失败不推翻会话刷新本身的结论。
     await loadTodos(id, silent)
     if (!silent) pushToast(t('会话已刷新'), 'success')
@@ -413,11 +440,15 @@ async function createSessionAndOpen(): Promise<void> {
 
     resetLiveProgress()
     clearTodos()
+    sessionEpoch += 1
+    clearPendingImages()
+    releaseHistoryThumbs()
     currentSession.value = session
     sessionError.value = null
     sessionInput.value = session.id
     messageDraft.value = ''
     rememberSession(session.id)
+    loadHistoryThumbs()
     createNotice.value = reused
       ? t('已复用既有会话，载入 {count} 条历史。', { count: session.messages.length })
       : t('会话已创建并打开。')
@@ -438,9 +469,153 @@ async function createSessionAndOpen(): Promise<void> {
   }
 }
 
+/** 图片数量上限：与后端 qualityos.media.max-images-per-request 缺省值一致。 */
+const MAX_IMAGES = 8
+/** 单图体积上限：与后端 qualityos.media.max-bytes 缺省值一致。 */
+const MAX_IMAGE_BYTES = 5 * 1024 * 1024
+const ACCEPTED_IMAGE_TYPES = ['image/png', 'image/jpeg', 'image/webp']
+
+/** 释放一张待发送图片的本地预览 URL。 */
+function releasePending(image: PendingImage): void {
+  URL.revokeObjectURL(image.previewUrl)
+}
+
+/** 清空待发送图片并释放全部预览 URL。 */
+function clearPendingImages(): void {
+  pendingImages.value.forEach(releasePending)
+  pendingImages.value = []
+  imageError.value = null
+}
+
+/** 释放当前已加载的全部历史缩略图。 */
+function releaseHistoryThumbs(): void {
+  Object.values(historyThumbs.value).forEach((url) => URL.revokeObjectURL(url))
+  historyThumbs.value = {}
+}
+
+/** 上传一批图片文件（拖拽 / 粘贴 / 选择共用），逐个校验后入库。 */
+async function addImageFiles(files: File[]): Promise<void> {
+  if (files.length === 0) return
+  imageError.value = null
+  if (!currentSession.value) {
+    imageError.value = t('请先打开一个会话再添加图片。')
+    return
+  }
+  const accepted = files.filter((file) => {
+    if (!ACCEPTED_IMAGE_TYPES.includes(file.type)) {
+      imageError.value = t('仅支持 PNG / JPEG / WebP 图片。')
+      return false
+    }
+    if (file.size > MAX_IMAGE_BYTES) {
+      imageError.value = t('单张图片不能超过 5 MiB。')
+      return false
+    }
+    return true
+  })
+  const room = MAX_IMAGES - pendingImages.value.length
+  if (accepted.length > room) {
+    imageError.value = t('单次最多附带 {count} 张图片。', { count: MAX_IMAGES })
+  }
+  const batch = accepted.slice(0, Math.max(0, room))
+  if (batch.length === 0) return
+
+  uploadingImages.value = true
+  try {
+    for (const file of batch) {
+      // 先给本地预览，上传成功后替换为受管 mediaId（预览 URL 保持不变，切会话时统一 revoke）。
+      const previewUrl = localPreviewUrl(file)
+      const uploaded: MediaView = await uploadMedia(file, { sessionId: currentSession.value.id })
+      pendingImages.value = [
+        ...pendingImages.value,
+        {
+          mediaId: uploaded.mediaId,
+          mimeType: uploaded.mimeType,
+          sizeBytes: uploaded.sizeBytes,
+          previewUrl,
+        },
+      ]
+    }
+  } catch (error) {
+    imageError.value = normalizeError(error).message
+  } finally {
+    uploadingImages.value = false
+  }
+}
+
+function onComposerPaste(event: ClipboardEvent): void {
+  const items = event.clipboardData?.items
+  if (!items) return
+  const files: File[] = []
+  for (let index = 0; index < items.length; index++) {
+    const item = items[index]
+    if (item.kind === 'file' && item.type.startsWith('image/')) {
+      const file = item.getAsFile()
+      if (file) files.push(file)
+    }
+  }
+  if (files.length > 0) {
+    event.preventDefault()
+    void addImageFiles(files)
+  }
+}
+
+function onComposerDrop(event: DragEvent): void {
+  const files = event.dataTransfer?.files
+  if (!files || files.length === 0) return
+  event.preventDefault()
+  void addImageFiles(Array.from(files))
+}
+
+function onComposerDragOver(event: DragEvent): void {
+  if (event.dataTransfer?.types.includes('Files')) {
+    event.preventDefault()
+  }
+}
+
+function onImagePickerChange(event: Event): void {
+  const input = event.target as HTMLInputElement | null
+  if (!input?.files) return
+  void addImageFiles(Array.from(input.files))
+  input.value = ''
+}
+
+/** 移除一张待发送图片。 */
+function removePendingImage(mediaId: string): void {
+  const target = pendingImages.value.find((image) => image.mediaId === mediaId)
+  if (target) releasePending(target)
+  pendingImages.value = pendingImages.value.filter((image) => image.mediaId !== mediaId)
+}
+
+/** 历史消息附件 → 缩略图 URL（带凭据取 blob；同一 mediaId 只取一次）。 */
+async function ensureHistoryThumbs(list: MediaRefView[] | undefined, epoch: number): Promise<void> {
+  if (!list || list.length === 0) return
+  for (const ref of list) {
+    if (historyThumbs.value[ref.mediaId]) continue
+    try {
+      const url = await fetchMediaObjectUrl(ref.mediaId)
+      if (epoch !== sessionEpoch) {
+        // 会话已切换：丢弃并立即 revoke，绝不把旧会话的图挂到新会话上。
+        URL.revokeObjectURL(url)
+        continue
+      }
+      historyThumbs.value = { ...historyThumbs.value, [ref.mediaId]: url }
+    } catch {
+      // 单张缩略图失败不影响会话正文渲染。
+    }
+  }
+}
+
+/** 扫描当前会话历史里全部附件并按需加载缩略图。 */
+function loadHistoryThumbs(): void {
+  const epoch = sessionEpoch
+  const refs = messages.value.flatMap((message) => message.attachments ?? [])
+  void ensureHistoryThumbs(refs, epoch)
+}
+
 async function sendMessage(): Promise<void> {
   if (!canSend.value || !currentSession.value) return
   const content = messageDraft.value
+  const mediaIds = pendingImages.value.map((image) => image.mediaId)
   const sessionId = currentSession.value.id
   sending.value = true
   sendError.value = null
@@ -450,7 +625,7 @@ async function sendMessage(): Promise<void> {
 
   try {
     if (bearerToken()) {
-      await streamInteractiveRun(sessionId, content)
+      await streamInteractiveRun(sessionId, content, mediaIds)
       if (liveStatus.value && liveStatus.value !== 'COMPLETED' && liveRunId.value) {
         const status = await getRunStatus(liveRunId.value)
         liveStatus.value = status.status
@@ -464,9 +639,10 @@ async function sendMessage(): Promise<void> {
         }
       }
     } else {
-      await sendSessionMessage(sessionId, content)
+      await sendSessionMessage(sessionId, content, mediaIds)
     }
     messageDraft.value = ''
+    clearPendingImages()
     // 041：刷新成功且历史里确实有本次回答，才把正文交给历史渲染——只判刷新成功不够，
     // 刷新可能返回 200 但本次回答因保存失败还没落库，那时收起面板会彻底弄丢正文。
     const refreshed = await refreshCurrentSession(true)
@@ -490,10 +666,17 @@ async function sendMessage(): Promise<void> {
 }
 
 /** 按勾选开关发起。显式交互在本地模式返回 403 时回退一次非交互运行。 */
-async function streamInteractiveRun(sessionId: string, content: string): Promise<void> {
+async function streamInteractiveRun(
+  sessionId: string,
+  content: string,
+  mediaIds: string[] = [],
+): Promise<void> {
   const interactive = interactiveEnabled.value
   try {
-    await streamSessionRun(sessionId, content, applyLiveEvent, undefined, { interactive })
+    await streamSessionRun(sessionId, content, applyLiveEvent, undefined, {
+      interactive,
+      mediaIds,
+    })
   } catch (error) {
     const apiError = normalizeError(error)
     if (!interactive || apiError.httpStatus !== 403) {
@@ -790,6 +973,10 @@ function clearSessionView(): void {
   sendError.value = null
   resetLiveProgress()
   clearTodos()
+  // PRD-Q04：清空会话即释放全部图片内存（待发送预览 + 历史缩略图）。
+  sessionEpoch += 1
+  clearPendingImages()
+  releaseHistoryThumbs()
   void router.replace({ name: 'sessions' })
 }
 
@@ -851,6 +1038,13 @@ watch(refreshTick, async () => {
   if (currentSession.value && !sending.value) {
     await refreshCurrentSession(true)
   }
+})
+
+// PRD-Q04：组件卸载时释放全部 object URL，否则每次进出会话页都会泄漏图片内存。
+onUnmounted(() => {
+  sessionEpoch += 1
+  clearPendingImages()
+  releaseHistoryThumbs()
 })
 
 onMounted(async () => {
@@ -1278,6 +1472,21 @@ onMounted(async () => {
                 </div>
 
                 <div class="message-body">
+                  <!-- PRD-Q04：历史图片缩略图。只用 <img :src>（对象 URL），零 v-html。 -->
+                  <div v-if="(message.attachments?.length ?? 0) > 0" class="message-attachments">
+                    <template v-for="ref in message.attachments" :key="ref.mediaId">
+                      <img
+                        v-if="historyThumbs[ref.mediaId]"
+                        :src="historyThumbs[ref.mediaId]"
+                        :alt="ref.altText || t('图片附件')"
+                        class="message-attachment"
+                        loading="lazy"
+                      />
+                      <span v-else class="message-attachment message-attachment--pending">
+                        {{ t('图片加载中…') }}
+                      </span>
+                    </template>
+                  </div>
                   <template v-if="message.role !== 'TOOL'">
                     <!-- 只有助手回复走 Markdown；用户消息保持纯文本 -->
                     <div
@@ -1315,24 +1524,52 @@ onMounted(async () => {
             </div>
           </div>
 
-          <footer class="session-composer">
+          <footer
+            class="session-composer"
+            @dragover="onComposerDragOver"
+            @drop="onComposerDrop"
+          >
             <div class="composer-head">
               <label class="form-label" for="session-message-input">{{ t('发送消息') }}</label>
               <span class="char-count mono" :class="{ 'char-count--over': overLimit }">
                 {{ charCount.toLocaleString('zh-CN') }} / {{ MAX_MESSAGE_CHARS.toLocaleString('zh-CN') }}
               </span>
             </div>
+            <div v-if="pendingImages.length > 0 || uploadingImages" class="media-strip">
+              <div
+                v-for="image in pendingImages"
+                :key="image.mediaId"
+                class="media-thumb"
+              >
+                <img :src="image.previewUrl" :alt="t('待发送图片预览')" />
+                <button
+                  type="button"
+                  class="media-thumb__remove"
+                  :aria-label="t('移除图片')"
+                  @click="removePendingImage(image.mediaId)"
+                >
+                  ×
+                </button>
+              </div>
+              <span v-if="uploadingImages" class="media-strip__status">{{ t('图片上传中…') }}</span>
+            </div>
+            <p v-if="imageError" class="field-error">{{ imageError }}</p>
             <textarea
               id="session-message-input"
               ref="messageField"
               v-model="messageDraft"
               class="textarea composer-input"
-              :placeholder="t('输入要发送给 Agent 的消息…')"
+              :placeholder="t('输入要发送给 Agent 的消息…（可拖拽或粘贴截图）')"
               :disabled="sending"
               :aria-invalid="overLimit"
               aria-describedby="message-limit-help"
               @keydown="handleComposerKeydown"
+              @paste="onComposerPaste"
             />
+            <label class="media-picker">
+              <input type="file" accept="image/png,image/jpeg,image/webp" multiple @change="onImagePickerChange" />
+              <span>{{ t('添加图片（PNG / JPEG / WebP，≤ 5 MiB，最多 8 张）') }}</span>
+            </label>
             <p v-if="overLimit" class="field-error">
               {{ t('消息超过 32,768 字符上限，请删减后再发送。') }}
             </p>
@@ -1820,6 +2057,80 @@ onMounted(async () => {
 
 .message-row:last-child {
   border-bottom: 0;
+}
+
+.media-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  margin-bottom: 8px;
+}
+
+.media-strip__status {
+  font-size: 12px;
+  opacity: 0.75;
+}
+
+.media-thumb {
+  position: relative;
+  width: 72px;
+  height: 72px;
+  border-radius: 6px;
+  overflow: hidden;
+  border: 1px solid rgba(0, 0, 0, 0.08);
+}
+
+.media-thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.media-thumb__remove {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  width: 18px;
+  height: 18px;
+  border: none;
+  border-radius: 50%;
+  background: rgba(0, 0, 0, 0.6);
+  color: #fff;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.media-picker {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin: 6px 0;
+  font-size: 12px;
+  opacity: 0.8;
+  cursor: pointer;
+}
+
+.message-attachments {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+
+.message-attachment {
+  max-width: 240px;
+  max-height: 180px;
+  border-radius: 6px;
+  border: 1px solid rgba(0, 0, 0, 0.08);
+}
+
+.message-attachment--pending {
+  display: inline-flex;
+  align-items: center;
+  padding: 6px 10px;
+  font-size: 12px;
+  opacity: 0.7;
 }
 
 .message-role {
