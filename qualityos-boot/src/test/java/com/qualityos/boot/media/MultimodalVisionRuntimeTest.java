@@ -24,6 +24,8 @@ import com.qualityos.provider.ProvidersProperties;
 import com.qualityos.provider.SpringAiMessageMapper;
 import com.qualityos.provider.SpringAiProviderServiceImpl;
 import com.qualityos.provider.ToolSchemaAdapter;
+import com.qualityos.storage.JpaSessionManager;
+import com.qualityos.storage.SessionRepository;
 import com.sun.net.httpserver.HttpServer;
 import java.io.IOException;
 import java.io.InputStream;
@@ -33,7 +35,6 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.sql.Connection;
 import java.sql.ResultSet;
-import java.sql.Statement;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
@@ -63,7 +64,7 @@ import org.springframework.test.context.DynamicPropertySource;
  *       {@code CONTEXT_BUDGET_EXCEEDED}。
  * </ul>
  *
- * <p>用真 SQLite（V1–V26 全量迁移）与本地 {@link HttpServer} 协议桩：断言的是「上游实际收到的 JSON」与「库里实际写下的 JSON」，不是 mock
+ * <p>用真 SQLite（V1–V27 全量迁移）与本地 {@link HttpServer} 协议桩：断言的是「上游实际收到的 JSON」与「库里实际写下的 JSON」，不是 mock
  * 的调用参数。
  */
 @SpringBootTest(classes = q04support.Q04MediaTestApplication.class)
@@ -106,6 +107,7 @@ class MultimodalVisionRuntimeTest {
 
   @Autowired private MediaStore mediaStore;
   @Autowired private DataSource dataSource;
+  @Autowired private SessionRepository sessionRepository;
 
   private HttpServer server;
   private final AtomicInteger upstreamCalls = new AtomicInteger();
@@ -212,7 +214,13 @@ class MultimodalVisionRuntimeTest {
     // ③ 数据库：会话与审计 JSON 里只有 mediaId，没有任何 Base64。
     Session session = new Session("s-q0402", "vision-agent", "web", "alice");
     session.appendUserMessage("看这张截图", List.of(storedImagePart(mediaId)));
-    String persisted = serializeMessages(session);
+    String inMemory = serializeMessages(session);
+    assertThat(inMemory).contains(mediaId).doesNotContain(base64);
+
+    // 真实落库：经 JpaSessionManager 写入 sessions.messages_json 后直接从 SQLite 读回断言。
+    JpaSessionManager sessionManager = new JpaSessionManager(sessionRepository);
+    sessionManager.save(session);
+    String persisted = readPersistedMessages(session.id());
     assertThat(persisted).contains(mediaId);
     assertThat(persisted).doesNotContain(base64);
     assertThat(persisted).doesNotContain("data:image/png;base64,");
@@ -283,6 +291,47 @@ class MultimodalVisionRuntimeTest {
                 assertThat(((BudgetExceededException) error).breakdown().overflowTokens())
                     .isGreaterThan(0));
     assertThat(upstreamCalls.get()).isZero();
+  }
+
+  @Test
+  @DisplayName("TC-Q04-05：较早工具截图的附件降级为占位、不拆 HistoryUnit，且不残留 ImagePart")
+  void olderToolAttachmentDegradesWithoutBreakingPairing() {
+    String mediaId = savePng();
+    com.qualityos.core.media.MediaAttachment attachment = mediaStore.find(mediaId).orElseThrow();
+    Session session = new Session("s-q0405-tool", "vision-agent", "web", "alice");
+    session.appendUserMessage("先截个图");
+    session.appendAssistantMessage(
+        new ProviderResponse(
+            null,
+            List.of(
+                new com.qualityos.core.provider.ToolCallRequest(
+                    "call-shot", "browser_take_screenshot", "{}")),
+            null,
+            com.qualityos.core.provider.FinishReason.TOOL_CALLS));
+    session.appendToolResult(
+        "call-shot",
+        "browser_take_screenshot",
+        com.qualityos.core.tool.ToolResult.success(
+            "[image attached: mediaId=" + mediaId + "]", List.of(attachment)));
+    session.appendAssistantMessage(
+        new ProviderResponse(
+            "旧结论", List.of(), null, com.qualityos.core.provider.FinishReason.STOP));
+    session.appendUserMessage("现在问别的");
+
+    // retainRecentImageTurns=0：历史单元里的工具截图也必须降级为文本占位。
+    PromptBuildResult built = promptBuilder(0).buildWithBudget(session, visionProfile());
+    List<ChatMessage> messages = built.request().messages();
+    boolean keepsImagePart =
+        messages.stream()
+            .flatMap(message -> message.parts().stream())
+            .anyMatch(part -> part instanceof ImagePart image && image.mediaId().equals(mediaId));
+    assertThat(keepsImagePart).as("降级后不得再保留原图 ImagePart").isFalse();
+    String allContent =
+        messages.stream()
+            .map(ChatMessage::content)
+            .reduce("", (left, right) -> left + "\n" + right);
+    assertThat(allContent).contains("[image omitted: mediaId=" + mediaId + "]");
+    assertPairingIntact(messages);
   }
 
   // ---------- 装置 ----------
@@ -432,14 +481,15 @@ class MultimodalVisionRuntimeTest {
   }
 
   /** 直接读库里真实写入的 JSON（验证「落盘形态」而不只是内存对象）。 */
-  @SuppressWarnings("unused")
   private String readPersistedMessages(String sessionId) throws Exception {
     try (Connection connection = dataSource.getConnection();
-        Statement statement = connection.createStatement();
-        ResultSet rows =
-            statement.executeQuery(
-                "SELECT messages_json FROM sessions WHERE session_id = '" + sessionId + "'")) {
-      return rows.next() ? rows.getString(1) : "";
+        java.sql.PreparedStatement statement =
+            connection.prepareStatement(
+                "SELECT messages_json FROM sessions WHERE session_id = ?")) {
+      statement.setString(1, sessionId);
+      try (ResultSet rows = statement.executeQuery()) {
+        return rows.next() ? rows.getString(1) : "";
+      }
     }
   }
 
