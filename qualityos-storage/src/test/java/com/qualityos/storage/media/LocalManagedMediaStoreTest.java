@@ -35,7 +35,7 @@ import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 
 /**
- * PRD-Q04 / T005：V26 双轨迁移与 {@link LocalManagedMediaStore} 的存储契约。
+ * PRD-Q04 / T005：V26 + V27 双轨迁移与 {@link LocalManagedMediaStore} 的存储契约。
  *
  * <p>钉住四件事：
  *
@@ -103,6 +103,8 @@ class LocalManagedMediaStoreTest {
             "size_bytes",
             "sha256",
             "storage_key",
+            "detail_level",
+            "alt_text",
             "created_at");
     assertThat(columnTypeOf(dataSource, "media_attachments", "created_at"))
         .as("SQLite 档时间列必须是 INTEGER 毫秒")
@@ -127,6 +129,35 @@ class LocalManagedMediaStoreTest {
         .contains("idx_media_attachments_run");
     // 铁律：时间列禁止用 BIGINT 存时间戳。
     assertThat(sql).doesNotContain("created_at         BIGINT");
+
+    String v27 = readMigration("/db/migration/postgresql/V27__media_attachment_detail_alt.sql");
+    assertThat(v27)
+        .contains("detail_level")
+        .contains("alt_text")
+        .contains("VARCHAR(16)")
+        .contains("VARCHAR(512)");
+  }
+
+  @Test
+  @DisplayName("V27：detailLevel / altText 随附件持久化并在引用时回填")
+  void detailLevelAndAltTextRoundTrip() {
+    MediaAttachment saved =
+        store.save(
+            new MediaStore.SaveCommand(
+                VALID_PNG, "image/png", "order", "fat", null, null, "alice", "HIGH", "登录按钮截图"));
+
+    assertThat(saved.detailLevel()).isEqualTo("high");
+    assertThat(saved.altText()).isEqualTo("登录按钮截图");
+    MediaAttachment reloaded = store.find(saved.mediaId()).orElseThrow();
+    assertThat(reloaded.detailLevel()).isEqualTo("high");
+    assertThat(reloaded.altText()).isEqualTo("登录按钮截图");
+    assertThat(reloaded.toImagePart().detailLevel()).isEqualTo("high");
+    assertThat(reloaded.toImagePart().altText()).isEqualTo("登录按钮截图");
+
+    // 旧行 / 未指定时回落 auto 与空串。
+    MediaAttachment defaults = store.save(command(VALID_PNG, "image/png"));
+    assertThat(defaults.detailLevel()).isEqualTo("auto");
+    assertThat(defaults.altText()).isEmpty();
   }
 
   @Test

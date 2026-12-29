@@ -56,6 +56,12 @@ public class MediaAttachmentEntity implements Persistable<String> {
   @Column(name = "storage_key", nullable = false, length = 512)
   private String storageKey;
 
+  @Column(name = "detail_level", nullable = false, length = 16)
+  private String detailLevel;
+
+  @Column(name = "alt_text", nullable = false, length = 512)
+  private String altText;
+
   @Column(name = "created_at", nullable = false)
   private Instant createdAt;
 
@@ -75,6 +81,8 @@ public class MediaAttachmentEntity implements Persistable<String> {
     entity.sizeBytes = attachment.sizeBytes();
     entity.sha256 = attachment.sha256();
     entity.storageKey = attachment.storageKey();
+    entity.detailLevel = attachment.detailLevel();
+    entity.altText = attachment.altText();
     entity.createdAt = attachment.createdAt();
     return entity;
   }
@@ -113,6 +121,8 @@ public class MediaAttachmentEntity implements Persistable<String> {
         sizeBytes,
         sha256,
         storageKey,
+        detailLevel,
+        altText,
         createdAt);
   }
 
@@ -154,6 +164,14 @@ public class MediaAttachmentEntity implements Persistable<String> {
 
   public String getStorageKey() {
     return storageKey;
+  }
+
+  public String getDetailLevel() {
+    return detailLevel;
+  }
+
+  public String getAltText() {
+    return altText;
   }
 
   public Instant getCreatedAt() {

@@ -425,7 +425,7 @@ public class RunCommand implements Callable<Integer> {
                     null,
                     null,
                     System.getProperty("user.name", "unknown")));
-        parts.add(attachment.toImagePart(com.qualityos.core.media.ImagePart.DETAIL_AUTO, ""));
+        parts.add(attachment.toImagePart());
       }
       return List.copyOf(parts);
     }

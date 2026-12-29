@@ -401,7 +401,10 @@ public class SessionApiController {
     for (com.qualityos.core.media.MediaAttachment attachment : message.attachments()) {
       attachments.add(
           new com.qualityos.web.api.dto.MediaRefView(
-              attachment.mediaId(), attachment.mimeType(), attachment.sizeBytes(), ""));
+              attachment.mediaId(),
+              attachment.mimeType(),
+              attachment.sizeBytes(),
+              attachment.altText()));
     }
     return new MessageView(
         message.role().name(),

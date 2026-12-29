@@ -106,6 +106,8 @@ public final class LocalManagedMediaStore implements MediaStore {
             bytes.length,
             sha256,
             storageKey,
+            command.detailLevel(),
+            command.altText(),
             Instant.now(clock));
     Path target = writeToDisk(storageKey, bytes);
     persist(attachment, target);
