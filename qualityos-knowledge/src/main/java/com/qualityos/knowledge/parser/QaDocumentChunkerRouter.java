@@ -85,9 +85,12 @@ public final class QaDocumentChunkerRouter {
     if (chunks.isEmpty()) {
       throw new KnowledgeException(KnowledgeErrorCode.INVALID_REQUEST, "Markdown 没有可索引的正文");
     }
+    List<Integer> endLines =
+        chunks.stream().map(com.qualityos.core.knowledge.KnowledgeChunk::endLine).toList();
+    java.util.Map<Integer, String> sections = PrdBreadcrumbs.pathsForLines(content, endLines);
     List<QaPreparedChunk> prepared = new ArrayList<>(chunks.size());
     for (com.qualityos.core.knowledge.KnowledgeChunk chunk : chunks) {
-      String section = PrdBreadcrumbs.pathThrough(content, chunk.endLine());
+      String section = sections.getOrDefault(chunk.endLine(), "");
       if (section.isBlank()) {
         section = chunk.headingPath();
       }

@@ -5,10 +5,12 @@ import com.qualityos.core.knowledge.KnowledgeException;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
-/** 按完整 {@code CREATE TABLE} 切分。注释和字符串里的分号不会截断语句。 */
+/** 按完整 {@code CREATE TABLE} 切分。注释和字符串里的分号不会截断语句；行号随扫描增量维护。 */
 public final class SqlDdlParser {
 
   private static final String CREATE = "CREATE";
@@ -16,6 +18,7 @@ public final class SqlDdlParser {
   private static final String IF_WORD = "IF";
   private static final String NOT_WORD = "NOT";
   private static final String EXISTS_WORD = "EXISTS";
+  private static final String CONSTRAINT = "CONSTRAINT";
   private static final String PRIMARY = "PRIMARY";
   private static final String FOREIGN = "FOREIGN";
   private static final String KEY = "KEY";
@@ -36,18 +39,12 @@ public final class SqlDdlParser {
       throw new KnowledgeException(KnowledgeErrorCode.DOCUMENT_TOO_LARGE, "文档超过 5 MiB 上限");
     }
     List<QaPreparedChunk> chunks = new ArrayList<>();
-    int cursor = 0;
-    for (String statement : statements(content)) {
-      int at = content.indexOf(statement, cursor);
-      if (at < 0) {
-        at = cursor;
-      }
-      cursor = at + statement.length();
-      List<String> words = tokens(statement);
+    for (StatementSegment segment : statements(content)) {
+      List<String> words = tokens(segment.text());
       if (!isCreateTable(words)) {
         continue;
       }
-      chunks.add(toChunk(content, statement, at, words));
+      chunks.add(toChunk(segment.text(), segment.startLine(), words));
     }
     if (chunks.isEmpty()) {
       throw new KnowledgeException(KnowledgeErrorCode.INVALID_REQUEST, "SQL 没有 CREATE TABLE");
@@ -55,14 +52,12 @@ public final class SqlDdlParser {
     return List.copyOf(chunks);
   }
 
-  private static QaPreparedChunk toChunk(
-      String content, String statement, int offset, List<String> words) {
+  private static QaPreparedChunk toChunk(String statement, int startLine, List<String> words) {
     String table = tableName(words);
     Map<String, Object> meta = new LinkedHashMap<>();
     meta.put("tableName", table);
     meta.put("primaryKeys", primaryKeys(words));
     meta.put("foreignKeys", foreignKeys(words));
-    int startLine = lineNumber(content, offset);
     int endLine = startLine + newlineCount(statement);
     String body = statement.trim();
     return new QaPreparedChunk(body, table, startLine, endLine, BoundedYaml.write(meta));
@@ -88,32 +83,71 @@ public final class SqlDdlParser {
     return unquote(words.get(index));
   }
 
+  /** 支持任意列类型（VARCHAR(255)/BIGINT/JSON/UUID/DECIMAL(10,2) 等）的列级与表级主键。 */
   private static List<String> primaryKeys(List<String> words) {
-    List<String> names = new ArrayList<>();
-    for (int index = 0; index < words.size(); index++) {
-      if (!keyword(words, index, PRIMARY) || !keyword(words, index + 1, KEY)) {
+    Set<String> names = new LinkedHashSet<>();
+    for (List<String> segment : columnSegments(words)) {
+      if (segment.isEmpty()) {
         continue;
       }
-      if (OPEN.equals(token(words, index + 2))) {
-        names.addAll(namesUntilClose(words, index + MIN_CREATE_WORDS));
-      } else {
-        addColumnKey(names, words, index);
+      boolean hasConstraintKeyword = keyword(segment, 0, CONSTRAINT);
+      for (int index = 0; index + 1 < segment.size(); index++) {
+        if (!keyword(segment, index, PRIMARY) || !keyword(segment, index + 1, KEY)) {
+          continue;
+        }
+        if (OPEN.equals(token(segment, index + 2))) {
+          names.addAll(namesUntilClose(segment, index + 2));
+        } else if (!hasConstraintKeyword) {
+          names.add(unquote(segment.get(0)));
+        }
+        break;
       }
     }
     return List.copyOf(names);
   }
 
-  private static void addColumnKey(List<String> names, List<String> words, int primaryIndex) {
-    for (int index = primaryIndex - 1; index >= 0; index--) {
-      String token = words.get(index);
-      if (OPEN.equals(token) || COMMA.equals(token) || CLOSE.equals(token)) {
-        return;
-      }
-      if (!isTypeWord(token)) {
-        names.add(unquote(token));
-        return;
+  private static List<List<String>> columnSegments(List<String> words) {
+    int open = -1;
+    for (int index = 0; index < words.size(); index++) {
+      if (OPEN.equals(words.get(index))) {
+        open = index;
+        break;
       }
     }
+    if (open < 0) {
+      return List.of();
+    }
+    List<List<String>> segments = new ArrayList<>();
+    List<String> current = new ArrayList<>();
+    int depth = 0;
+    for (int index = open + 1; index < words.size(); index++) {
+      String token = words.get(index);
+      if (OPEN.equals(token)) {
+        depth++;
+        current.add(token);
+        continue;
+      }
+      if (CLOSE.equals(token)) {
+        if (depth == 0) {
+          if (!current.isEmpty()) {
+            segments.add(List.copyOf(current));
+          }
+          break;
+        }
+        depth--;
+        current.add(token);
+        continue;
+      }
+      if (COMMA.equals(token) && depth == 0) {
+        if (!current.isEmpty()) {
+          segments.add(List.copyOf(current));
+          current.clear();
+        }
+        continue;
+      }
+      current.add(token);
+    }
+    return segments;
   }
 
   private static List<Map<String, Object>> foreignKeys(List<String> words) {
@@ -173,22 +207,8 @@ public final class SqlDdlParser {
         || AsciiCase.same(token, KEY)
         || AsciiCase.same(token, REFERENCES)
         || AsciiCase.same(token, CREATE)
-        || AsciiCase.same(token, TABLE);
-  }
-
-  private static boolean isTypeWord(String token) {
-    String upper = AsciiCase.upper(token);
-    return "INTEGER".equals(upper)
-        || "INT".equals(upper)
-        || "TEXT".equals(upper)
-        || "BLOB".equals(upper)
-        || "REAL".equals(upper)
-        || "NUMERIC".equals(upper)
-        || "BOOLEAN".equals(upper)
-        || "DATE".equals(upper)
-        || "TIMESTAMP".equals(upper)
-        || "VARCHAR".equals(upper)
-        || "CHAR".equals(upper);
+        || AsciiCase.same(token, TABLE)
+        || AsciiCase.same(token, CONSTRAINT);
   }
 
   private static boolean keyword(List<String> words, int index, String expected) {
@@ -216,40 +236,64 @@ public final class SqlDdlParser {
     return token;
   }
 
-  private static List<String> statements(String content) {
-    List<String> result = new ArrayList<>();
+  private static List<StatementSegment> statements(String content) {
+    List<StatementSegment> result = new ArrayList<>();
     StringBuilder current = new StringBuilder();
     int depth = 0;
     int index = 0;
+    int line = 1;
+    int startLine = 1;
+    boolean started = false;
     while (index < content.length()) {
       char currentChar = content.charAt(index);
       if (currentChar == '-' && nextIs(content, index, '-')) {
-        index = appendUntil(content, current, index, lineEnd(content, index));
+        int to = lineEnd(content, index);
+        appendRange(content, current, index, to);
+        line += newlineCount(content, index, to);
+        index = to;
         continue;
       }
       if (currentChar == '/' && nextIs(content, index, '*')) {
-        index = appendUntil(content, current, index, blockEnd(content, index));
+        int to = blockEnd(content, index);
+        appendRange(content, current, index, to);
+        line += newlineCount(content, index, to);
+        index = to;
         continue;
       }
       if (currentChar == '\'' || currentChar == '"' || currentChar == '`') {
-        index = appendUntil(content, current, index, quotedEnd(content, index, currentChar));
+        if (!started) {
+          started = true;
+          startLine = line;
+        }
+        int to = quotedEnd(content, index, currentChar);
+        appendRange(content, current, index, to);
+        line += newlineCount(content, index, to);
+        index = to;
         continue;
       }
+      if (!started && !Character.isWhitespace(currentChar)) {
+        started = true;
+        startLine = line;
+      }
+      current.append(currentChar);
       if (currentChar == '(') {
         depth++;
       }
       if (currentChar == ')') {
         depth = Math.max(0, depth - 1);
       }
-      current.append(currentChar);
+      if (currentChar == NEWLINE) {
+        line++;
+      }
       if (currentChar == ';' && depth == 0) {
-        result.add(current.toString());
+        result.add(new StatementSegment(current.toString(), startLine));
         current.setLength(0);
+        started = false;
       }
       index++;
     }
     if (!current.toString().isBlank()) {
-      result.add(current.toString());
+      result.add(new StatementSegment(current.toString(), startLine));
     }
     return result;
   }
@@ -310,9 +354,8 @@ public final class SqlDdlParser {
     return quote == '"' || quote == '\'' || quote == '`';
   }
 
-  private static int appendUntil(String content, StringBuilder current, int from, int to) {
+  private static void appendRange(String content, StringBuilder current, int from, int to) {
     current.append(content, from, to);
-    return to;
   }
 
   private static boolean nextIs(String text, int index, char expected) {
@@ -356,24 +399,19 @@ public final class SqlDdlParser {
     return text.length();
   }
 
-  private static int lineNumber(String text, int offset) {
-    int line = 1;
-    int end = Math.min(Math.max(0, offset), text.length());
-    for (int index = 0; index < end; index++) {
-      if (text.charAt(index) == '\n') {
-        line++;
-      }
-    }
-    return line;
-  }
-
-  private static int newlineCount(String text) {
+  private static int newlineCount(String text, int from, int to) {
     int lines = 0;
-    for (int index = 0; index < text.length(); index++) {
-      if (text.charAt(index) == '\n') {
+    for (int index = from; index < to; index++) {
+      if (text.charAt(index) == NEWLINE) {
         lines++;
       }
     }
     return lines;
   }
+
+  private static int newlineCount(String text) {
+    return newlineCount(text, 0, text.length());
+  }
+
+  private record StatementSegment(String text, int startLine) {}
 }
