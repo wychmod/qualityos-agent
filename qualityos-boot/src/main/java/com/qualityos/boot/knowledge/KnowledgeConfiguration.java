@@ -1,15 +1,20 @@
 package com.qualityos.boot.knowledge;
 
 import com.qualityos.core.knowledge.ChunkStore;
+import com.qualityos.core.knowledge.QaKnowledgeService;
 import com.qualityos.core.profile.ProfileRegistry;
 import com.qualityos.knowledge.EmbeddingProviderRegistry;
 import com.qualityos.knowledge.KnowledgeTools;
 import com.qualityos.knowledge.LocalKnowledgeBackend;
 import com.qualityos.knowledge.MarkdownAwareChunker;
 import com.qualityos.knowledge.ProfileKnowledgeBindingServiceImpl;
+import com.qualityos.knowledge.QaKnowledgeProperties;
+import com.qualityos.knowledge.QaKnowledgeServiceImpl;
+import com.qualityos.knowledge.QaKnowledgeTools;
 import com.qualityos.knowledge.TwoStageIndexPipeline;
 import com.qualityos.knowledge.parser.DocumentParser;
 import com.qualityos.knowledge.parser.DocumentSecurityValidator;
+import com.qualityos.knowledge.parser.QaDocumentChunkerRouter;
 import com.qualityos.storage.knowledge.JdbcKnowledgeChunkStore;
 import com.qualityos.storage.knowledge.KnowledgeBaseRepository;
 import com.qualityos.storage.knowledge.KnowledgeChunkRepository;
@@ -26,7 +31,11 @@ import org.springframework.jdbc.core.JdbcTemplate;
 
 /** 知识库装配：显式 provider 映射、双方言存储适配器、两段式管线、绑定与只读检索工具。 */
 @Configuration
-@EnableConfigurationProperties({EmbeddingProperties.class, KnowledgeProperties.class})
+@EnableConfigurationProperties({
+  EmbeddingProperties.class,
+  KnowledgeProperties.class,
+  QaKnowledgeProperties.class
+})
 public class KnowledgeConfiguration {
 
   @Bean
@@ -108,6 +117,31 @@ public class KnowledgeConfiguration {
   public KnowledgeBindingStartupValidator knowledgeBindingStartupValidator(
       ProfileKnowledgeBindingServiceImpl bindings, KnowledgeProperties properties) {
     return new KnowledgeBindingStartupValidator(bindings, properties.validateBindingsOnStartup());
+  }
+
+  @Bean
+  public QaDocumentChunkerRouter qaDocumentChunkerRouter(
+      MarkdownAwareChunker markdownAwareChunker) {
+    return new QaDocumentChunkerRouter(markdownAwareChunker);
+  }
+
+  @Bean
+  public QaKnowledgeService qaKnowledgeService(
+      JdbcKnowledgeChunkStore knowledgeChunkStore,
+      EmbeddingProviderRegistry embeddingProviderRegistry,
+      QaKnowledgeProperties qaKnowledgeProperties,
+      QaDocumentChunkerRouter qaDocumentChunkerRouter) {
+    return new QaKnowledgeServiceImpl(
+        knowledgeChunkStore,
+        embeddingProviderRegistry.defaultEmbeddingProvider().orElse(null),
+        qaKnowledgeProperties,
+        qaDocumentChunkerRouter);
+  }
+
+  @Bean
+  public QaKnowledgeTools qaKnowledgeTools(
+      QaKnowledgeService qaKnowledgeService, QaKnowledgeProperties qaKnowledgeProperties) {
+    return new QaKnowledgeTools(qaKnowledgeService, qaKnowledgeProperties);
   }
 
   @Bean

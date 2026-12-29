@@ -103,7 +103,11 @@ class ToolSandboxWiringTest {
               "com.qualityos.knowledge.KnowledgeTools.retrieveKnowledge(java.lang.String, java.lang.String, java.lang.Integer)",
               "063：只读本地知识库文本，不产生文件、进程或网络动作，没有涉外目标可供校验；"
                   + "访问边界由 Profile 显式 knowledge_bases 绑定与工具入口的零泄漏校验保证，"
-                  + "检索调用仍由 ToolExecutor 落 tool_invocations 最小化审计"));
+                  + "检索调用仍由 ToolExecutor 落 tool_invocations 最小化审计"),
+          Map.entry(
+              "com.qualityos.knowledge.QaKnowledgeTools.searchQaKnowledge(java.lang.String, java.lang.String, java.lang.String, java.lang.String, java.lang.Integer)",
+              "073：只读当前项目测开知识，不产生文件、进程或网络动作；projectId 只来自 ProjectContextHolder，"
+                  + "工具没有可供 sandbox.enforce 的涉外目标，检索调用仍由 ToolExecutor 落最小化审计"));
 
   /**
    * 扫描到的 {@code @Tool} 方法数下限。低于它说明包名或注解换过、规则正在空转（"零目标通过"），比断言失败更危险。 新增工具不必改此数；若某次重构让计数下降，须先确认不是漏注册。

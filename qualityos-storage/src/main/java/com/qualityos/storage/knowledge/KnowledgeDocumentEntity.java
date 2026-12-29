@@ -45,6 +45,21 @@ public class KnowledgeDocumentEntity {
   @Column(name = "updated_at", nullable = false)
   private Instant updatedAt;
 
+  @Column(name = "project_id", nullable = false, length = 64)
+  private String projectId;
+
+  @Column(name = "doc_type", nullable = false, length = 32)
+  private String docType;
+
+  @Column(name = "source_key", length = 512)
+  private String sourceKey;
+
+  @Column(name = "version", nullable = false, length = 64)
+  private String version;
+
+  @Column(name = "metadata_json", nullable = false)
+  private String metadataJson;
+
   protected KnowledgeDocumentEntity() {}
 
   String getId() {
@@ -133,5 +148,45 @@ public class KnowledgeDocumentEntity {
 
   void setUpdatedAt(Instant updatedAt) {
     this.updatedAt = updatedAt;
+  }
+
+  String getProjectId() {
+    return projectId;
+  }
+
+  void setProjectId(String projectId) {
+    this.projectId = projectId;
+  }
+
+  String getDocType() {
+    return docType;
+  }
+
+  void setDocType(String docType) {
+    this.docType = docType;
+  }
+
+  String getSourceKey() {
+    return sourceKey;
+  }
+
+  void setSourceKey(String sourceKey) {
+    this.sourceKey = sourceKey;
+  }
+
+  String getVersion() {
+    return version;
+  }
+
+  void setVersion(String version) {
+    this.version = version;
+  }
+
+  String getMetadataJson() {
+    return metadataJson;
+  }
+
+  void setMetadataJson(String metadataJson) {
+    this.metadataJson = metadataJson;
   }
 }

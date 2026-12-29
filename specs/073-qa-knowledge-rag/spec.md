@@ -4,7 +4,7 @@
 
 **Created**: 2026-12-28
 
-**Status**: Ready for Implementation
+**Status**: Implemented
 
 **Input**: PRD-Q08 (`docs/requirements/qualityos/Q08-qa-knowledge-rag.md`) — Enhance the existing `qualityos-knowledge` module (delivered in V23 with SQLite FTS5 / PostgreSQL `tsvector` + two-stage double-buffered RRF hybrid indexing) with QA-specific structure-aware parsing & chunking (`PRD_MARKDOWN`, `OPENAPI_SPEC` with `$ref` expansion, `SQL_DDL`, `DEFECT_HISTORY`, `CODE_SUMMARY`), strict `project_id` isolation (shared across `env`s of the same project) & upsert-by-`sourceKey` idempotency (Flyway **V29**), prompt-injection-proof read-only parallelizable tool `search_qa_knowledge`, SQL WHERE metadata pre-filtering (`docType`, `version`, `tag`), explicit `LEXICAL_ONLY` degradation reporting, and `/api/v1/knowledge/*` management APIs.
 

@@ -17,6 +17,12 @@ import com.qualityos.core.knowledge.KnowledgeHit;
 import com.qualityos.core.knowledge.KnowledgeIngestResult;
 import com.qualityos.core.knowledge.KnowledgeSearchRequest;
 import com.qualityos.core.knowledge.KnowledgeSearchResult;
+import com.qualityos.core.knowledge.QaDocumentIngestRequest;
+import com.qualityos.core.knowledge.QaDocumentIngestResult;
+import com.qualityos.core.knowledge.QaKnowledgeDocumentView;
+import com.qualityos.core.knowledge.QaKnowledgeSearchRequest;
+import com.qualityos.core.knowledge.QaKnowledgeSearchResult;
+import com.qualityos.core.knowledge.QaKnowledgeService;
 import com.qualityos.core.prompt.ToolResultRef;
 import com.qualityos.core.prompt.ToolResultRefSnippetFormatter;
 import com.qualityos.core.prompt.ToolResultRefStatus;
@@ -24,9 +30,11 @@ import com.qualityos.core.provider.ToolCallRequest;
 import com.qualityos.core.security.ToolAuditArgumentMinimizer;
 import com.qualityos.core.tool.ToolBatchPlan;
 import com.qualityos.tool.ToolRegistry;
+import java.lang.reflect.Method;
 import java.nio.file.Path;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -63,6 +71,37 @@ class KnowledgeToolsTest {
         .isTrue();
     assertThat(plan.steps()).hasSize(1);
     assertThat(plan.steps().get(0)).isInstanceOf(ToolBatchPlan.ParallelBatch.class);
+  }
+
+  @Test
+  @DisplayName("search_qa_knowledge 是只读并行工具，且没有 projectId 入参")
+  void searchQaKnowledgeIsParallelReadOnly() throws Exception {
+    QaKnowledgeTools tools =
+        new QaKnowledgeTools(new StubQaService(), new QaKnowledgeProperties(1200, true, 50));
+    ToolRegistry registry = new ToolRegistry();
+    registry.registerAnnotated(tools);
+    Method method =
+        QaKnowledgeTools.class.getMethod(
+            "searchQaKnowledge",
+            String.class,
+            String.class,
+            String.class,
+            String.class,
+            Integer.class);
+
+    ToolBatchPlan plan =
+        ToolBatchPlan.plan(
+            List.of(
+                new ToolCallRequest("a", "search_qa_knowledge", "{\"query\":\"a\"}"),
+                new ToolCallRequest("b", "search_qa_knowledge", "{\"query\":\"b\"}")),
+            registry);
+
+    assertThat(registry.find("search_qa_knowledge").executionAttributes().isParallelReadOnly())
+        .isTrue();
+    assertThat(plan.steps()).hasSize(1);
+    assertThat(plan.steps().get(0)).isInstanceOf(ToolBatchPlan.ParallelBatch.class);
+    assertThat(Arrays.stream(method.getParameters()).map(java.lang.reflect.Parameter::getName))
+        .doesNotContain("projectId");
   }
 
   @Test
@@ -306,5 +345,34 @@ class KnowledgeToolsTest {
   @FunctionalInterface
   private interface Search {
     KnowledgeSearchResult find(KnowledgeSearchRequest request);
+  }
+
+  private static final class StubQaService implements QaKnowledgeService {
+
+    @Override
+    public QaDocumentIngestResult ingest(QaDocumentIngestRequest request) {
+      throw new UnsupportedOperationException();
+    }
+
+    @Override
+    public List<QaDocumentIngestResult> ingestAll(List<QaDocumentIngestRequest> requests) {
+      throw new UnsupportedOperationException();
+    }
+
+    @Override
+    public List<QaKnowledgeDocumentView> list(String docType, String version, String sourceKey) {
+      return List.of();
+    }
+
+    @Override
+    public void delete(String docId) {
+      throw new UnsupportedOperationException();
+    }
+
+    @Override
+    public QaKnowledgeSearchResult search(QaKnowledgeSearchRequest request) {
+      return new QaKnowledgeSearchResult(
+          "default", QaKnowledgeSearchResult.LEXICAL_ONLY, List.of());
+    }
   }
 }
