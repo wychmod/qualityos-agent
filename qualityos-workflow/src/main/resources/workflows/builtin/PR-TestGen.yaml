@@ -1,0 +1,67 @@
+name: PR-TestGen
+version: 1
+entryNode: collect_diff
+budget:
+  maxTimeoutSeconds: 900
+  maxTotalTokens: 40000
+nodes:
+  - id: collect_diff
+    type: DETERMINISTIC_TOOL_NODE
+    toolName: shell
+    toolArgs:
+      executable: git
+      arguments: ["diff", "--stat"]
+    captureFailureAsOutput: true
+  - id: plan_tests
+    type: AGENT_NODE
+    agentName: qa-planner
+    outputSchema: qa.test_plan.v1
+    promptTemplate: "为差异生成测试计划：{{collect_diff.stdout}}"
+  - id: generate_cases
+    type: AGENT_NODE
+    agentName: qa-generator
+    outputSchema: qa.test_cases.v1
+    promptTemplate: "按计划 {{plan_tests.title}} 生成用例"
+  - id: verify
+    type: DETERMINISTIC_TOOL_NODE
+    toolName: shell
+    toolArgs:
+      executable: git
+      arguments: ["grep", "-q", "PASS", "--", "gate.txt"]
+    captureFailureAsOutput: true
+  - id: verify_gate
+    type: CONDITION_GATE_NODE
+    cases:
+      - when: "$.exitCode == 0"
+        target: finalize_gate
+    defaultTarget: heal
+  - id: heal
+    type: AGENT_NODE
+    agentName: qa-healer
+    outputSchema: qa.quality_gate.v1
+    promptTemplate: "修复失败的门禁"
+  - id: finalize_gate
+    type: AGENT_NODE
+    agentName: qa-gate
+    outputSchema: qa.quality_gate.v1
+    promptTemplate: "汇总质量门禁"
+edges:
+  - from: collect_diff
+    to: plan_tests
+  - from: plan_tests
+    to: generate_cases
+  - from: generate_cases
+    to: verify
+  - from: verify
+    to: verify_gate
+retryEdges:
+  - from: verify_gate
+    to: heal
+    condition: "$.exitCode != 0"
+    maxAttempts: 2
+    rollbackWorkspaceOnExhaust: true
+  - from: heal
+    to: verify
+    condition: "$.summary != null"
+    maxAttempts: 2
+    rollbackWorkspaceOnExhaust: false

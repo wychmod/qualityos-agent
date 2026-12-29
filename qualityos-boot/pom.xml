@@ -53,6 +53,10 @@
     </dependency>
     <dependency>
       <groupId>com.qualityos</groupId>
+      <artifactId>qualityos-workflow</artifactId>
+    </dependency>
+    <dependency>
+      <groupId>com.qualityos</groupId>
       <artifactId>qualityos-cli</artifactId>
     </dependency>
 

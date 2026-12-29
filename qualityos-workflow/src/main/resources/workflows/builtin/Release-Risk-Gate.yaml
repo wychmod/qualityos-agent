@@ -1,0 +1,37 @@
+name: Release-Risk-Gate
+version: 1
+entryNode: fanout
+nodes:
+  - id: fanout
+    type: PARALLEL_BRANCH_NODE
+    branches: [branch_product, branch_test, branch_env]
+    maxParallelBranches: 3
+  - id: branch_product
+    type: AGENT_NODE
+    agentName: qa-risk
+    outputSchema: qa.quality_gate.v1
+    promptTemplate: "评估产品风险"
+  - id: branch_test
+    type: AGENT_NODE
+    agentName: qa-risk
+    outputSchema: qa.quality_gate.v1
+    promptTemplate: "评估测试风险"
+  - id: branch_env
+    type: AGENT_NODE
+    agentName: qa-risk
+    outputSchema: qa.quality_gate.v1
+    promptTemplate: "评估环境风险"
+  - id: join_gate
+    type: CONDITION_GATE_NODE
+    cases:
+      - when: '$.verdict == "PASS"'
+        target: release
+    defaultTarget: release
+  - id: release
+    type: AGENT_NODE
+    agentName: qa-gate
+    outputSchema: qa.quality_gate.v1
+    promptTemplate: "汇总发布风险门禁"
+edges:
+  - from: fanout
+    to: join_gate

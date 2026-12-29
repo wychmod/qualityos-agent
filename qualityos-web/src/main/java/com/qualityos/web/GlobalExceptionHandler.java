@@ -232,6 +232,24 @@ public class GlobalExceptionHandler {
     return error(HttpStatus.NOT_FOUND, ex.getMessage());
   }
 
+  /** 400 — 工作流图校验失败。文本是固定原因，先去掉换行再回显。 */
+  @ExceptionHandler(com.qualityos.core.workflow.WorkflowValidationException.class)
+  public ResponseEntity<ApiResponse<Void>> handleWorkflowValidation(
+      com.qualityos.core.workflow.WorkflowValidationException ex) {
+    String message = sanitize(ex.getMessage());
+    LOG.warn("Workflow rejected: {}", message);
+    return badRequest(message);
+  }
+
+  /** 404 — 工作流定义或运行不存在。 */
+  @ExceptionHandler(com.qualityos.core.workflow.WorkflowNotFoundException.class)
+  public ResponseEntity<ApiResponse<Void>> handleWorkflowNotFound(
+      com.qualityos.core.workflow.WorkflowNotFoundException ex) {
+    String message = sanitize(ex.getMessage());
+    LOG.warn("Workflow not found: {}", message);
+    return error(HttpStatus.NOT_FOUND, message);
+  }
+
   /** 404 — 试跑目标不存在（030）：授权先于目标查找，错误文本固定为安全摘要。 */
   @ExceptionHandler(com.qualityos.core.preflight.PreflightTargetNotFoundException.class)
   public ResponseEntity<ApiResponse<Void>> handlePreflightTargetNotFound(

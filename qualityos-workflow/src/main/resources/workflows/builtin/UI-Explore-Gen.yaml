@@ -1,0 +1,17 @@
+name: UI-Explore-Gen
+version: 1
+entryNode: explore
+nodes:
+  - id: explore
+    type: DETERMINISTIC_TOOL_NODE
+    toolName: browser.snapshot
+    toolArgs:
+      url: "{{vars.targetUrl}}"
+  - id: author
+    type: AGENT_NODE
+    agentName: qa-case-author
+    outputSchema: qa.test_cases.v1
+    promptTemplate: "根据页面快照生成 UI 用例：{{explore.content}}"
+edges:
+  - from: explore
+    to: author

@@ -4,7 +4,7 @@
 
 **Created**: 2026-12-28
 
-**Status**: Ready for Implementation
+**Status**: Implemented
 
 **Input**: PRD-Q07 (`docs/requirements/qualityos/Q07-deterministic-qa-workflow.md`) — Add standalone Maven module `qualityos-workflow` providing a deterministic DAG / StateGraph workflow engine (4 node types: `AGENT_NODE`, `DETERMINISTIC_TOOL_NODE`, `CONDITION_GATE_NODE`, `PARALLEL_BRANCH_NODE`; bounded `RetryLoopEdge <= 5`; global timeout & token budget circuit breaker; checkpoint resume; Flyway **V30**; 6 built-in QA pipeline templates: `PR-CaseGen` [zero-clone MCP functional testcase gen], `PR-TestGen` [containerized automated test gen], `UI-Explore-Gen`, `CI-Failure-Triage`, `Auto-Heal`, `Release-Risk-Gate`; REST API, CLI `qos-agent workflow run`, and read-only Vue console view).
 
