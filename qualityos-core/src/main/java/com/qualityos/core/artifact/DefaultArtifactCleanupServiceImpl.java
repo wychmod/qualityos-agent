@@ -138,6 +138,9 @@ public final class DefaultArtifactCleanupServiceImpl implements ArtifactCleanupS
       }
       return new CleanupSubmitResult(toView(record), true);
     }
+    // PRD-Q05 FR-005：永久证据必须在**建批次之前**就拒掉。放到执行期才跳过的话，批次会带着一条永远
+    // RETAINED 的逐项流水落库，调用方看到「已受理」却什么都没删——那比直接 409 更难查。
+    requireNoPermanentEvidence(selection);
     Instant now = policy.now();
     ArtifactStore.CleanupRunRecord created;
     try {
@@ -177,6 +180,30 @@ public final class DefaultArtifactCleanupServiceImpl implements ArtifactCleanupS
       throw new ArtifactQueueUnavailableException("清理执行器暂不可用，请稍后重试", rejected);
     }
     return new CleanupSubmitResult(toView(created), false);
+  }
+
+  /**
+   * PRD-Q05 FR-005：显式清理里只要含一条永久证据就整体拒绝（409）。
+   *
+   * <p><b>为什么整体拒绝而不是静默剔除</b>：静默剔除会让调用方以为「选中的都删了」，而实际账目对不上；409 并点出 冲突的 artifactId
+   * 才能让管理员立刻区分「我手滑点错了」与「保护策略生效了」。不存在的 ID 由 {@code store.createRun} 照常判 404，这里<b>只</b>判永久保护。
+   */
+  private void requireNoPermanentEvidence(CleanupSelection selection) {
+    for (String artifactId : selection.sortedIds()) {
+      TemporaryArtifact artifact = store.find(artifactId).orElse(null);
+      if (artifact == null) {
+        continue;
+      }
+      if (artifact.permanent() || artifact.category().isPermanentOnly()) {
+        // artifactId 来自请求体，进异常文本（会原样回到 409 响应体）前按项目口径做 CRLF 净化。
+        throw new ArtifactConflictException(
+            "永久测试证据不允许清理: "
+                + artifactId.replaceAll("[\r\n]", "_")
+                + "（"
+                + ArtifactReasonCodes.PERMANENT_RETENTION
+                + "）");
+      }
+    }
   }
 
   @Override

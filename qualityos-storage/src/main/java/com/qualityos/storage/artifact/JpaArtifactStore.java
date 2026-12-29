@@ -9,6 +9,7 @@ import com.qualityos.core.artifact.ArtifactIds;
 import com.qualityos.core.artifact.ArtifactNotFoundException;
 import com.qualityos.core.artifact.ArtifactObjectState;
 import com.qualityos.core.artifact.ArtifactReference;
+import com.qualityos.core.artifact.ArtifactRetentionMode;
 import com.qualityos.core.artifact.ArtifactRetentionPolicy;
 import com.qualityos.core.artifact.ArtifactStatus;
 import com.qualityos.core.artifact.ArtifactStore;
@@ -103,6 +104,12 @@ public class JpaArtifactStore implements ArtifactStore {
     entity.setObjectState(ArtifactObjectState.PRESENT.name());
     entity.setVersion(0L);
     entity.setUpdatedAt(draft.publishedAt());
+    // PRD-Q05：保留模式必须在 insert 时就落库——放到事后 update 会留下一个「先临时、再永久」的窗口，
+    // 而那个窗口里恰好跑一轮清理就会删掉证据。
+    entity.setRetentionMode(
+        draft.retentionMode() == null
+            ? ArtifactRetentionMode.TEMPORARY.name()
+            : draft.retentionMode().name());
     try {
       artifacts.saveAndFlush(entity);
     } catch (org.springframework.dao.DataAccessException duplicate) {
@@ -719,7 +726,8 @@ public class JpaArtifactStore implements ArtifactStore {
         ArtifactObjectState.valueOf(entity.getObjectState()),
         entity.getVersion(),
         entity.getDeletedAt(),
-        entity.getLastFailureCode());
+        entity.getLastFailureCode(),
+        ArtifactRetentionMode.parse(entity.getRetentionMode()));
   }
 
   /** 供装配层引用的工作区键。 */

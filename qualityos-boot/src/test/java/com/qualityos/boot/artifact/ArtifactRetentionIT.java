@@ -171,7 +171,9 @@ class ArtifactRetentionIT {
     insertActiveRun(runId);
 
     List<TemporaryArtifact> samples = new ArrayList<>();
-    for (ArtifactCategory category : ArtifactCategory.values()) {
+    // PRD-Q05：TEST_EVIDENCE 是永久类，不参与清理候选——只遍历临时类，否则「永久证据永不被标 ELIGIBLE」
+    // 这条新契约会和本用例「过期即可清理」的断言互相打架。
+    for (ArtifactCategory category : ArtifactCategory.temporaryCategories()) {
       samples.add(
           seed(
               category,
@@ -228,7 +230,7 @@ class ArtifactRetentionIT {
       labels.put(sample.artifactId(), labelOf(storageKey));
     }
 
-    for (ArtifactCategory category : ArtifactCategory.values()) {
+    for (ArtifactCategory category : ArtifactCategory.temporaryCategories()) {
       JsonNode page = preview(category, 50, null, ADMIN_TOKEN);
       List<JsonNode> items = items(page);
       // 每类四项样本；缓存类另有活跃来源运行一项。

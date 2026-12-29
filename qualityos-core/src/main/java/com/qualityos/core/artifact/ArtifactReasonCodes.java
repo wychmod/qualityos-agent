@@ -49,5 +49,8 @@ public final class ArtifactReasonCodes {
   /** 删除结果存疑。 */
   public static final String DELETE_RESULT_UNKNOWN = "DELETE_RESULT_UNKNOWN";
 
+  /** PRD-Q05：永久保留模式（测试证据），任何清理路径都不删。 */
+  public static final String PERMANENT_RETENTION = "PERMANENT_RETENTION";
+
   private ArtifactReasonCodes() {}
 }

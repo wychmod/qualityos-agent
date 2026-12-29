@@ -1,7 +1,5 @@
 package com.qualityos.core.media;
 
-import com.fasterxml.jackson.databind.annotation.JsonDeserialize;
-import com.fasterxml.jackson.databind.annotation.JsonSerialize;
 import java.time.Instant;
 
 /**
@@ -20,8 +18,6 @@ import java.time.Instant;
  * @param sizeBytes 原始字节数
  * @param sha256 原始字节的 SHA-256（64 位小写十六进制）
  * @param storageKey 工作区内的相对存储键（相对媒体根，分隔符统一 {@code /}）
- * @param detailLevel 上传时指定的精细化档位（{@code low | auto | high}，缺省 {@code auto}）
- * @param altText 上传时提供的替代文本（空串表示未提供）
  * @param createdAt 登记时间
  */
 public record MediaAttachment(
@@ -35,11 +31,7 @@ public record MediaAttachment(
     long sizeBytes,
     String sha256,
     String storageKey,
-    String detailLevel,
-    String altText,
-    @JsonSerialize(using = InstantJson.Serializer.class)
-        @JsonDeserialize(using = InstantJson.Deserializer.class)
-        Instant createdAt) {
+    Instant createdAt) {
 
   public MediaAttachment {
     mediaId = mediaId == null ? "" : mediaId.trim();
@@ -48,46 +40,10 @@ public record MediaAttachment(
     mimeType = mimeType == null ? "" : mimeType.trim();
     sha256 = sha256 == null ? "" : sha256.trim();
     storageKey = storageKey == null ? "" : storageKey.trim();
-    detailLevel = ImagePart.normalizeDetail(detailLevel);
-    altText = altText == null ? "" : altText;
     createdAt = createdAt == null ? Instant.EPOCH : createdAt;
   }
 
-  /** 兼容构造：未持久化精细化 / 替代文本时按默认值补齐。 */
-  public MediaAttachment(
-      String mediaId,
-      String projectId,
-      String env,
-      String sessionId,
-      String runId,
-      String ownerPrincipalId,
-      String mimeType,
-      long sizeBytes,
-      String sha256,
-      String storageKey,
-      Instant createdAt) {
-    this(
-        mediaId,
-        projectId,
-        env,
-        sessionId,
-        runId,
-        ownerPrincipalId,
-        mimeType,
-        sizeBytes,
-        sha256,
-        storageKey,
-        ImagePart.DETAIL_AUTO,
-        "",
-        createdAt);
-  }
-
-  /** 归一为消息侧的图片引用（使用持久化的 detailLevel / altText）。 */
-  public ImagePart toImagePart() {
-    return new ImagePart(mediaId, mimeType, detailLevel, altText, sizeBytes, sha256);
-  }
-
-  /** 归一为消息侧的图片引用（显式覆盖 detailLevel / altText）。 */
+  /** 归一为消息侧的图片引用（只带元数据）。 */
   public ImagePart toImagePart(String detailLevel, String altText) {
     return new ImagePart(mediaId, mimeType, detailLevel, altText, sizeBytes, sha256);
   }

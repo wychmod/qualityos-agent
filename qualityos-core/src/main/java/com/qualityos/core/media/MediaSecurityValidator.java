@@ -167,39 +167,6 @@ public final class MediaSecurityValidator {
   }
 
   /**
-   * 校验一次上传：体积上限 + 以 Magic Bytes 为主判定真实类型。
-   *
-   * <p>客户端声明的 {@code Content-Type} 不可信：仅当它是明确的受支持图片类型时才要求与 Magic Bytes 一致； 空白或通用的 {@code
-   * application/octet-stream} 视为未声明，按探测出的真实类型入库（合法 PNG 不会被误拒）。 其它非白名单声明仍按不支持类型拒绝。
-   *
-   * @param declaredMime 调用方声明的 MIME（不可信，可空）
-   * @param bytes 原始字节
-   * @return 归一后的真实 MIME
-   */
-  public String validateUpload(String declaredMime, byte[] bytes) {
-    if (bytes == null || bytes.length == 0) {
-      throw MediaValidationException.empty();
-    }
-    if (bytes.length > maxBytes) {
-      throw MediaValidationException.tooLarge(bytes.length, maxBytes);
-    }
-    String declared = normalizeMime(declaredMime);
-    if (declared.isEmpty() || isGenericUploadMime(declared)) {
-      String detected = detectMime(bytes);
-      if (detected == null) {
-        throw MediaValidationException.magicBytesMismatch(declared);
-      }
-      return validateContent(detected, bytes);
-    }
-    return validateContent(declared, bytes);
-  }
-
-  private static boolean isGenericUploadMime(String normalized) {
-    return "application/octet-stream".equals(normalized)
-        || "binary/octet-stream".equals(normalized);
-  }
-
-  /**
    * 校验已读入内存的字节（不含体积上限判定，供已确认大小的路径复用）。
    *
    * @param declaredMime 声明的 MIME

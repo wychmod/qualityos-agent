@@ -59,7 +59,13 @@ public class RunConfiguration {
   public SensitiveDataSanitizer sensitiveDataSanitizer(
       ProvidersProperties providers,
       SecurityProperties security,
-      com.qualityos.core.mcp.CredentialResolver credentialResolver) {
+      com.qualityos.core.mcp.CredentialResolver credentialResolver,
+      org.springframework.beans.factory.ObjectProvider<
+              com.qualityos.boot.webhook.WebhookPropertiesBinding>
+          webhookProperties,
+      org.springframework.beans.factory.ObjectProvider<
+              com.qualityos.boot.evidence.EvidenceProperties>
+          evidenceProperties) {
     List<String> secrets = new ArrayList<>();
     if (providers != null && providers.providers() != null) {
       for (ProvidersProperties.Provider provider : providers.providers()) {
@@ -75,6 +81,17 @@ public class RunConfiguration {
     // 028：MCP 凭据解析出的活跃密钥也必须进脱敏集合，否则失败摘要与工具输出会带出明文。
     if (credentialResolver != null) {
       secrets.addAll(credentialResolver.activeSecretValues());
+    }
+    // PRD-Q05：回调签名密钥与 S3 凭证同样是长期凭证——一旦漏登记，投递失败摘要与 031 诊断报告会把它们原样带出去。
+    com.qualityos.boot.webhook.WebhookPropertiesBinding webhook =
+        webhookProperties.getIfAvailable();
+    if (webhook != null) {
+      secrets.add(webhook.signingSecret());
+    }
+    com.qualityos.boot.evidence.EvidenceProperties evidence = evidenceProperties.getIfAvailable();
+    if (evidence != null) {
+      secrets.add(evidence.s3().accessKey());
+      secrets.add(evidence.s3().secretKey());
     }
     return new SensitiveDataSanitizer(secrets);
   }
@@ -92,6 +109,12 @@ public class RunConfiguration {
     return new JpaRunAuditReader(llmCalls, toolInvocations, sanitizer);
   }
 
+  /**
+   * 运行协调器。
+   *
+   * <p>PRD-Q05 在这里装三件事：分级预算策略、终态回调 Outbox、长任务心跳。三者都用 {@code ObjectProvider} 取出—— 只跑运行的轻量切片（没有回调 /
+   * 证据装配）仍能启动，行为与 018 逐项一致。
+   */
   @Bean
   public RunCoordinator runCoordinator(
       RunStore runStore,
@@ -99,19 +122,42 @@ public class RunConfiguration {
       Clock runClock,
       RunProperties properties,
       SensitiveDataSanitizer sanitizer,
-      LifecycleHookEngine lifecycleHookEngine) {
-    return new RunCoordinator(
-        runStore,
-        runEventBus,
-        runClock,
-        properties.defaultTimeout(),
-        sanitizer,
-        true,
-        lifecycleHookEngine);
+      LifecycleHookEngine lifecycleHookEngine,
+      org.springframework.beans.factory.ObjectProvider<com.qualityos.core.webhook.WebhookOutbox>
+          webhookOutbox) {
+    RunCoordinator coordinator =
+        new RunCoordinator(
+            runStore,
+            runEventBus,
+            runClock,
+            properties.defaultTimeout(),
+            sanitizer,
+            true,
+            lifecycleHookEngine);
+    coordinator.installWebhookOutbox(
+        webhookOutbox.getIfAvailable(() -> com.qualityos.core.webhook.WebhookOutbox.NONE));
+    coordinator.installHeartbeat(
+        java.time.Duration.ofSeconds(properties.heartbeatIntervalSeconds()));
+    return coordinator;
+  }
+
+  /** 分级预算策略（Web 受理端与启动对账共用的唯一来源）。 */
+  @Bean
+  public com.qualityos.core.run.RunBudgetPolicy runBudgetPolicy(RunProperties properties) {
+    return properties.toBudgetPolicy();
   }
 
   @Bean
-  public RunStartupReconciler runStartupReconciler(RunStore runStore, Clock runClock) {
-    return new RunStartupReconciler(runStore, runClock);
+  public RunStartupReconciler runStartupReconciler(
+      RunStore runStore,
+      Clock runClock,
+      RunProperties properties,
+      org.springframework.beans.factory.ObjectProvider<com.qualityos.core.webhook.WebhookOutbox>
+          webhookOutbox) {
+    return new RunStartupReconciler(
+        runStore,
+        runClock,
+        java.time.Duration.ofSeconds(properties.orphanTimeoutSeconds()),
+        webhookOutbox.getIfAvailable(() -> com.qualityos.core.webhook.WebhookOutbox.NONE));
   }
 }

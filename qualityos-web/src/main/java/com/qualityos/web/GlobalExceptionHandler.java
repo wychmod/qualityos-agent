@@ -17,6 +17,7 @@ import com.qualityos.web.error.ProviderUnavailableException;
 import com.qualityos.web.error.ResourceNotFoundException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
@@ -119,21 +120,16 @@ public class GlobalExceptionHandler {
   }
 
   /**
-   * 400 / 404 — PRD-Q04 媒体校验失败：MIME 非白名单 / Magic Bytes 不符 / 超体积 / 超张数 / 标识非法 / 读不到 → 400；
-   * 附件不存在（{@code NOT_FOUND}）按契约 §2 返回 404。
+   * 400 — PRD-Q04 媒体校验失败：MIME 非白名单 / Magic Bytes 不符 / 超体积 / 超张数 / 标识非法 / 读不到。
    *
    * <p>消息由 {@code MediaValidationException} 构造，只含受控标识与上限数字，不含调用方原文或二进制片段。
    */
   @ExceptionHandler(com.qualityos.core.media.MediaValidationException.class)
   public ResponseEntity<ApiResponse<Void>> handleMediaValidation(
       com.qualityos.core.media.MediaValidationException ex) {
-    // 与 068 反序列化 / Schema 错误同口径：净化换行并截断，绝不把超长或带换行的内容反射进响应体。
+    // 与 068 反序列化 / Schema 错误同口径：净化换行并截断，绝不把超长或带换行的内容反射进 400 响应体。
     String message =
         sanitize(truncate(ex.reason() + " - " + ex.getMessage(), SCHEMA_ERROR_MAX_CHARS));
-    if (ex.reason() == com.qualityos.core.media.MediaValidationException.Reason.NOT_FOUND) {
-      LOG.warn("Media not found: {}", message);
-      return error(HttpStatus.NOT_FOUND, message);
-    }
     LOG.warn("Media rejected: {}", message);
     return badRequest(message);
   }
@@ -399,6 +395,37 @@ public class GlobalExceptionHandler {
                 == com.qualityos.core.delegation.DelegationRejectionReason
                     .CONCURRENCY_LIMIT_EXCEEDED;
     return error(throttled ? HttpStatus.TOO_MANY_REQUESTS : HttpStatus.CONFLICT, ex.getMessage());
+  }
+
+  /**
+   * 429 — PRD-Q05：异步并发槽位已满，带 {@code Retry-After}。
+   *
+   * <p><b>{@code Retry-After} 必须显式写</b>：不写的话调用方只能盲目重试，正是「CI 风暴把节点打垮」的成因。
+   * 幂等重放在取槽位<b>之前</b>就已经返回，所以这条 429 只可能出现在「全新运行」上。
+   */
+  @ExceptionHandler(com.qualityos.core.run.AsyncRunThrottledException.class)
+  public ResponseEntity<ApiResponse<Void>> handleAsyncThrottled(
+      com.qualityos.core.run.AsyncRunThrottledException ex) {
+    LOG.warn(
+        "Async run throttled: scope={} retryAfter={}s",
+        sanitize(ex.scope()),
+        Integer.toString(ex.retryAfterSeconds()));
+    return ResponseEntity.status(HttpStatus.TOO_MANY_REQUESTS)
+        .contentType(MediaType.APPLICATION_JSON)
+        .header(HttpHeaders.RETRY_AFTER, Integer.toString(ex.retryAfterSeconds()))
+        .body(ApiResponse.error(429, ex.getMessage()));
+  }
+
+  /**
+   * 403 — PRD-Q05：回调地址被沙箱拒绝（受理期）。
+   *
+   * <p>消息固定为安全话术，<b>不回显域名</b>：回显等于帮调用方探测白名单里有谁。投递期的同一条拒绝落 {@code FAILED_SANDBOX} 而不是 HTTP 响应。
+   */
+  @ExceptionHandler(com.qualityos.core.webhook.WebhookSandboxDeniedException.class)
+  public ResponseEntity<ApiResponse<Void>> handleWebhookSandboxDenied(
+      com.qualityos.core.webhook.WebhookSandboxDeniedException ex) {
+    LOG.warn("Webhook URL denied: reason={}", sanitize(ex.getMessage()));
+    return error(HttpStatus.FORBIDDEN, "回调地址不在允许连接范围（域名白名单）");
   }
 
   /** 409 — 022：会话已有等待人工输入的运行，禁止并发新消息。 */

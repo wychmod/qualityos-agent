@@ -237,7 +237,8 @@ public final class ReActLoop {
       Profile profile,
       List<com.qualityos.core.media.ContentPart> images) {
     session.appendUserMessage(userMessage, images);
-    int maxIterations = profile.settings().maxIterations();
+    // PRD-Q05：本次运行若显式申请了轮数上限（异步长任务），以它为准则；无覆盖值时逐项等于既有行为。
+    int maxIterations = RunContext.currentMaxIterations(profile.settings().maxIterations());
     RepeatedFailureState repeatedFailures = newState(profile);
     StructuredOutputRepair pendingRepair = null;
     int repairsUsed = 0;
@@ -426,7 +427,8 @@ public final class ReActLoop {
       List<SuspendedRunState.CompletedToolCallResult> completed,
       boolean hasPendingTurn,
       RepeatedFailureState repeatedFailures) {
-    int maxIterations = profile.settings().maxIterations();
+    // PRD-Q05：与 runWithReason 同口径——显式申请的轮数上限覆盖 Profile 默认。
+    int maxIterations = RunContext.currentMaxIterations(profile.settings().maxIterations());
     int iteration = Math.max(1, startIteration);
     List<ToolCallRequest> calls = pendingCalls;
     int index = pendingIndex;

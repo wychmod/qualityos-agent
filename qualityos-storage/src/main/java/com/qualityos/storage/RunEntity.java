@@ -87,6 +87,33 @@ public class RunEntity implements Persistable<String> {
   @Column(name = "env", nullable = false, length = 64)
   private String env;
 
+  // ---------- PRD-Q05：异步长运行 / 心跳 / 回调（Flyway V27） ----------
+
+  @Column(name = "idempotency_key", length = 128)
+  private String idempotencyKey;
+
+  @Column(name = "request_hash", length = 64)
+  private String requestHash;
+
+  @Column(name = "callback_url")
+  private String callbackUrl;
+
+  /** 受理期校验过的 {@code X-Callback-*} 头（JSON 对象原文）。 */
+  @Column(name = "callback_headers_json")
+  private String callbackHeadersJson;
+
+  @Column(name = "external_ref", length = 255)
+  private String externalRef;
+
+  @Column(name = "heartbeat_at")
+  private Instant heartbeatAt;
+
+  @Column(name = "timeout_seconds", nullable = false)
+  private int timeoutSeconds;
+
+  @Column(name = "max_iterations", nullable = false)
+  private int maxIterations;
+
   protected RunEntity() {}
 
   @PrePersist
@@ -294,5 +321,69 @@ public class RunEntity implements Persistable<String> {
 
   public void setEnv(String env) {
     this.env = env;
+  }
+
+  public String getIdempotencyKey() {
+    return idempotencyKey;
+  }
+
+  public void setIdempotencyKey(String idempotencyKey) {
+    this.idempotencyKey = idempotencyKey;
+  }
+
+  public String getRequestHash() {
+    return requestHash;
+  }
+
+  public void setRequestHash(String requestHash) {
+    this.requestHash = requestHash;
+  }
+
+  public String getCallbackUrl() {
+    return callbackUrl;
+  }
+
+  public void setCallbackUrl(String callbackUrl) {
+    this.callbackUrl = callbackUrl;
+  }
+
+  public String getCallbackHeadersJson() {
+    return callbackHeadersJson;
+  }
+
+  public void setCallbackHeadersJson(String callbackHeadersJson) {
+    this.callbackHeadersJson = callbackHeadersJson;
+  }
+
+  public String getExternalRef() {
+    return externalRef;
+  }
+
+  public void setExternalRef(String externalRef) {
+    this.externalRef = externalRef;
+  }
+
+  public Instant getHeartbeatAt() {
+    return heartbeatAt;
+  }
+
+  public void setHeartbeatAt(Instant heartbeatAt) {
+    this.heartbeatAt = heartbeatAt;
+  }
+
+  public int getTimeoutSeconds() {
+    return timeoutSeconds;
+  }
+
+  public void setTimeoutSeconds(int timeoutSeconds) {
+    this.timeoutSeconds = timeoutSeconds;
+  }
+
+  public int getMaxIterations() {
+    return maxIterations;
+  }
+
+  public void setMaxIterations(int maxIterations) {
+    this.maxIterations = maxIterations;
   }
 }

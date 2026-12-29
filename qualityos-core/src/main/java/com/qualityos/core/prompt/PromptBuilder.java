@@ -1,9 +1,6 @@
 package com.qualityos.core.prompt;
 
 import com.qualityos.core.context.ContextLoader;
-import com.qualityos.core.media.ContentPart;
-import com.qualityos.core.media.ImagePart;
-import com.qualityos.core.media.MediaAttachment;
 import com.qualityos.core.memory.MemoryProvider;
 import com.qualityos.core.memory.MemoryRecallQuery;
 import com.qualityos.core.profile.Profile;
@@ -1364,8 +1361,7 @@ public final class PromptBuilder {
               content,
               message.toolCalls(),
               message.toolCallId(),
-              message.toolName(),
-              message.parts()));
+              message.toolName()));
     }
     return List.copyOf(replaced);
   }
@@ -1504,8 +1500,8 @@ public final class PromptBuilder {
         rendered = render(message);
         structuredContent = message.content();
       }
-      if (!keepImages && message.hasImages()) {
-        // PRD-Q04：降级时把图块换成文本占位（含 TOOL 消息的附件），模型因此仍知道"这里曾有一张图"，但不再付出图片 token。
+      if (!keepImages && !message.parts().isEmpty()) {
+        // PRD-Q04：降级时把图块换成文本占位，模型因此仍知道"这里曾有一张图"，但不再付出图片 token。
         rendered = renderWithOmittedImages(message);
         structuredContent = message.content();
       }
@@ -1527,33 +1523,19 @@ public final class PromptBuilder {
   /** PRD-Q04：把一条消息里的图片块渲染为丢图后的文本形态（工具结果与用户消息共用）。 */
   private static String renderWithOmittedImages(SessionMessage message) {
     if (message.role() == MessageRole.USER) {
-      return "User: " + text(message.content()) + omittedImagesSuffix(contentPartsOf(message));
+      return "User: " + text(message.content()) + omittedImagesSuffix(message.parts());
     }
-    return render(message) + omittedImagesSuffix(contentPartsOf(message));
-  }
-
-  /** PRD-Q04：把消息的 USER parts 与 TOOL attachments 统一为内容块列表（后者按附件元数据转成图片块）。 */
-  private static List<ContentPart> contentPartsOf(SessionMessage message) {
-    if (message.attachments().isEmpty()) {
-      return message.parts();
-    }
-    List<ContentPart> parts =
-        new ArrayList<>(message.parts().size() + message.attachments().size());
-    parts.addAll(message.parts());
-    for (MediaAttachment attachment : message.attachments()) {
-      parts.add(attachment.toImagePart());
-    }
-    return parts;
+    return render(message) + omittedImagesSuffix(message.parts());
   }
 
   /** 丢图占位：逐个 mediaId 列出，保持顺序与可追溯性。 */
-  private static String omittedImagesSuffix(List<ContentPart> parts) {
+  private static String omittedImagesSuffix(List<com.qualityos.core.media.ContentPart> parts) {
     if (parts == null || parts.isEmpty()) {
       return "";
     }
     StringBuilder suffix = new StringBuilder();
-    for (ContentPart part : parts) {
-      if (part instanceof ImagePart image) {
+    for (com.qualityos.core.media.ContentPart part : parts) {
+      if (part instanceof com.qualityos.core.media.ImagePart image) {
         suffix
             .append(LINE_BREAK)
             .append("[image omitted: mediaId=")
@@ -1564,9 +1546,9 @@ public final class PromptBuilder {
     return suffix.toString();
   }
 
-  /** PRD-Q04：一条消息里图片块（USER parts 或 TOOL attachments）的等效 token（只计图，文本仍由文本估算器负责）。 */
+  /** PRD-Q04：一条消息里图片块的等效 token（只计图，文本仍由文本估算器负责）。 */
   private int imageTokensOf(BudgetContext context, SessionMessage message) {
-    return imageTokenBudget.tokensForParts(contentPartsOf(message));
+    return imageTokenBudget.tokensForParts(message.parts());
   }
 
   /**
@@ -1643,28 +1625,20 @@ public final class PromptBuilder {
       return switch (message.role()) {
         case USER -> List.of(userChatMessage(message, keepImages));
         case ASSISTANT -> List.of(ChatMessage.assistant(message.content(), List.of()));
-        case TOOL -> {
-          List<ChatMessage> single = new ArrayList<>(2);
-          single.add(ChatMessage.assistant(compatText(renderedParts), List.of()));
-          ChatMessage observation = toolImageObservation(List.of(message), keepImages);
-          if (observation != null) {
-            single.add(observation);
-          }
-          yield List.copyOf(single);
-        }
+        case TOOL -> List.of(ChatMessage.assistant(compatText(renderedParts), List.of()));
       };
     }
     SessionMessage assistant = messages.get(0);
     List<SessionMessage> toolMessages = messages.subList(1, messages.size());
     if (!pairingComplete(assistant, toolMessages)) {
       // 058：只有「缺结果且这些标识已由核对结论点名」时才补中断说明；其余不完整情况保持 020 的兼容降级。
-      List<ChatMessage> resumed = resumedPairing(unit, contentParts, keepImages);
+      List<ChatMessage> resumed = resumedPairing(unit, contentParts);
       if (resumed != null) {
         return resumed;
       }
       return List.of(ChatMessage.assistant(compatText(renderedParts), List.of()));
     }
-    List<ChatMessage> result = new ArrayList<>(messages.size() + 1);
+    List<ChatMessage> result = new ArrayList<>(messages.size());
     result.add(ChatMessage.assistant(assistant.content(), assistant.toolCalls()));
     for (int index = 0; index < toolMessages.size(); index++) {
       SessionMessage tool = toolMessages.get(index);
@@ -1672,52 +1646,7 @@ public final class PromptBuilder {
       result.add(
           ChatMessage.toolResult(tool.toolCallId(), tool.toolName(), contentParts.get(index + 1)));
     }
-    // PRD-Q04：工具返回的受管附件在同一 HistoryUnit 内转为视觉观察，紧随全部工具结果之后
-    // （保持 ASSISTANT(toolCalls) 与 TOOL_RESULT 连续配对，不把 user 消息插进配对中间）。
-    ChatMessage observation = toolImageObservation(toolMessages, keepImages);
-    if (observation != null) {
-      result.add(observation);
-    }
     return List.copyOf(result);
-  }
-
-  /**
-   * PRD-Q04：把工具结果携带的受管附件翻译为一条视觉观察用户消息。
-   *
-   * <p>{@code keepImages=true} 时把附件按持久化的 {@code detailLevel / altText} 转成 {@link ImagePart} 放进
-   * {@code parts}；{@code keepImages=false} 时只保留 {@code [image omitted: mediaId=...]} 文本占位。无附件时返回
-   * {@code null}，保证纯文本路径逐字节不变。
-   */
-  private static ChatMessage toolImageObservation(
-      List<SessionMessage> toolMessages, boolean keepImages) {
-    List<ContentPart> parts = new ArrayList<>();
-    StringBuilder text = new StringBuilder();
-    for (SessionMessage tool : toolMessages) {
-      if (tool.attachments().isEmpty()) {
-        continue;
-      }
-      if (text.length() > 0) {
-        text.append(LINE_BREAK);
-      }
-      text.append("[image observation from tool ").append(text(tool.toolName())).append(']');
-      for (MediaAttachment attachment : tool.attachments()) {
-        ImagePart image = attachment.toImagePart();
-        if (keepImages) {
-          parts.add(image);
-        } else {
-          text.append(LINE_BREAK)
-              .append("[image omitted: mediaId=")
-              .append(image.mediaId())
-              .append(']');
-        }
-      }
-    }
-    if (text.length() == 0) {
-      return null;
-    }
-    return keepImages && !parts.isEmpty()
-        ? ChatMessage.user(text.toString(), parts)
-        : ChatMessage.user(text.toString());
   }
 
   /**
@@ -1751,8 +1680,7 @@ public final class PromptBuilder {
    * @param contentParts 与 {@code unit.messages()} 下标对齐的结构化正文
    * @return 原生消息列表；不适用时为 {@code null}
    */
-  private static List<ChatMessage> resumedPairing(
-      HistoryUnit unit, List<String> contentParts, boolean keepImages) {
+  private static List<ChatMessage> resumedPairing(HistoryUnit unit, List<String> contentParts) {
     RunContext context = RunContext.current();
     java.util.Set<String> noticeIds =
         context == null ? java.util.Set.of() : context.resumeNoticeToolCallIds();
@@ -1797,11 +1725,6 @@ public final class PromptBuilder {
       Integer index = messageIndexByCallId.get(call.id());
       String content = index == null ? RESUME_INTERRUPTED_NOTICE : contentParts.get(index);
       result.add(ChatMessage.toolResult(call.id(), call.name(), content));
-    }
-    ChatMessage observation =
-        toolImageObservation(messages.subList(1, messages.size()), keepImages);
-    if (observation != null) {
-      result.add(observation);
     }
     return List.copyOf(result);
   }
