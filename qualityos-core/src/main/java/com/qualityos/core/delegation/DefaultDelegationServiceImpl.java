@@ -422,19 +422,33 @@ public final class DefaultDelegationServiceImpl
       ChildLink link =
           new ChildLink(workOrder.parentRunId(), workOrder.workOrderId(), plan.interactive());
       activeChildren.put(workOrder.childRunId(), link);
+      // PRD-Q02：必须在这里（父请求线程）抓快照——settleAsync 里的 startChild 会再抓一次，
+      // 若那一次发生在全新的虚拟线程上，ProjectContext 等 ThreadLocal 天然为空，子运行会静默落回
+      // default/local：审计打错项目、沙箱与 MCP 作用域也按错误项目求值。运行上下文取子运行自己的，
+      // 与同步委派 startChild 的口径一致（父运行上下文只由父线程持有，不跨线程共享可变状态）。
+      RuntimeContextSnapshot runtime =
+          new RuntimeContextSnapshot(
+              TraceContext.snapshot(),
+              ProfileContext.current(),
+              plan.target().name(),
+              PrincipalContext.currentOrNull(),
+              childContext,
+              plan.workspace(),
+              ProjectContextHolder.currentOrNull());
       Thread.ofVirtual()
           .name(CHILD_THREAD_PREFIX + "async-" + childSession.id())
           .start(
-              () ->
-                  settleAsync(
-                      workOrder,
-                      childSession,
-                      plan,
-                      parentContext,
-                      request,
-                      permit,
-                      cascade,
-                      link));
+              runtime.wrapRunnable(
+                  () ->
+                      settleAsync(
+                          workOrder,
+                          childSession,
+                          plan,
+                          parentContext,
+                          request,
+                          permit,
+                          cascade,
+                          link)));
       WorkOrder running = workOrderStore.findById(workOrder.workOrderId()).orElse(workOrder);
       return new WorkOrderOutcome(running, false, "");
     } catch (RuntimeException error) {
