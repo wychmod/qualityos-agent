@@ -17,7 +17,7 @@
 | **TC-Q01-03** | `SessionTodoApiControllerTest` + `JpaSessionTodoStoreTest` + `TodoToolsTest` | `team_tasks` 移除后 `todo_write`、`read_todos` 与 `/api/v1/sessions/{id}/todos` 持久化与恢复全绿 |
 | **TC-Q01-04** | `mvn -B clean verify` 全量回归 | 018–040 所有留存核心能力 Surefire + Failsafe 全绿、零失败、零新增跳过 |
 | **TC-Q01-05** | Fat JAR 无头 CLI 烟雾（`SingleRunCliIT` + 实跑命令） | 临时目录 `-Dqualityos.root=<tmp>` 执行 `qos-agent init` + `qos-agent run --output json`（Mock Provider）：退出码 0、stdout 为纯净合法 JSON 且含 `traceId`/`runId` |
-| **TC-Q01-06** | `npm ci && npm run build` + `AdminConsoleConfigurationTest` + `/admin/` 启动验证 | 前端构建零错误入库；`/admin/` 返回 200 且 HTML 含 `QualityOS`；`/api/v1/system/status` 返回 5 字段信封 |
+| **TC-Q01-06** | `npm ci && npm run build` + `AdminConsoleConfigurationTest` + `/admin/` 启动验证 | 前端构建零错误入库；`/admin/` 返回 200 且 HTML 含 `QualityOS`；`/api/v1/info` 返回 5 字段信封 |
 
 ## 3. 全量门禁实跑命令（H1 + H3）
 

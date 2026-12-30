@@ -51,12 +51,12 @@
 
 **Why this priority**: 控制台是重要的本地调试和通用 Agent 入口，必须在后端改名后同步重建入库，避免页面报错或展示旧品牌名称。
 
-**Independent Test**: 在 `qualityos-web/src/main/frontend/` 执行 `npm ci && npm run build` 零报错产出至 `qualityos-web/src/main/resources/static/admin/**`；启动 `qos-agent serve` 后访问 `/admin/` 返回 200 且 HTML 标题包含 `QualityOS`，调 `GET /api/v1/system/status` 返回标准五字段信封。
+**Independent Test**: 在 `qualityos-web/src/main/frontend/` 执行 `npm ci && npm run build` 零报错产出至 `qualityos-web/src/main/resources/static/admin/**`；启动 `qos-agent serve` 后访问 `/admin/` 返回 200 且 HTML 标题包含 `QualityOS`，调 `GET /api/v1/info` 返回标准五字段信封。
 
 **Acceptance Scenarios**:
 
 1. **Given** 前端源码已替换 `SableOS` 品牌文本与类型标识，**When** 执行 `npm ci && npm run build`，**Then** Vite 构建成功并将最新静态产物写入 `qualityos-web/src/main/resources/static/admin/**`。
-2. **Given** `qos-agent serve` 正在运行，**When** 浏览器或测试客户端访问 `/admin/` 及 `GET /api/v1/system/status`，**Then** `/admin/` 返回 200 且页面标题为 `QualityOS`，API 返回 5 字段信封，审计、会话、工具、白名单、通知渠道、诊断页面均正常工作。
+2. **Given** `qos-agent serve` 正在运行，**When** 浏览器或测试客户端访问 `/admin/` 及 `GET /api/v1/info`，**Then** `/admin/` 返回 200 且页面标题为 `QualityOS`，API 返回 5 字段信封，审计、会话、工具、白名单、通知渠道、诊断页面均正常工作。
 
 ---
 
