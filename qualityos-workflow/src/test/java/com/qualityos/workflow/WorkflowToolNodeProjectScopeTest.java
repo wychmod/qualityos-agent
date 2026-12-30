@@ -174,6 +174,11 @@ class WorkflowToolNodeProjectScopeTest {
     }
 
     @Override
+    public List<WorkflowRun> listNonTerminalRuns() {
+      return runs.values().stream().filter(run -> !run.status().terminal()).toList();
+    }
+
+    @Override
     public void saveNodeExecution(WorkflowNodeExecution execution) {
       nodes.put(execution.executionId(), execution);
     }
