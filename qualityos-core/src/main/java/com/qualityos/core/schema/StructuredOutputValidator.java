@@ -4,6 +4,7 @@ import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.networknt.schema.AbsoluteIri;
 import com.networknt.schema.InputFormat;
 import com.networknt.schema.Schema;
@@ -11,8 +12,12 @@ import com.networknt.schema.SchemaLocation;
 import com.networknt.schema.SchemaRegistry;
 import com.networknt.schema.SpecificationVersion;
 import com.networknt.schema.resource.SchemaLoader;
+import java.io.ByteArrayOutputStream;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.Deque;
 import java.util.IdentityHashMap;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
@@ -33,9 +38,9 @@ import org.slf4j.LoggerFactory;
  * <p><b>fail-closed 的外部引用阻断</b>：三层防线，任一命中即拒绝，绝不联网、绝不读盘。
  *
  * <ol>
- *   <li><b>静态扫描</b>：遍历 Schema 文档，任何 {@code $ref} / {@code $dynamicRef} / {@code $recursiveRef} 都必须以
- *       {@code #} 开头（仅允许文档内 JSON Pointer）。{@code http:} / {@code https:} / {@code file:}
- *       以及相对路径一律拒绝——这是 SSRF 与本地文件读取的唯一入口。
+ *   <li><b>静态扫描</b>：遍历 Schema 文档，任何 {@code $ref} / {@code $dynamicRef} 都必须以 {@code #} 开头（仅允许文档内
+ *       JSON Pointer）。{@code http:} / {@code https:} / {@code file:} 以及相对路径一律拒绝——这是 SSRF
+ *       与本地文件读取的唯一入口（{@code $recursiveRef} 不是 Draft 2020-12 关键字，库会忽略它，这里同样不参与环检测）。
  *   <li><b>加载器黑名单</b>：{@link SchemaLoader} 的 {@code block} 谓词拦住除官方 Draft 2020-12 元 Schema 之外的任何
  *       {@code http:} / {@code https:} / {@code file:} IRI，且显式关闭远程抓取。
  *   <li><b>方言白名单</b>：{@code $schema} 只接受 Draft 2020-12，避免借「换方言」把加载引到别的元 Schema 上。
@@ -67,14 +72,33 @@ public final class StructuredOutputValidator {
 
   private static final String META_SCHEMA_IRI = META_SCHEMA_PREFIX + "schema";
 
-  /** Schema 文档里的引用关键字：值不是 {@code #} 开头即视为外部引用。 */
-  private static final List<String> REF_KEYWORDS = List.of("$ref", "$dynamicRef", "$recursiveRef");
+  /** Schema 文档里的活动引用关键字：值不是 {@code #} 开头即视为外部引用。 */
+  private static final List<String> REF_KEYWORDS = List.of("$ref", "$dynamicRef");
 
-  /** 这些关键字的直接子节点是「名称 → 子 Schema」映射，属性名本身不是 Schema 关键字。 */
-  private static final Set<String> SCHEMA_MAP_KEYWORDS =
-      Set.of("properties", "patternProperties", "$defs", "definitions", "dependentSchemas");
+  /** 这些关键字的直接子节点是「名称 → 子 Schema」映射，属性名本身不是 Schema 关键字（顺序固定以保证报错可复现）。 */
+  private static final List<String> SCHEMA_MAP_KEYWORDS =
+      List.of("properties", "patternProperties", "$defs", "definitions", "dependentSchemas");
 
-  /** 这些关键字的值是数据而非 Schema，不能把数据里恰好出现的 {@code $ref} 当引用校验。 */
+  /** 这些关键字的值是「子 Schema 数组」，每个元素都是一个子 Schema 位置。 */
+  private static final List<String> SCHEMA_ARRAY_KEYWORDS =
+      List.of("allOf", "anyOf", "oneOf", "prefixItems");
+
+  /** 这些关键字的值是单个子 Schema（{@code then}/{@code else} 仅在存在同级 {@code if} 时生效）。 */
+  private static final List<String> SCHEMA_VALUE_KEYWORDS =
+      List.of(
+          "items",
+          "additionalProperties",
+          "contains",
+          "propertyNames",
+          "not",
+          "if",
+          "then",
+          "else",
+          "unevaluatedProperties",
+          "unevaluatedItems",
+          "contentSchema");
+
+  /** 这些关键字的值是数据而非 Schema，不能把数据里恰好出现的 {@code $ref} 当引用校验或环边。 */
   private static final Set<String> DATA_KEYWORDS = Set.of("const", "enum", "default", "examples");
 
   /**
@@ -86,7 +110,7 @@ public final class StructuredOutputValidator {
   private static final List<String> SAME_INSTANCE_ARRAY_KEYWORDS =
       List.of("allOf", "anyOf", "oneOf");
 
-  /** 单值、且在同一实例位置求值的子 Schema 关键字。{@code if}/{@code then}/{@code else} 恒被求值，故属此类。 */
+  /** 单值、且在同一实例位置求值的子 Schema 关键字。{@code then}/{@code else} 需同级有 {@code if} 才生效。 */
   private static final List<String> SAME_INSTANCE_VALUE_KEYWORDS =
       List.of("not", "if", "then", "else");
 
@@ -95,6 +119,9 @@ public final class StructuredOutputValidator {
 
   /** 环检测与锚点解析都可能碰到超长路径：错误消息里只回显这么多字符。 */
   private static final int CYCLE_PATH_LIMIT = 120;
+
+  /** 整条环路径的消息上限：避免超长标签拼接后把响应 / 日志撑爆。 */
+  private static final int CYCLE_MESSAGE_LIMIT = 300;
 
   /** 文档内锚点关键字：本地引用 {@code #name} 的解析目标。 */
   private static final List<String> ANCHOR_KEYWORDS = List.of("$anchor", "$dynamicAnchor");
@@ -116,6 +143,16 @@ public final class StructuredOutputValidator {
 
   /** JSON Pointer 段允许的连接符（PMD 不把字面量 {@code '_'} 当自解释值，集中成常量）。 */
   private static final char UNDERSCORE = '_';
+
+  /** 十六进制解码用字符常量（P3C 魔法值规则要求集中定义）。 */
+  private static final char DIGIT_ZERO = '0';
+
+  private static final char DIGIT_NINE = '9';
+  private static final char LOWER_HEX_START = 'a';
+  private static final char LOWER_HEX_END = 'f';
+  private static final char UPPER_HEX_START = 'A';
+  private static final char UPPER_HEX_END = 'F';
+  private static final int HEX_LETTER_OFFSET = 10;
 
   /** 文档内 JSON Pointer 引用的前缀：只允许 {@code #} 开头的引用（外部引用一律拒绝）。 */
   private static final String LOCAL_REF_PREFIX = "#";
@@ -339,7 +376,7 @@ public final class StructuredOutputValidator {
     if (!document.isObject()) {
       return;
     }
-    RefTargets targets = RefTargets.of(document);
+    RefTargets targets = RefTargets.of(where, document);
     List<String> cycle = new ArrayList<>();
     // 必须从**每个**子 Schema 出发搜，而不只是根：环可能只经 properties / items 等消耗实例的关键字才够得着
     // （例：{"properties":{"p":{"$ref":"#/$defs/b"}},"$defs":{"b":{"allOf":[{"$ref":"#/$defs/b"}]}}}）。
@@ -352,7 +389,7 @@ public final class StructuredOutputValidator {
         throw new InvalidSchemaException(
             where
                 + ": JSON Schema 存在不消耗实例位置的引用环（"
-                + String.join(" → ", cycle)
+                + formatCycle(cycle)
                 + "），校验任意输出都会无限递归；请用 properties / items 等消耗实例的关键字打断环");
       }
     }
@@ -415,17 +452,17 @@ public final class StructuredOutputValidator {
   }
 
   /**
-   * 同一实例位置上的后继：三种引用关键字的解析目标 + 七类同位置组合关键字的值。
+   * 同一实例位置上的后继：两种活动引用关键字（{@code $ref} / {@code $dynamicRef}）的解析目标 + 同位置组合关键字的值。
    *
-   * <p>{@code $dynamicRef} / {@code $recursiveRef} 与 {@code $ref} 一样在<b>同一个</b>实例位置求值（动态锚点只改变「跳到哪个
-   * 锚」），因此同样会产生无界环，必须一起参与判环。
+   * <p>{@code $dynamicRef} 与 {@code $ref} 一样在<b>同一个</b>实例位置求值（动态锚点只改变「跳到哪个
+   * 锚」），因此同样会产生无界环，必须一起参与判环。{@code $recursiveRef} 是 Draft 2019-09 关键字，Draft 2020-12 下库会忽略它，不作为有效环边。
    */
   private static List<JsonNode> sameInstanceNeighbours(JsonNode node, RefTargets targets) {
     List<JsonNode> next = new ArrayList<>();
     for (String keyword : REF_KEYWORDS) {
       JsonNode ref = node.get(keyword);
       if (ref != null && ref.isTextual()) {
-        JsonNode target = targets.resolve(ref.asText());
+        JsonNode target = targets.resolve(node, ref.asText());
         if (target != null) {
           next.add(target);
         }
@@ -445,6 +482,9 @@ public final class StructuredOutputValidator {
       }
     }
     for (String keyword : SAME_INSTANCE_VALUE_KEYWORDS) {
+      if (isConditionalBranch(node, keyword)) {
+        continue;
+      }
       JsonNode value = node.get(keyword);
       if (value != null) {
         children.add(value);
@@ -457,14 +497,21 @@ public final class StructuredOutputValidator {
     return children;
   }
 
+  /** {@code then}/{@code else} 只有在同级存在 {@code if} 时才参与校验；缺 {@code if} 时库直接忽略它们。 */
+  private static boolean isConditionalBranch(JsonNode node, String keyword) {
+    return ("then".equals(keyword) || "else".equals(keyword)) && node.get("if") == null;
+  }
+
   /**
    * 环路径的可读标签：优先 {@code $anchor} / {@code $dynamicAnchor} / {@code $id}，否则用该节点在文档里的 JSON Pointer。
+   *
+   * <p>所有标签都可能是用户可控字符串（属性名、锚点名、$id），统一经 {@link #boundLabel} 做 CRLF 净化与长度截断。
    */
   private static String labelOf(JsonNode node, RefTargets targets) {
     for (String keyword : ANCHOR_KEYWORDS) {
       JsonNode anchor = node == null ? null : node.get(keyword);
       if (anchor != null && anchor.isTextual()) {
-        return "#" + anchor.asText();
+        return "#" + boundLabel(anchor.asText());
       }
     }
     JsonNode id = node == null ? null : node.get(IDENTIFIER_KEYWORD);
@@ -472,90 +519,202 @@ public final class StructuredOutputValidator {
       return "#" + boundLabel(id.asText());
     }
     String pointer = targets.pointerOf(node);
-    return pointer == null || pointer.isEmpty() ? "#" : "#" + pointer;
+    return pointer == null || pointer.isEmpty() ? "#" : "#" + boundLabel(pointer);
   }
 
-  /** 标签长度上限 + CRLF 净化（错误消息不能带换行，也不能被超长锚点撑爆）。 */
+  /** 标签长度上限 + CRLF 净化（错误消息不能带换行，也不能被超长锚点 / 属性名撑爆）。 */
   private static String boundLabel(String value) {
     String text = value == null ? "" : value.replaceAll("[\r\n]", "_");
     return text.length() > CYCLE_PATH_LIMIT ? text.substring(0, CYCLE_PATH_LIMIT) + "…" : text;
   }
 
-  /** 文档内本地引用目标的索引（JSON Pointer 与 {@code $anchor} / {@code $dynamicAnchor}），用于环检测时解析后继。 */
+  /** 整条环路径再做一次总长度上限与 CRLF 净化，避免多节点环把消息撑爆。 */
+  private static String formatCycle(List<String> cycle) {
+    String joined = String.join(" → ", cycle).replaceAll("[\r\n]", "_");
+    if (joined.length() > CYCLE_MESSAGE_LIMIT) {
+      return joined.substring(0, CYCLE_MESSAGE_LIMIT) + "…";
+    }
+    return joined;
+  }
+
+  /**
+   * 文档内本地引用目标的索引（JSON Pointer 与 {@code $anchor} / {@code $dynamicAnchor}），用于环检测时解析后继。
+   *
+   * <p><b>按 {@code $id} 资源分作用域</b>：Draft 2020-12 里每个带 {@code $id} 的子 Schema 都是独立 Schema 资源，片段引用
+   * {@code #/...} / {@code #anchor} 都相对<b>当前</b>资源解析，而不是整份文档的全局表。否则：内嵌资源的 {@code #/$defs/X}
+   * 会被错误地解析到外层文档的同名路径（漏检真环或误拒合法 Schema），跨资源重名锚点的解析结果也会随声明顺序 漂移。这里为每个资源分别维护 Pointer /
+   * 锚点索引，节点通过对象身份归属到最近一层 {@code $id} 资源。
+   *
+   * <p>只索引真正子 Schema 位置：{@code const}/{@code enum}/{@code default}/{@code examples} 等数据节点，以及无同级
+   * {@code if} 时被库忽略的 {@code then}/{@code else} 子树都不进入环图。
+   */
   private static final class RefTargets {
 
-    private final Map<String, JsonNode> pointers = new LinkedHashMap<>();
-    private final Map<String, JsonNode> anchors = new LinkedHashMap<>();
+    /** 一个 {@code $id} 资源内的相对 Pointer / 锚点作用域。 */
+    private static final class Resource {
+      private final Map<String, JsonNode> pointers = new LinkedHashMap<>();
+      private final Map<String, JsonNode> anchors = new LinkedHashMap<>();
+    }
 
-    /** 反向索引：节点对象身份 → 它在文档里的 JSON Pointer（环路径标签与遍历起点都用它）。 */
+    /** 一个子 Schema 位置及其相对当前资源的 Pointer 段。 */
+    private record SchemaChild(JsonNode node, String pointerSegment) {}
+
+    /** 待处理的嵌入资源根。 */
+    private record PendingResource(Resource resource, JsonNode root, String documentPointer) {}
+
+    /** 待遍历的节点：资源内相对 Pointer 与整份文档 Pointer 分开记，后者仅用于错误消息标签。 */
+    private record Pending(JsonNode node, String resourcePointer, String documentPointer) {}
+
+    private final Resource rootResource = new Resource();
+
+    /** 节点对象身份 → 所属 {@code $id} 资源（解析 {@code $ref} 时决定作用域）。 */
+    private final IdentityHashMap<JsonNode, Resource> owners = new IdentityHashMap<>();
+
+    /** 反向索引：节点对象身份 → 它在整份文档里的 JSON Pointer（环路径标签）。 */
     private final IdentityHashMap<JsonNode, String> locations = new IdentityHashMap<>();
 
-    /** 前向索引：文档顺序的全部子 Schema 节点（对象 / 数组，环检测的遍历起点）。 */
+    /** 前向索引：文档顺序的全部子 Schema 节点（环检测的遍历起点）。 */
     private final List<JsonNode> nodes = new ArrayList<>();
 
-    /** 待遍历的节点及其在文档里的 JSON Pointer。 */
-    private record Pending(JsonNode node, String pointer) {}
-
-    private static RefTargets of(JsonNode document) {
+    private static RefTargets of(String where, JsonNode document) {
       RefTargets targets = new RefTargets();
-      targets.index(document);
+      Deque<PendingResource> pending = new ArrayDeque<>();
+      pending.add(new PendingResource(targets.rootResource, document, ""));
+      while (!pending.isEmpty()) {
+        PendingResource next = pending.removeFirst();
+        targets.indexResource(where, next, pending);
+      }
       return targets;
     }
 
-    /** 一次前向遍历同时建两份索引；同一锚点重复声明时以先出现者为准（元 Schema 已禁止重复）。 */
-    private void index(JsonNode document) {
-      List<Pending> stack = new ArrayList<>();
-      stack.add(new Pending(document, ""));
+    /** 遍历一个 {@code $id} 资源：登记 Pointer / 锚点，遇到嵌套 {@code $id} 只登记入口并交给新资源处理。 */
+    private void indexResource(
+        String where, PendingResource initial, Deque<PendingResource> pending) {
+      Resource resource = initial.resource();
+      Deque<Pending> stack = new ArrayDeque<>();
+      stack.push(new Pending(initial.root(), ROOT_POINTER_KEY, initial.documentPointer()));
+      Set<JsonNode> seen = Collections.newSetFromMap(new IdentityHashMap<>());
       while (!stack.isEmpty()) {
-        Pending entry = stack.remove(stack.size() - 1);
-        JsonNode current = entry.node();
-        String pointer = entry.pointer();
-        pointers.putIfAbsent(pointer, current);
-        locations.putIfAbsent(current, pointer);
-        if (current.isObject() || current.isArray()) {
-          nodes.add(current);
+        Pending current = stack.pop();
+        JsonNode node = current.node();
+        if (node == null) {
+          continue;
         }
-        if (current.isObject()) {
-          for (String keyword : ANCHOR_KEYWORDS) {
-            JsonNode anchor = current.get(keyword);
-            if (anchor != null && anchor.isTextual()) {
-              anchors.putIfAbsent(anchor.asText(), current);
-            }
+        resource.pointers.putIfAbsent(current.resourcePointer(), node);
+        owners.putIfAbsent(node, resource);
+        locations.putIfAbsent(node, current.documentPointer());
+        if (node.isObject() || node.isArray()) {
+          if (seen.add(node)) {
+            nodes.add(node);
           }
-          Iterator<Map.Entry<String, JsonNode>> fields = current.fields();
-          while (fields.hasNext()) {
-            Map.Entry<String, JsonNode> field = fields.next();
-            stack.add(
-                new Pending(
-                    field.getValue(),
-                    pointer + POINTER_SEPARATOR + escapePointerSegment(field.getKey())));
+        }
+        if (!node.isObject()) {
+          continue;
+        }
+        indexAnchors(where, resource, node);
+        List<SchemaChild> children = schemaChildren(node);
+        for (int index = children.size() - 1; index >= 0; index--) {
+          SchemaChild child = children.get(index);
+          JsonNode childNode = child.node();
+          if (childNode == null) {
+            continue;
           }
-        } else if (current.isArray()) {
-          int position = 0;
-          for (JsonNode child : current) {
-            stack.add(new Pending(child, pointer + POINTER_SEPARATOR + position));
-            position++;
+          String resourcePointer = current.resourcePointer() + child.pointerSegment();
+          String documentPointer = current.documentPointer() + child.pointerSegment();
+          if (childNode.isObject() && hasIdentifier(childNode)) {
+            // 父资源仍可用 Pointer 指向嵌入资源根（例：#/$defs/A），但子 Schema 归新资源作用域。
+            resource.pointers.putIfAbsent(resourcePointer, childNode);
+            Resource nested = new Resource();
+            pending.addLast(new PendingResource(nested, childNode, documentPointer));
+          } else {
+            stack.push(new Pending(childNode, resourcePointer, documentPointer));
           }
         }
       }
+    }
+
+    private static void indexAnchors(String where, Resource resource, JsonNode node) {
+      for (String keyword : ANCHOR_KEYWORDS) {
+        JsonNode anchor = node.get(keyword);
+        if (anchor == null || !anchor.isTextual()) {
+          continue;
+        }
+        String name = anchor.asText();
+        JsonNode prior = resource.anchors.putIfAbsent(name, node);
+        if (prior != null && prior != node) {
+          // 同一资源内重名锚点本就非法；不能按声明顺序静默取一个，否则环检测结果不可复现。
+          throw new InvalidSchemaException(
+              where + ": JSON Schema 在同一个 $id 资源内重复声明锚点 #" + boundLabel(name));
+        }
+      }
+    }
+
+    /** 真正子 Schema 位置（跳过数据关键字；无同级 {@code if} 的 {@code then}/{@code else} 被库忽略）。 */
+    private static List<SchemaChild> schemaChildren(JsonNode node) {
+      List<SchemaChild> children = new ArrayList<>();
+      for (String keyword : SCHEMA_MAP_KEYWORDS) {
+        JsonNode value = node.get(keyword);
+        if (value == null || !value.isObject()) {
+          continue;
+        }
+        Iterator<Map.Entry<String, JsonNode>> fields = value.fields();
+        while (fields.hasNext()) {
+          Map.Entry<String, JsonNode> field = fields.next();
+          children.add(
+              new SchemaChild(
+                  field.getValue(),
+                  POINTER_SEPARATOR
+                      + keyword
+                      + POINTER_SEPARATOR
+                      + escapePointerSegment(field.getKey())));
+        }
+      }
+      for (String keyword : SCHEMA_ARRAY_KEYWORDS) {
+        JsonNode value = node.get(keyword);
+        if (value == null || !value.isArray()) {
+          continue;
+        }
+        int position = 0;
+        for (JsonNode child : value) {
+          children.add(
+              new SchemaChild(child, POINTER_SEPARATOR + keyword + POINTER_SEPARATOR + position));
+          position++;
+        }
+      }
+      for (String keyword : SCHEMA_VALUE_KEYWORDS) {
+        if (isConditionalBranch(node, keyword)) {
+          continue;
+        }
+        JsonNode value = node.get(keyword);
+        if (value != null) {
+          children.add(new SchemaChild(value, POINTER_SEPARATOR + keyword));
+        }
+      }
+      return children;
+    }
+
+    private static boolean hasIdentifier(JsonNode node) {
+      JsonNode id = node.get(IDENTIFIER_KEYWORD);
+      return id != null && id.isTextual();
     }
 
     /** 解析 {@code #} / {@code #anchor} / {@code #/pointer}；解不出返回 null（悬空引用由库在编译期报错）。 */
-    private JsonNode resolve(String ref) {
+    private JsonNode resolve(JsonNode from, String ref) {
       if (ref == null || !ref.startsWith(LOCAL_REF_PREFIX)) {
         return null;
       }
-      String fragment = ref.substring(LOCAL_REF_PREFIX.length());
+      Resource resource = from == null ? rootResource : owners.getOrDefault(from, rootResource);
+      String fragment = percentDecode(ref.substring(LOCAL_REF_PREFIX.length()));
       if (fragment.isEmpty()) {
-        return pointers.get(ROOT_POINTER_KEY);
+        return resource.pointers.get(ROOT_POINTER_KEY);
       }
       if (fragment.startsWith(POINTER_SEPARATOR)) {
-        return pointers.get(fragment);
+        return resource.pointers.get(canonicalPointer(fragment));
       }
-      return anchors.get(fragment);
+      return resource.anchors.get(fragment);
     }
 
-    /** 节点在文档里的 JSON Pointer；根节点为空串，未登记返回 null。 */
+    /** 节点在整份文档里的 JSON Pointer；根节点为空串，未登记返回 null。 */
     private String pointerOf(JsonNode node) {
       return node == null ? null : locations.get(node);
     }
@@ -568,6 +727,59 @@ public final class StructuredOutputValidator {
     /** JSON Pointer 的段转义（{@code ~} → {@code ~0}、{@code /} → {@code ~1}）。 */
     private static String escapePointerSegment(String segment) {
       return segment.replace("~", "~0").replace("/", "~1");
+    }
+
+    /** 按 RFC 3986 百分号解码（{@code +} 保持字面量）；非法转义原样保留，避免漏判。 */
+    private static String percentDecode(String value) {
+      ByteArrayOutputStream bytes = new ByteArrayOutputStream(value.length());
+      int index = 0;
+      while (index < value.length()) {
+        char current = value.charAt(index);
+        if (current == '%' && index + 2 < value.length()) {
+          int high = hexDigit(value.charAt(index + 1));
+          int low = hexDigit(value.charAt(index + 2));
+          if (high >= 0 && low >= 0) {
+            bytes.write((high << 4) | low);
+            index += 3;
+            continue;
+          }
+        }
+        int codePoint = value.codePointAt(index);
+        if (codePoint < 0x80) {
+          bytes.write(codePoint);
+        } else {
+          byte[] encoded =
+              new String(Character.toChars(codePoint)).getBytes(StandardCharsets.UTF_8);
+          bytes.write(encoded, 0, encoded.length);
+        }
+        index += Character.charCount(codePoint);
+      }
+      return bytes.toString(StandardCharsets.UTF_8);
+    }
+
+    private static int hexDigit(char value) {
+      if (value >= DIGIT_ZERO && value <= DIGIT_NINE) {
+        return value - DIGIT_ZERO;
+      }
+      if (value >= LOWER_HEX_START && value <= LOWER_HEX_END) {
+        return value - LOWER_HEX_START + HEX_LETTER_OFFSET;
+      }
+      if (value >= UPPER_HEX_START && value <= UPPER_HEX_END) {
+        return value - UPPER_HEX_START + HEX_LETTER_OFFSET;
+      }
+      return -1;
+    }
+
+    /** 把 Pointer 的每段 ~1/~0 解码后按规范重新转义，归一化 {@code ~0}/{@code ~1} 写法。 */
+    private static String canonicalPointer(String pointer) {
+      String[] segments =
+          pointer.substring(POINTER_SEPARATOR.length()).split(POINTER_SEPARATOR, -1);
+      StringBuilder canonical = new StringBuilder(pointer.length());
+      for (String segment : segments) {
+        String unescaped = segment.replace("~1", "/").replace("~0", "~");
+        canonical.append(POINTER_SEPARATOR).append(escapePointerSegment(unescaped));
+      }
+      return canonical.toString();
     }
   }
 
@@ -589,7 +801,7 @@ public final class StructuredOutputValidator {
 
   /** Draft 2020-12 元 Schema 校验：{@code {"type": 12345}} 这类非法关键字必须在此失败。 */
   private void requireMetaSchemaConformant(String where, JsonNode document) {
-    String text = document.toString();
+    String text = metaValidationText(document);
     List<com.networknt.schema.Error> violations;
     try {
       violations = metaSchema.validate(text, InputFormat.JSON);
@@ -608,6 +820,31 @@ public final class StructuredOutputValidator {
     }
     throw new InvalidSchemaException(
         where + ": JSON Schema 未通过 Draft 2020-12 元 Schema 校验（" + first + "）");
+  }
+
+  /**
+   * 元 Schema 校验文本：库自带的 2020-12 元 Schema 把已废弃的 {@code $recursiveAnchor} 声明成锚点字符串，但 {@link
+   * Schema#getSchema}（3.0.0）实际按 2019-09 的布尔语义忽略它（布尔值可正常编译 / 校验）。为与库行为一致、避免误拒 {@code
+   * {"$recursiveAnchor":true,"$recursiveRef":"#"}}，仅在元校验副本里把布尔 {@code $recursiveAnchor} 归一成字符串；原始
+   * Schema 与真实编译仍走原文，字符串形态若库不接受会由编译阶段拒绝。
+   */
+  private static String metaValidationText(JsonNode document) {
+    JsonNode copy = document.deepCopy();
+    normalizeLegacyRecursiveAnchor(copy);
+    return copy.toString();
+  }
+
+  private static void normalizeLegacyRecursiveAnchor(JsonNode node) {
+    if (node.isObject()) {
+      ObjectNode object = (ObjectNode) node;
+      JsonNode anchor = object.get("$recursiveAnchor");
+      if (anchor != null && anchor.isBoolean()) {
+        object.put("$recursiveAnchor", anchor.asBoolean() ? "true" : "false");
+      }
+      object.elements().forEachRemaining(StructuredOutputValidator::normalizeLegacyRecursiveAnchor);
+    } else if (node.isArray()) {
+      node.elements().forEachRemaining(StructuredOutputValidator::normalizeLegacyRecursiveAnchor);
+    }
   }
 
   /** 把库的错误列表折成 {@code <jsonPath>: <message>}，去重、限条数、限长度、CRLF 净化。 */

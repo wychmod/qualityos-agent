@@ -3,6 +3,7 @@ package com.qualityos.core.schema;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.assertj.core.api.Assertions.catchThrowable;
 
 import java.util.List;
 import org.junit.jupiter.api.DisplayName;
@@ -35,7 +36,24 @@ class StructuredOutputCyclicSchemaTest {
           "{\"not\":{\"$ref\":\"#/$defs/x\"},\"$defs\":{\"x\":{\"not\":{\"$ref\":\"#/$defs/x\"}}}}",
           "{\"$ref\":\"#/$defs/a\",\"$defs\":{\"a\":{\"$ref\":\"#/$defs/b\"},\"b\":{\"$ref\":\"#/$defs/a\"}}}",
           "{\"$dynamicAnchor\":\"x\",\"$dynamicRef\":\"#x\"}",
-          "{\"$anchor\":\"me\",\"$ref\":\"#me\"}");
+          "{\"$anchor\":\"me\",\"$ref\":\"#me\"}",
+          // D1：fragment 经 RFC 3986 百分号编码（%24 = $、%2F = /），解码后仍是自环。
+          "{\"$schema\":\"https://json-schema.org/draft/2020-12/schema\","
+              + "\"$ref\":\"#/%24defs/X\",\"$defs\":{\"X\":{\"$ref\":\"#/%24defs/X\"}}}",
+          "{\"$schema\":\"https://json-schema.org/draft/2020-12/schema\","
+              + "\"$ref\":\"#%2F$defs%2FX\",\"$defs\":{\"X\":{\"$ref\":\"#%2F$defs%2FX\"}}}",
+          // D2：$id 内嵌资源内 #/$defs/X 相对当前资源解析，指向自身形成真环。
+          "{\"$schema\":\"https://json-schema.org/draft/2020-12/schema\","
+              + "\"$defs\":{\"A\":{\"$id\":\"https://example.com/a\","
+              + "\"$defs\":{\"X\":{\"$ref\":\"#/$defs/X\"}},\"$ref\":\"#/$defs/X\"}},"
+              + "\"$ref\":\"#/$defs/A\"}",
+          // D2：a / b 两个资源各自声明 $anchor:x，B 的 #x 只应指向 B 自身（声明顺序无关）。
+          crossResourceAnchorCycle(false),
+          crossResourceAnchorCycle(true),
+          // D3：then 有同级 if 时才生效，其分支自环必须拒绝。
+          "{\"if\":{\"type\":\"object\"},\"then\":{\"$ref\":\"#/then\"}}",
+          // dependentSchemas 同位置边自环。
+          "{\"dependentSchemas\":{\"a\":{\"$ref\":\"#/dependentSchemas/a\"}}}");
 
   /**
    * 环只能经「消耗实例」的关键字够得着的形态：这些关键字本身不构成同位置边，但它们指向的子 Schema 一旦自环，
@@ -69,6 +87,43 @@ class StructuredOutputCyclicSchemaTest {
           "{\"allOf\":[{\"type\":\"object\",\"properties\":{\"x\":{\"type\":\"string\"}}},"
               + "{\"type\":\"object\",\"properties\":{\"y\":{\"type\":\"string\"}}}],"
               + "\"if\":{\"properties\":{\"k\":{\"const\":1}}},\"then\":{\"required\":[\"k\"]}}");
+
+  /** D2 正例：A 的内嵌资源 #/$defs/X 应解析到 A/$defs/X，而不是外层文档同名路径。 */
+  private static final String EMBEDDED_RESOURCE_SHADOWS_OUTER_X =
+      "{\"$schema\":\"https://json-schema.org/draft/2020-12/schema\","
+          + "\"$defs\":{\"X\":{\"$ref\":\"#/$defs/A\"},"
+          + "\"A\":{\"$id\":\"https://example.com/a\","
+          + "\"$defs\":{\"X\":{\"type\":\"string\"}},\"$ref\":\"#/$defs/X\"}}}";
+
+  /** D3 正例：库校验通过的合法 Schema，入口不得误拒。 */
+  private static final List<String> LEGAL_SCHEMAS_NOT_CYCLES =
+      List.of(
+          // const / examples / default / enum 是数据，里面的 $ref 字符串不是 Schema 引用
+          "{\"type\":\"object\",\"const\":{\"$ref\":\"#/const\"}}",
+          "{\"type\":\"object\",\"examples\":[{\"$ref\":\"#/examples/0\"}]}",
+          "{\"type\":\"object\",\"default\":{\"$ref\":\"#/default\"}}",
+          "{\"type\":\"object\",\"enum\":[{\"$ref\":\"#/enum/0\"}]}",
+          // 无同级 if 的 then / else 被 Draft 2020-12 忽略
+          "{\"then\":{\"$ref\":\"#/then\"}}",
+          "{\"else\":{\"$ref\":\"#/else\"}}",
+          // $recursiveRef 是 2019-09 关键字，2020-12 下库忽略它
+          "{\"$recursiveAnchor\":true,\"$recursiveRef\":\"#\"}",
+          // 两个 $id 资源各自声明同名 $anchor 是合法的，不构成环
+          "{\"$schema\":\"https://json-schema.org/draft/2020-12/schema\","
+              + "\"$defs\":{\"A\":{\"$id\":\"https://example.com/a\",\"$anchor\":\"x\","
+              + "\"type\":\"string\"},"
+              + "\"B\":{\"$id\":\"https://example.com/b\",\"$anchor\":\"x\",\"type\":\"string\"}}}",
+          // 内嵌资源基址正确：A 的 #/$defs/X 是 A 自己的 X，不是外层同名的 X
+          EMBEDDED_RESOURCE_SHADOWS_OUTER_X);
+
+  /** 同一组 schema，仅调换 a / b 两个 $id 资源的声明顺序；真环必须在两种顺序下都被拒绝。 */
+  private static String crossResourceAnchorCycle(boolean bFirst) {
+    String a = "\"A\":{\"$id\":\"https://example.com/a\",\"$anchor\":\"x\",\"type\":\"string\"}";
+    String b = "\"B\":{\"$id\":\"https://example.com/b\",\"$anchor\":\"x\",\"$ref\":\"#x\"}";
+    return "{\"$schema\":\"https://json-schema.org/draft/2020-12/schema\",\"$defs\":{"
+        + (bFirst ? b + "," + a : a + "," + b)
+        + "}}";
+  }
 
   @Test
   @DisplayName("不消耗实例的 $ref 环在构造期即被拒（400 / 零模型调用），绝不等到终态校验才爆栈")
@@ -105,6 +160,98 @@ class StructuredOutputCyclicSchemaTest {
           .as("schema=%s", schema)
           .doesNotThrowAnyException();
     }
+  }
+
+  @Test
+  @DisplayName("数据节点里的本地 $ref、无 if 的 then/else、2020-12 $recursiveRef、$id 资源作用域均不误拒")
+  void legalSchemasWithNonSchemaRefsAndScopedIdsAccepted() {
+    StructuredOutputValidator validator = new StructuredOutputValidator();
+    for (String schema : LEGAL_SCHEMAS_NOT_CYCLES) {
+      assertThatCode(() -> validator.verifySchema("legal", schema))
+          .as("schema=%s", schema)
+          .doesNotThrowAnyException();
+      assertThatCode(() -> new OutputSchemaSpec("legal", "1", schema, false, 2))
+          .as("schema=%s", schema)
+          .doesNotThrowAnyException();
+    }
+  }
+
+  @Test
+  @DisplayName("跨资源重名的 $anchor 按资源作用域解析：仅调换声明顺序不影响真环判定")
+  void crossResourceAnchorsAreScopedDeterministically() {
+    StructuredOutputValidator validator = new StructuredOutputValidator();
+    for (boolean bFirst : new boolean[] {false, true}) {
+      assertThatThrownBy(() -> validator.verifySchema("anchors", crossResourceAnchorCycle(bFirst)))
+          .as("bFirst=%s", bFirst)
+          .isInstanceOf(InvalidSchemaException.class)
+          .hasMessageContaining("引用环");
+    }
+  }
+
+  @Test
+  @DisplayName("同资源内重复声明锚点 fail-closed 拒绝，不依赖声明顺序静默取一个")
+  void duplicateAnchorInSameResourceRejected() {
+    StructuredOutputValidator validator = new StructuredOutputValidator();
+    String schema =
+        "{\"$schema\":\"https://json-schema.org/draft/2020-12/schema\","
+            + "\"$defs\":{\"A\":{\"$anchor\":\"x\",\"type\":\"string\"},"
+            + "\"B\":{\"$anchor\":\"x\",\"type\":\"number\"}}}";
+    assertThatThrownBy(() -> validator.verifySchema("dup", schema))
+        .isInstanceOf(InvalidSchemaException.class)
+        .hasMessageContaining("重复声明锚点");
+  }
+
+  @Test
+  @DisplayName("dependentSchemas 合法用法放行，自环被拒")
+  void dependentSchemasCycleChecked() {
+    StructuredOutputValidator validator = new StructuredOutputValidator();
+    String legal =
+        "{\"type\":\"object\",\"properties\":{\"a\":{\"type\":\"string\"},"
+            + "\"b\":{\"type\":\"string\"}},\"dependentSchemas\":{\"a\":{\"required\":[\"b\"]}}}";
+    assertThatCode(() -> validator.verifySchema("dep-ok", legal)).doesNotThrowAnyException();
+    OutputSchemaSpec spec = new OutputSchemaSpec("dep-ok", "1", legal, false, 2);
+    assertThat(validator.validate(spec, "{\"a\":\"x\",\"b\":\"y\"}").valid()).isTrue();
+    assertThat(validator.validate(spec, "{\"a\":\"x\"}").valid()).isFalse();
+  }
+
+  @Test
+  @DisplayName("环路径含 CRLF / 超长属性名 / 超长 $dynamicAnchor 时错误消息已净化且长度有界")
+  void cycleErrorMessageIsSanitizedAndBounded() {
+    StructuredOutputValidator validator = new StructuredOutputValidator();
+    String crlfProperty = "a\\r\\nb";
+    String crlfSchema =
+        "{\"properties\":{\""
+            + crlfProperty
+            + "\":{\"$ref\":\"#/properties/"
+            + crlfProperty
+            + "\"}}}";
+    assertHygienicMessage(validator, "crlf-schema", crlfSchema);
+
+    String longProperty = "p".repeat(5000);
+    String longPropertySchema =
+        "{\"properties\":{\""
+            + longProperty
+            + "\":{\"$ref\":\"#/properties/"
+            + longProperty
+            + "\"}}}";
+    assertHygienicMessage(validator, "long-prop", longPropertySchema);
+
+    String longAnchor = "a".repeat(5000);
+    String longAnchorSchema =
+        "{\"$dynamicAnchor\":\"" + longAnchor + "\",\"$dynamicRef\":\"#" + longAnchor + "\"}";
+    assertHygienicMessage(validator, "long-anchor", longAnchorSchema);
+  }
+
+  private static void assertHygienicMessage(
+      StructuredOutputValidator validator, String schemaName, String schema) {
+    Throwable failure = catchThrowable(() -> validator.verifySchema(schemaName, schema));
+    assertThat(failure)
+        .as("schema=%s", schemaName)
+        .isInstanceOf(InvalidSchemaException.class)
+        .hasMessageContaining("引用环");
+    String message = failure.getMessage();
+    assertThat(message).doesNotContain("\r").doesNotContain("\n");
+    assertThat(message.length()).as("message length: %s", message.length()).isLessThan(500);
   }
 
   @Test
