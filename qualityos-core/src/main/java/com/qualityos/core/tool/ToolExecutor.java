@@ -1208,7 +1208,11 @@ public final class ToolExecutor {
     }
   }
 
-  /** 021：执行前授权裁决。没有授权服务或没有当前 Profile（纯单测 / 轻量上下文）时放行，保持既有行为；QA 模式记忆工具与跨项目 MCP 工具始终拦截。 */
+  /**
+   * 021：执行前授权裁决。没有授权服务或没有当前 Profile（纯单测 / 轻量上下文）时放行，保持既有行为； 但运行上下文里显式安装的运行级授权（{@link
+   * RunContext#toolGrant()}）在无 Profile 时同样强制生效，并与单次 {@code grantOverride} 求交，避免工作流等确定性执行路径绕过授权；QA
+   * 模式记忆工具与跨项目 MCP 工具始终拦截。
+   */
   private ToolAuthorizationDecision authorize(String toolName, ToolGrant grantOverride) {
     Profile profile = ProfileContext.current();
     if (isQaMemoryToolDenied(profile, toolName)) {
@@ -1221,6 +1225,14 @@ public final class ToolExecutor {
           ToolDenialReason.PROJECT_SCOPE_DENIED,
           "[DENIED:PROJECT_SCOPE_DENIED] 工具不属于当前项目/环境作用域：" + toolName);
     }
+    RunContext context = RunContext.current();
+    if (profile == null && context != null && context.toolGrant() != null) {
+      ToolGrant explicit =
+          grantOverride == null
+              ? context.toolGrant()
+              : grantOverride.restrictTo(context.toolGrant());
+      return authorizeExplicitGrant(toolName, explicit);
+    }
     if (authorizationService == null) {
       return ToolAuthorizationDecision.allow();
     }
@@ -1232,6 +1244,37 @@ public final class ToolExecutor {
       effective = effective.restrictTo(grantOverride);
     }
     return authorizationService.authorizeExecution(profile, effective, toolName);
+  }
+
+  /**
+   * 无 Profile 场景下执行显式受限授权：只接受授权里直调集合包含且未被撤销、目录中存在、当前作用域与可用性都允许的工具。
+   *
+   * <p>没有 Profile 就没有「Profile 声明」可做交集；授权集合本身就是唯一上限（工作流引擎按节点构造单工具授权并叠加白名单）。
+   */
+  private ToolAuthorizationDecision authorizeExplicitGrant(String toolName, ToolGrant grant) {
+    if (toolCatalog != null && toolCatalog.find(toolName) == null) {
+      return ToolAuthorizationDecision.deny(
+          ToolDenialReason.UNKNOWN_TOOL, "[DENIED:UNKNOWN_TOOL] 未注册的工具：" + toolName);
+    }
+    if (!grant.directTools().contains(toolName)) {
+      return ToolAuthorizationDecision.deny(
+          ToolDenialReason.RUN_GRANT_DENIED, "[DENIED:RUN_GRANT_DENIED] 本次运行授权不包含工具：" + toolName);
+    }
+    if (grant.revokedTools().contains(toolName)) {
+      return ToolAuthorizationDecision.deny(
+          ToolDenialReason.TOOL_REVOKED, "[DENIED:TOOL_REVOKED] 工具已被撤销权限：" + toolName);
+    }
+    if (toolCatalog != null && toolCatalog.isBlockedByProjectScope(toolName)) {
+      return ToolAuthorizationDecision.deny(
+          ToolDenialReason.PROJECT_SCOPE_DENIED,
+          "[DENIED:PROJECT_SCOPE_DENIED] 工具不属于当前项目/环境作用域：" + toolName);
+    }
+    if (toolCatalog != null && !toolCatalog.isAvailable(toolName)) {
+      return ToolAuthorizationDecision.deny(
+          ToolDenialReason.TOOL_UNAVAILABLE,
+          "[DENIED:TOOL_UNAVAILABLE] 工具当前已禁用或依赖服务不可用：" + toolName);
+    }
+    return ToolAuthorizationDecision.allow();
   }
 
   /**

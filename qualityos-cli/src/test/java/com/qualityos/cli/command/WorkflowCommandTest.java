@@ -5,6 +5,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.qualityos.cli.QualityOsCli;
+import com.qualityos.core.project.ProjectContext;
+import com.qualityos.core.project.ProjectContextHolder;
 import com.qualityos.core.workflow.WorkflowNodeExecution;
 import com.qualityos.core.workflow.WorkflowNodeStatus;
 import com.qualityos.core.workflow.WorkflowNodeType;
@@ -70,6 +72,32 @@ class WorkflowCommandTest {
     assertThat(seen.get().env()).isEqualTo("fat");
     assertThat(seen.get().async()).isFalse();
     assertThat(seen.get().varsJson()).contains("B-1001");
+  }
+
+  @Test
+  @DisplayName("workflow run 在 --project/--env 作用域内调用引擎，结束后恢复原上下文")
+  void runOpensProjectScopeForEngine() {
+    AtomicReference<ProjectContext> observed = new AtomicReference<>();
+    ProjectContext before = ProjectContextHolder.current();
+
+    Execution execution =
+        execute(
+            request -> {
+              observed.set(ProjectContextHolder.current());
+              return detail("wfr-scope", WorkflowStatus.SUCCEEDED);
+            },
+            "CI-Failure-Triage",
+            "--project",
+            "order",
+            "--env",
+            "fat",
+            "--output",
+            "json");
+
+    assertThat(execution.exitCode()).isEqualTo(WorkflowExitCode.SUCCEEDED);
+    assertThat(observed.get().projectId()).isEqualTo("order");
+    assertThat(observed.get().env()).isEqualTo("fat");
+    assertThat(ProjectContextHolder.current()).isEqualTo(before);
   }
 
   @Test
