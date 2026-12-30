@@ -38,13 +38,29 @@ import org.springframework.http.MediaType;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 
-/** T015 / T018：工作流端点的项目隔离、404 与图校验 400。standaloneSetup，不启动完整容器。 */
+/** T015 / T018：工作流端点的项目隔离、404、注册权限与恢复作用域。standaloneSetup，不启动完整容器。 */
 class WorkflowApiControllerTest {
 
   private static final Instant STARTED = Instant.parse("2026-12-30T00:00:00Z");
   private static final Principal ALICE =
       new Principal(
           "alice", PrincipalType.USER, Set.of(), Set.of(), Set.of("order"), Set.of("fat"));
+  private static final Principal ADMIN =
+      new Principal(
+          "admin",
+          PrincipalType.ADMIN,
+          Set.of("ADMIN"),
+          Set.of(),
+          Set.of("order", "payment"),
+          Set.of("fat", "prod"));
+  private static final Principal MULTI_PROJECT =
+      new Principal(
+          "bob",
+          PrincipalType.USER,
+          Set.of(),
+          Set.of(),
+          Set.of("order", "payment"),
+          Set.of("fat", "prod"));
 
   private FakeEngine engine;
   private MockMvc mvc;
@@ -52,16 +68,23 @@ class WorkflowApiControllerTest {
   @BeforeEach
   void setUp() {
     engine = new FakeEngine();
+    mvc = mvcFor(engine, ADMIN, new ProjectContext("order", "fat"));
+  }
+
+  private static MockMvc mvcFor(Principal principal, ProjectContext context) {
+    return mvcFor(new FakeEngine(), principal, context);
+  }
+
+  private static MockMvc mvcFor(FakeEngine fake, Principal principal, ProjectContext context) {
     WorkflowApiController controller =
         new WorkflowApiController(
-            engine,
+            fake,
             new DefaultAccessAuthorizer(false),
             new SecurityProperties("enforced", List.of(), null, null));
-    mvc =
-        MockMvcBuilders.standaloneSetup(controller)
-            .setControllerAdvice(new GlobalExceptionHandler())
-            .addFilters(new ScopeFilter())
-            .build();
+    return MockMvcBuilders.standaloneSetup(controller)
+        .setControllerAdvice(new GlobalExceptionHandler())
+        .addFilters(new ScopeFilter(principal, context))
+        .build();
   }
 
   @Test
@@ -104,6 +127,35 @@ class WorkflowApiControllerTest {
                 .content("{\"projectId\":\"order\",\"env\":\"fat\",\"document\":\"  \"}"))
         .andExpect(status().isBadRequest())
         .andExpect(jsonPath("$.message").value("工作流定义不能为空"));
+  }
+
+  @Test
+  @DisplayName("非管理员注册工作流返回 403")
+  void nonAdminRegisterIsForbidden() throws Exception {
+    MockMvc aliceMvc = mvcFor(ALICE, new ProjectContext("order", "fat"));
+
+    aliceMvc
+        .perform(
+            post("/api/v1/workflows")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"projectId\":\"order\",\"env\":\"fat\",\"document\":\"name: ok\"}"))
+        .andExpect(status().isForbidden())
+        .andExpect(jsonPath("$.code").value(403));
+  }
+
+  @Test
+  @DisplayName("resume 以 Run 落库的 project/env 打开上下文，而不是请求线程当前作用域")
+  void resumeOpensRunProjectScope() throws Exception {
+    engine.stored = detail("wfr-pay", "payment", "prod", WorkflowStatus.CANCELLED);
+    engine.resumed = detail("wfr-pay", "payment", "prod", WorkflowStatus.SUCCEEDED);
+    MockMvc mvcHeaderOrderFat = mvcFor(engine, MULTI_PROJECT, new ProjectContext("order", "fat"));
+
+    mvcHeaderOrderFat
+        .perform(post("/api/v1/workflow-runs/wfr-pay/resume"))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.data.run.status").value("SUCCEEDED"));
+    assertThat(engine.resumedScope.projectId()).isEqualTo("payment");
+    assertThat(engine.resumedScope.env()).isEqualTo("prod");
   }
 
   @Test
@@ -155,12 +207,19 @@ class WorkflowApiControllerTest {
 
   private static final class ScopeFilter implements Filter {
 
+    private final Principal principal;
+    private final ProjectContext context;
+
+    private ScopeFilter(Principal principal, ProjectContext context) {
+      this.principal = principal;
+      this.context = context;
+    }
+
     @Override
     public void doFilter(ServletRequest request, ServletResponse response, FilterChain chain)
         throws IOException, ServletException {
-      try (ProjectContextHolder.Scope ignored =
-              ProjectContextHolder.open(new ProjectContext("order", "fat"));
-          PrincipalContext.Scope principal = PrincipalContext.open(ALICE)) {
+      try (ProjectContextHolder.Scope ignored = ProjectContextHolder.open(context);
+          PrincipalContext.Scope principalScope = PrincipalContext.open(principal)) {
         chain.doFilter(request, response);
       }
     }
@@ -169,6 +228,8 @@ class WorkflowApiControllerTest {
   private static final class FakeEngine implements WorkflowEngine {
 
     private WorkflowRunDetail stored;
+    private WorkflowRunDetail resumed;
+    private ProjectContext resumedScope;
     private RuntimeException getFailure;
     private RuntimeException registerFailure;
     private int gets;
@@ -219,7 +280,11 @@ class WorkflowApiControllerTest {
 
     @Override
     public WorkflowRunDetail resume(String workflowRunId) {
-      throw new UnsupportedOperationException("resume");
+      this.resumedScope = ProjectContextHolder.current();
+      if (resumed == null) {
+        throw new UnsupportedOperationException("resume");
+      }
+      return resumed;
     }
   }
 }
