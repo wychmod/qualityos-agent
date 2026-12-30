@@ -1,0 +1,905 @@
+From 707a5b857f707627df223576d7fac7fdef8a856e Mon Sep 17 00:00:00 2001
+From: "trae-solo-agent [origin=trae_team]" <solo-agent@trae.ai>
+Date: Wed, 30 Dec 2026 19:04:30 +0800
+Subject: [PATCH] fix(q08): bound OpenAPI expansion and tighten QA tag/SQL DDL
+ parsing
+
+- OpenAPI: charge nodes and bytes per operation, cap $ref depth, enforce
+  a 1 MiB per-chunk serialization cap, and drop the dead ancestors set
+- QA search: match only the tags JSON array via json_each/jsonb_exists with
+  case-sensitive equality; drop hand-written JSON/LIKE escaping
+- SQL DDL: parse comma items so first/last/desc stay column names, skip all
+  schema prefixes, and unescape ]] in bracketed identifiers
+- add regressions for D1-D8
+---
+ .../knowledge/parser/OpenApiSpecParser.java   | 147 ++++++++++++++----
+ .../knowledge/parser/SqlDdlParser.java        |  87 +++++++----
+ .../knowledge/QaKnowledgeHybridRagTest.java   |  39 +++++
+ .../parser/OpenApiSpecRefBudgetTest.java      |  90 +++++++++++
+ .../knowledge/parser/QaDomainParsersTest.java |  80 ++++++++++
+ .../knowledge/JdbcKnowledgeChunkStore.java    |   8 +-
+ .../storage/knowledge/QaSearchSql.java        |  92 +++--------
+ .../storage/knowledge/QaSearchSqlTest.java    |  58 +++++++
+ 8 files changed, 470 insertions(+), 131 deletions(-)
+ create mode 100644 qualityos-storage/src/test/java/com/qualityos/storage/knowledge/QaSearchSqlTest.java
+
+diff --git a/qualityos-knowledge/src/main/java/com/qualityos/knowledge/parser/OpenApiSpecParser.java b/qualityos-knowledge/src/main/java/com/qualityos/knowledge/parser/OpenApiSpecParser.java
+index da9ca378..2a6a90be 100644
+--- a/qualityos-knowledge/src/main/java/com/qualityos/knowledge/parser/OpenApiSpecParser.java
++++ b/qualityos-knowledge/src/main/java/com/qualityos/knowledge/parser/OpenApiSpecParser.java
+@@ -2,6 +2,7 @@ package com.qualityos.knowledge.parser;
+ 
+ import com.qualityos.core.knowledge.KnowledgeErrorCode;
+ import com.qualityos.core.knowledge.KnowledgeException;
++import java.nio.charset.StandardCharsets;
+ import java.util.ArrayDeque;
+ import java.util.ArrayList;
+ import java.util.Deque;
+@@ -16,6 +17,7 @@ public final class OpenApiSpecParser {
+   private static final String REF = "$ref";
+   private static final String CIRCULAR = "$circularRef";
+   private static final String REF_LIMIT = "$refLimitExceeded";
++  private static final String TRUNCATED = "$truncated";
+   private static final String LOCAL_PREFIX = "#/";
+   private static final String POINTER_SEPARATOR = "/";
+   private static final Set<String> METHODS =
+@@ -23,10 +25,28 @@ public final class OpenApiSpecParser {
+ 
+   /**
+    * 单个操作展开后的结构节点上限。分层 {@code $ref} 合流（{@code A -> {B, B}}、{@code B -> {C, C}}）会指数放大： 3 KB 输入可以展开成几十
+-   * MB，不设上限就是一条 OOM / 本地拒绝服务路径。
++   * MB，不设上限就是一条 OOM / 本地拒绝服务路径。每个映射/数组/标量节点与数组元素都扣减额度。
+    */
+   private static final int MAX_EXPANDED_NODES = 20_000;
+ 
++  /** {@code $ref} 链的最大嵌套深度，防止线性深链把递归 inline 打穿栈。 */
++  private static final int MAX_REF_DEPTH = 64;
++
++  /** 单个操作序列化后的 UTF-8 字节上限；远超正常 OpenAPI 操作，又远低于 5 MiB 文档上限。 */
++  private static final int MAX_CHUNK_BYTES = 1024 * 1024;
++
++  /** 映射/数组容器的结构性字节估算（括号、冒号、逗号）。 */
++  private static final int STRUCTURAL_BYTES = 4;
++
++  /** JSON 转义后单个字符的最大 UTF-8 字节数（控制字符按反斜杠 u00XX 写出为 6 字节）。 */
++  private static final int MAX_ESCAPED_CHAR_BYTES = 6;
++
++  private static final int JSON_QUOTE_BYTES = 2;
++  private static final int WRAPPER_RESERVE_BYTES = 128;
++  private static final int ASCII_MAX = 0x7F;
++  private static final int TWO_BYTE_UTF8_MAX = 0x7FF;
++  private static final int MAX_INITIAL_LIST_CAPACITY = 64;
++
+   public List<QaPreparedChunk> parse(String content) {
+     Object loaded = BoundedYaml.load(content);
+     if (!(loaded instanceof Map<?, ?> spec)) {
+@@ -63,14 +83,21 @@ public final class OpenApiSpecParser {
+   private static QaPreparedChunk operationChunk(
+       Map<?, ?> spec, String apiPath, String method, Map<?, ?> operation) {
+     Deque<String> stack = new ArrayDeque<>();
+-    Deque<String> ancestors = new ArrayDeque<>();
+-    Budget budget = new Budget(MAX_EXPANDED_NODES);
+-    Object expanded = inline(operation, spec, stack, ancestors, budget);
++    String upperMethod = asciiUpper(method);
++    int wrapperBytes =
++        jsonBytesUpperBound(apiPath) + jsonBytesUpperBound(upperMethod) + WRAPPER_RESERVE_BYTES;
++    int operationBytes = Math.max(0, MAX_CHUNK_BYTES - wrapperBytes);
++    Budget budget = new Budget(MAX_EXPANDED_NODES, operationBytes);
++    Object expanded = inline(operation, spec, stack, budget);
+     Map<String, Object> body = new LinkedHashMap<>();
+     body.put("apiPath", apiPath);
+-    body.put("httpMethod", asciiUpper(method));
++    body.put("httpMethod", upperMethod);
+     body.put("operation", expanded);
+     String json = BoundedYaml.write(body);
++    if (json.getBytes(StandardCharsets.UTF_8).length > MAX_CHUNK_BYTES) {
++      throw new KnowledgeException(
++          KnowledgeErrorCode.DOCUMENT_TOO_LARGE, "OpenAPI 单操作展开结果超过 1 MiB 上限");
++    }
+     Map<String, Object> meta = new LinkedHashMap<>();
+     meta.put("httpMethod", asciiUpper(method));
+     meta.put("apiPath", apiPath);
+@@ -82,50 +109,72 @@ public final class OpenApiSpecParser {
+         json, asciiUpper(method) + " " + apiPath, 1, lineCount(json), BoundedYaml.write(meta));
+   }
+ 
+-  private static Object inline(
+-      Object node, Map<?, ?> root, Deque<String> stack, Deque<String> ancestors, Budget budget) {
++  private static Object inline(Object node, Map<?, ?> root, Deque<String> stack, Budget budget) {
+     if (node instanceof Map<?, ?> map) {
+       Object ref = map.get(REF);
+       if (ref instanceof String refText && refText.startsWith(LOCAL_PREFIX)) {
+-        return inlineRef(refText, root, stack, ancestors, budget);
++        return inlineRef(refText, root, stack, budget);
++      }
++      if (!budget.tryConsume(1, STRUCTURAL_BYTES)) {
++        return truncated();
+       }
+       Map<String, Object> copy = new LinkedHashMap<>();
+       for (Map.Entry<?, ?> entry : map.entrySet()) {
+-        copy.put(
+-            String.valueOf(entry.getKey()),
+-            inline(entry.getValue(), root, stack, ancestors, budget));
++        String key = String.valueOf(entry.getKey());
++        if (!budget.tryConsume(0, jsonBytesUpperBound(key) + JSON_QUOTE_BYTES + JSON_QUOTE_BYTES)) {
++          copy.put(TRUNCATED, Boolean.TRUE);
++          break;
++        }
++        copy.put(key, inline(entry.getValue(), root, stack, budget));
++        if (budget.exhausted()) {
++          copy.put(TRUNCATED, Boolean.TRUE);
++          break;
++        }
+       }
+       return copy;
+     }
+     if (node instanceof List<?> list) {
+-      List<Object> copy = new ArrayList<>(list.size());
++      if (!budget.tryConsume(1, STRUCTURAL_BYTES)) {
++        return truncated();
++      }
++      List<Object> copy = new ArrayList<>(Math.min(list.size(), MAX_INITIAL_LIST_CAPACITY));
+       for (Object item : list) {
+-        copy.add(inline(item, root, stack, ancestors, budget));
++        if (budget.exhausted()) {
++          copy.add(truncated());
++          break;
++        }
++        copy.add(inline(item, root, stack, budget));
+       }
+       return copy;
+     }
++    if (!budget.tryConsume(1, scalarBytes(node))) {
++      return truncated();
++    }
+     return node;
+   }
+ 
+   private static Object inlineRef(
+-      String refText, Map<?, ?> root, Deque<String> stack, Deque<String> ancestors, Budget budget) {
++      String refText, Map<?, ?> root, Deque<String> stack, Budget budget) {
+     if (stack.contains(refText)) {
+       return marker(CIRCULAR, refText);
+     }
++    if (stack.size() >= MAX_REF_DEPTH || budget.exhausted()) {
++      return marker(REF_LIMIT, refText);
++    }
+     Object target = pointer(root, refText);
+     if (target == null) {
+       return marker(REF, refText);
+     }
+-    // 同一条展开路径上已经展开过的引用不再复制一遍：共享 $ref 的指数膨胀由此变成线性。
+-    // 仍保留原始引用文本，调用方（人和模型）能顺着它回源文档取完整定义。
+-    if (ancestors.contains(refText) || !budget.consume()) {
++    if (!budget.tryConsume(1, jsonBytesUpperBound(refText) + JSON_QUOTE_BYTES)) {
+       return marker(REF_LIMIT, refText);
+     }
+     stack.addLast(refText);
+-    ancestors.addLast(refText);
+-    Object expanded = inline(target, root, stack, ancestors, budget);
+-    ancestors.removeLast();
++    Object expanded = inline(target, root, stack, budget);
+     stack.removeLast();
++    // 目标展开把预算吃光时整个引用退回占位符，保证输出有界且保留可回源的引用文本。
++    if (budget.exhausted()) {
++      return marker(REF_LIMIT, refText);
++    }
+     return expanded;
+   }
+ 
+@@ -135,18 +184,62 @@ public final class OpenApiSpecParser {
+     return marker;
+   }
+ 
+-  /** 单次展开的节点预算；耗尽的引用改写为 {@code $refLimitExceeded} 而不是继续膨胀。 */
++  private static Map<String, Boolean> truncated() {
++    Map<String, Boolean> marker = new LinkedHashMap<>();
++    marker.put(TRUNCATED, Boolean.TRUE);
++    return marker;
++  }
++
++  private static int scalarBytes(Object node) {
++    if (node == null) {
++      return 4;
++    }
++    if (node instanceof String text) {
++      return jsonBytesUpperBound(text);
++    }
++    return jsonBytesUpperBound(String.valueOf(node));
++  }
++
++  /** JSON 字符串序列化字节数的保守上界：转义/控制字符按 6 字节、UTF-8 按字符宽度计。 */
++  private static int jsonBytesUpperBound(String value) {
++    int bytes = JSON_QUOTE_BYTES;
++    for (int index = 0; index < value.length(); index++) {
++      char current = value.charAt(index);
++      if (current == '"' || current == '\\' || current < ' ') {
++        bytes += MAX_ESCAPED_CHAR_BYTES;
++      } else if (current <= ASCII_MAX) {
++        bytes += 1;
++      } else if (current <= TWO_BYTE_UTF8_MAX) {
++        bytes += 2;
++      } else {
++        bytes += 3;
++      }
++    }
++    return bytes;
++  }
++
++  /** 单次展开的节点与字节预算；耗尽的引用改写为 {@code $refLimitExceeded} 而不是继续膨胀。 */
+   private static final class Budget {
+ 
+-    private int remaining;
++    private int remainingNodes;
++    private int remainingBytes;
+ 
+-    private Budget(int remaining) {
+-      this.remaining = remaining;
++    private Budget(int remainingNodes, int remainingBytes) {
++      this.remainingNodes = remainingNodes;
++      this.remainingBytes = remainingBytes;
+     }
+ 
+-    private boolean consume() {
+-      remaining--;
+-      return remaining >= 0;
++    private boolean exhausted() {
++      return remainingNodes <= 0 || remainingBytes <= 0;
++    }
++
++    private boolean tryConsume(int nodes, int bytes) {
++      if (remainingNodes < nodes || remainingBytes < bytes) {
++        return false;
++      }
++      remainingNodes -= nodes;
++      remainingBytes -= bytes;
++      return true;
+     }
+   }
+ 
+diff --git a/qualityos-knowledge/src/main/java/com/qualityos/knowledge/parser/SqlDdlParser.java b/qualityos-knowledge/src/main/java/com/qualityos/knowledge/parser/SqlDdlParser.java
+index bb8a6fd3..6cc69f39 100644
+--- a/qualityos-knowledge/src/main/java/com/qualityos/knowledge/parser/SqlDdlParser.java
++++ b/qualityos-knowledge/src/main/java/com/qualityos/knowledge/parser/SqlDdlParser.java
+@@ -23,11 +23,6 @@ public final class SqlDdlParser {
+   private static final String CONSTRAINT = "CONSTRAINT";
+   private static final String CLUSTERED = "CLUSTERED";
+   private static final String NONCLUSTERED = "NONCLUSTERED";
+-  private static final String ASC = "ASC";
+-  private static final String DESC = "DESC";
+-  private static final String NULLS = "NULLS";
+-  private static final String FIRST = "FIRST";
+-  private static final String LAST = "LAST";
+   private static final String OPEN = "(";
+   private static final String CLOSE = ")";
+   private static final String COMMA = ",";
+@@ -42,6 +37,11 @@ public final class SqlDdlParser {
+   private static final char NEWLINE = '\n';
+   private static final char BRACKET_OPEN = '[';
+   private static final char BRACKET_CLOSE = ']';
++  private static final char DOUBLE_QUOTE = '"';
++  private static final char SINGLE_QUOTE = '\'';
++  private static final char BACKTICK = '`';
++  private static final String ESCAPED_BRACKET = "]]";
++  private static final String SINGLE_BRACKET = "]";
+ 
+   public List<QaPreparedChunk> parse(String content) {
+     if (content == null || content.isBlank()) {
+@@ -100,14 +100,18 @@ public final class SqlDdlParser {
+     if (index >= words.size()) {
+       throw new KnowledgeException(KnowledgeErrorCode.INVALID_REQUEST, "CREATE TABLE 缺少表名");
+     }
+-    String name = unquote(words.get(index));
+-    // 引号/方括号/反引号包住的 schema 前缀会被切成 name、"."、table 三段，这里补走最后一段。
+-    if (DOT.equals(token(words, index + 1))
++    return qualifiedName(words, index);
++  }
++
++  /** 跳过任意多段 {@code name .} 前缀（{@code "db"."dbo"."orders"} / {@code [db].[dbo].[orders]}）。 */
++  private static String qualifiedName(List<String> words, int start) {
++    int index = start;
++    while (DOT.equals(token(words, index + 1))
+         && !DOT.equals(token(words, index + SCHEMA_STEP))
+         && !token(words, index + SCHEMA_STEP).isEmpty()) {
+-      name = unquote(token(words, index + SCHEMA_STEP));
++      index += SCHEMA_STEP;
+     }
+-    return name;
++    return unquote(token(words, index));
+   }
+ 
+   private static List<String> primaryKeys(List<String> words) {
+@@ -170,19 +174,14 @@ public final class SqlDdlParser {
+         && !CLOSE.equals(name)
+         && !COMMA.equals(name)
+         && !isKeyword(name)
+-        && !isClauseWord(name);
++        && !isConstraintWord(name);
+   }
+ 
+-  /** 列级回退时这些词不是列名：约束名、索引修饰词和排序方向。 */
+-  private static boolean isClauseWord(String name) {
++  /** 约束关键字不能当列名；{@code first}/{@code last}/{@code desc} 等可以是合法列名。 */
++  private static boolean isConstraintWord(String name) {
+     return AsciiCase.same(name, CONSTRAINT)
+         || AsciiCase.same(name, CLUSTERED)
+-        || AsciiCase.same(name, NONCLUSTERED)
+-        || AsciiCase.same(name, ASC)
+-        || AsciiCase.same(name, DESC)
+-        || AsciiCase.same(name, NULLS)
+-        || AsciiCase.same(name, FIRST)
+-        || AsciiCase.same(name, LAST);
++        || AsciiCase.same(name, NONCLUSTERED);
+   }
+ 
+   private static List<Map<String, Object>> foreignKeys(List<String> words) {
+@@ -205,28 +204,50 @@ public final class SqlDdlParser {
+     return List.copyOf(keys);
+   }
+ 
++  /** 解析括号内的逗号项：每项是“标识符 + 可选 ASC/DESC + 可选 NULLS FIRST/LAST”，只跳过修饰位置的词，first/last 等列名保留。 */
+   private static List<String> namesUntilClose(List<String> words, int start) {
+     List<String> names = new ArrayList<>();
+-    for (int index = start; index < words.size(); index++) {
++    int index = start;
++    while (index < words.size()) {
+       String token = words.get(index);
+       if (CLOSE.equals(token)) {
+         break;
+       }
+-      if (OPEN.equals(token) || COMMA.equals(token) || isKeyword(token) || isClauseWord(token)) {
++      if (COMMA.equals(token)) {
++        index++;
++        continue;
++      }
++      if (OPEN.equals(token)) {
++        index = indexOfClose(words, index) + 1;
++        continue;
++      }
++      if (isKeyword(token) || isConstraintWord(token)) {
++        index++;
+         continue;
+       }
+       names.add(unquote(token));
++      index++;
++      while (index < words.size()) {
++        String tail = words.get(index);
++        if (COMMA.equals(tail) || CLOSE.equals(tail)) {
++          break;
++        }
++        if (OPEN.equals(tail)) {
++          index = indexOfClose(words, index) + 1;
++          continue;
++        }
++        index++;
++      }
++      if (index < words.size() && COMMA.equals(words.get(index))) {
++        index++;
++      }
+     }
+     return names;
+   }
+ 
+-  /** 外键引用表名：兼容 {@code "public"."orders"} / {@code [dbo].[orders]} 的引号 schema 前缀。 */
++  /** 外键引用表名：兼容任意多段引号/方括号 schema 前缀（{@code "db"."dbo"."orders"}）。 */
+   private static String referenceName(List<String> words, int index) {
+-    String name = unquote(token(words, index));
+-    if (DOT.equals(token(words, index + 1)) && !token(words, index + SCHEMA_STEP).isEmpty()) {
+-      name = unquote(token(words, index + SCHEMA_STEP));
+-    }
+-    return name;
++    return qualifiedName(words, index);
+   }
+ 
+   private static int indexOfClose(List<String> words, int openIndex) {
+@@ -270,7 +291,15 @@ public final class SqlDdlParser {
+ 
+   private static String unquote(String token) {
+     if (token.length() >= MIN_QUOTED_LENGTH && quoted(token)) {
+-      return token.substring(1, token.length() - 1);
++      String inner = token.substring(1, token.length() - 1);
++      char quote = token.charAt(0);
++      if (quote == BRACKET_OPEN) {
++        return inner.replace(ESCAPED_BRACKET, SINGLE_BRACKET);
++      }
++      if (quote == DOUBLE_QUOTE || quote == BACKTICK || quote == SINGLE_QUOTE) {
++        return inner.replace(String.valueOf(quote) + quote, String.valueOf(quote));
++      }
++      return inner;
+     }
+     int dot = token.lastIndexOf('.');
+     if (dot >= 0 && dot + 1 < token.length()) {
+@@ -383,7 +412,7 @@ public final class SqlDdlParser {
+     if (quote != token.charAt(token.length() - 1)) {
+       return false;
+     }
+-    return quote == '"' || quote == '\'' || quote == '`';
++    return quote == DOUBLE_QUOTE || quote == SINGLE_QUOTE || quote == BACKTICK;
+   }
+ 
+   private static int appendUntil(String content, StringBuilder current, int from, int to) {
+diff --git a/qualityos-knowledge/src/test/java/com/qualityos/knowledge/QaKnowledgeHybridRagTest.java b/qualityos-knowledge/src/test/java/com/qualityos/knowledge/QaKnowledgeHybridRagTest.java
+index 460e8b7a..358b56b0 100644
+--- a/qualityos-knowledge/src/test/java/com/qualityos/knowledge/QaKnowledgeHybridRagTest.java
++++ b/qualityos-knowledge/src/test/java/com/qualityos/knowledge/QaKnowledgeHybridRagTest.java
+@@ -173,6 +173,45 @@ class QaKnowledgeHybridRagTest {
+     }
+   }
+ 
++  @Test
++  @DisplayName("TC-Q08-02 tag 过滤只匹配 tags 数组，大小写与转义语义一致")
++  void tagFilterRestrictsToTagsArrayAndEscapes() {
++    CountingEmbedding embeddings = new CountingEmbedding(new MockEmbeddingProvider());
++    QaKnowledgeServiceImpl service = service(embeddings);
++    try (ProjectContextHolder.Scope ignored = open("tagprobe2")) {
++      service.ingest(
++          new QaDocumentIngestRequest(
++              "schema/orders.sql",
++              QaDocType.SQL_DDL,
++              "1",
++              List.of("billing"),
++              "-- invoice schema\nCREATE TABLE orders (id INT PRIMARY KEY);"));
++
++      // SQL DDL metadata 含 primaryKeys:["id"]，但 id 不是 tags 数组的元素。
++      assertThat(searchTagged(service, "id").hits()).isEmpty();
++      assertThat(searchTagged(service, "billing").hits())
++          .extracting(QaKnowledgeHit::sourceKey)
++          .containsExactly("schema/orders.sql");
++      // SQLite LIKE 曾对 ASCII 大小写不敏感；现在两种方言都按精确值比较。
++      assertThat(searchTagged(service, "BILLING").hits()).isEmpty();
++
++      service.ingest(
++          new QaDocumentIngestRequest(
++              "tag/special.md",
++              QaDocType.PRD_MARKDOWN,
++              "1",
++              List.of("line\nbreak", "tab\there", "ha%ha_"),
++              "# Special\n\ninvoice widget gamma"));
++
++      for (String tag : List.of("line\nbreak", "tab\there", "ha%ha_")) {
++        assertThat(searchTagged(service, tag).hits())
++            .extracting(QaKnowledgeHit::sourceKey)
++            .contains("tag/special.md");
++      }
++      assertThat(searchTagged(service, "line").hits()).isEmpty();
++    }
++  }
++
+   private static QaKnowledgeSearchResult searchTagged(QaKnowledgeServiceImpl service, String tag) {
+     return service.search(new QaKnowledgeSearchRequest("invoice", null, null, tag, 5));
+   }
+diff --git a/qualityos-knowledge/src/test/java/com/qualityos/knowledge/parser/OpenApiSpecRefBudgetTest.java b/qualityos-knowledge/src/test/java/com/qualityos/knowledge/parser/OpenApiSpecRefBudgetTest.java
+index b5dcaa25..df22ec88 100644
+--- a/qualityos-knowledge/src/test/java/com/qualityos/knowledge/parser/OpenApiSpecRefBudgetTest.java
++++ b/qualityos-knowledge/src/test/java/com/qualityos/knowledge/parser/OpenApiSpecRefBudgetTest.java
+@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
+ 
+ import com.qualityos.core.knowledge.QaDocType;
+ import com.qualityos.knowledge.MarkdownAwareChunker;
++import java.nio.charset.StandardCharsets;
+ import org.junit.jupiter.api.BeforeEach;
+ import org.junit.jupiter.api.DisplayName;
+ import org.junit.jupiter.api.Test;
+@@ -66,6 +67,95 @@ class OpenApiSpecRefBudgetTest {
+     assertThat(chunks.get(0).content()).contains("\"name\"").doesNotContain("$refLimitExceeded");
+   }
+ 
++  @Test
++  @DisplayName("TC-Q08-01 大共享 schema 多次引用按节点与字节预算截断")
++  void largeSharedSchemaReferencedManyTimesStaysBounded() {
++    String spec = sharedSchemaSpec(400, 300);
++    assertThat(spec.getBytes(StandardCharsets.UTF_8).length).isLessThan(64 * 1024);
++
++    var chunks =
++        router.prepare(
++            QaDocType.OPENAPI_SPEC, spec, "kb", "kgen", "kdoc", "openapi/bulk-shared.yaml");
++
++    assertThat(chunks).hasSize(1);
++    byte[] content = chunks.get(0).content().getBytes(StandardCharsets.UTF_8);
++    assertThat(content.length).isLessThanOrEqualTo(1024 * 1024);
++    assertThat(chunks.get(0).content()).contains("$refLimitExceeded");
++  }
++
++  @Test
++  @DisplayName("TC-Q08-01 单操作超大字段序列化结果受字节上限约束")
++  void oversizedOperationScalarIsTruncated() {
++    String spec =
++        "openapi: 3.0.3\npaths:\n  /huge:\n    get:\n      operationId: huge\n"
++            + "      description: "
++            + "x".repeat(1_500_000)
++            + "\n      responses:\n        \"200\":\n          description: ok\n";
++
++    var chunks =
++        router.prepare(QaDocType.OPENAPI_SPEC, spec, "kb", "kgen", "kdoc", "openapi/huge.yaml");
++
++    assertThat(chunks).hasSize(1);
++    assertThat(chunks.get(0).content().getBytes(StandardCharsets.UTF_8).length)
++        .isLessThanOrEqualTo(1024 * 1024);
++    assertThat(chunks.get(0).content()).contains("$truncated");
++  }
++
++  @Test
++  @DisplayName("TC-Q08-01 两万层线性 $ref 链受深度上限保护不栈溢出")
++  void deepLinearRefChainStopsAtDepthLimit() {
++    String spec = linearRefChainSpec(20_000);
++
++    var chunks =
++        router.prepare(
++            QaDocType.OPENAPI_SPEC, spec, "kb", "kgen", "kdoc", "openapi/deep-chain.yaml");
++
++    assertThat(chunks).hasSize(1);
++    assertThat(chunks.get(0).content()).contains("$refLimitExceeded");
++    assertThat(chunks.get(0).content().getBytes(StandardCharsets.UTF_8).length)
++        .isLessThanOrEqualTo(1024 * 1024);
++  }
++
++  private static String sharedSchemaSpec(int refs, int fields) {
++    StringBuilder spec = new StringBuilder();
++    spec.append("openapi: 3.0.3\npaths:\n  /bulk:\n    get:\n      operationId: bulk\n");
++    spec.append("      responses:\n        \"200\":\n          content:\n");
++    spec.append("            application/json:\n              schema:\n");
++    spec.append("                type: object\n                properties:\n");
++    for (int index = 0; index < refs; index++) {
++      spec.append("                  p")
++          .append(index)
++          .append(": { $ref: \"#/components/schemas/Wide\" }\n");
++    }
++    spec.append("components:\n  schemas:\n    Wide:\n      type: object\n      properties:\n");
++    for (int index = 0; index < fields; index++) {
++      spec.append("        f")
++          .append(index)
++          .append(": { type: string, description: \"field ")
++          .append(index)
++          .append("\" }\n");
++    }
++    return spec.toString();
++  }
++
++  private static String linearRefChainSpec(int depth) {
++    StringBuilder spec = new StringBuilder();
++    spec.append("openapi: 3.0.3\npaths:\n  /chain:\n    get:\n      operationId: chain\n");
++    spec.append("      responses:\n        \"200\":\n          content:\n");
++    spec.append("            application/json:\n              schema:\n");
++    spec.append("                $ref: \"#/components/schemas/L0\"\n");
++    spec.append("components:\n  schemas:\n");
++    for (int level = 0; level < depth; level++) {
++      spec.append("    L")
++          .append(level)
++          .append(":\n      $ref: \"#/components/schemas/L")
++          .append(level + 1)
++          .append("\"\n");
++    }
++    spec.append("    L").append(depth).append(": { type: string }\n");
++    return spec.toString();
++  }
++
+   private static String fanOutSpec(int depth) {
+     StringBuilder spec = new StringBuilder();
+     spec.append("openapi: 3.0.3\npaths:\n  /x:\n    get:\n      operationId: op\n");
+diff --git a/qualityos-knowledge/src/test/java/com/qualityos/knowledge/parser/QaDomainParsersTest.java b/qualityos-knowledge/src/test/java/com/qualityos/knowledge/parser/QaDomainParsersTest.java
+index 0945fcef..23a54358 100644
+--- a/qualityos-knowledge/src/test/java/com/qualityos/knowledge/parser/QaDomainParsersTest.java
++++ b/qualityos-knowledge/src/test/java/com/qualityos/knowledge/parser/QaDomainParsersTest.java
+@@ -191,6 +191,86 @@ class QaDomainParsersTest {
+     assertThat(primaryKeys(chunks.get(0))).containsExactly("id", "created_at");
+   }
+ 
++  @Test
++  @DisplayName("TC-Q08-01 排序修饰词只在修饰位置跳过，first/last 列名保留")
++  void sqlModifierWordsRemainColumnNames() {
++    String ddl =
++        """
++        CREATE TABLE ordered_keys (
++          id INT,
++          first INT,
++          last INT,
++          CONSTRAINT pk PRIMARY KEY (id, first, last DESC NULLS LAST)
++        );
++        CREATE TABLE first_pk (
++          first INT PRIMARY KEY
++        );
++        CREATE TABLE fk_names (
++          first INT,
++          last INT,
++          FOREIGN KEY (first, last) REFERENCES parent_orders (id)
++        );
++        """;
++
++    var chunks = router.prepare(QaDocType.SQL_DDL, ddl, "kb", "kgen", "kdoc", "schema/words.sql");
++
++    assertThat(chunks).hasSize(3);
++    assertThat(primaryKeys(chunks.get(0))).containsExactly("id", "first", "last");
++    assertThat(primaryKeys(chunks.get(1))).containsExactly("first");
++    assertThat(meta(chunks.get(2)).path("foreignKeys").get(0).path("columns"))
++        .extracting(JsonNode::asText)
++        .containsExactly("first", "last");
++    assertThat(meta(chunks.get(2)).path("foreignKeys").get(0).path("references").asText())
++        .isEqualTo("parent_orders");
++  }
++
++  @Test
++  @DisplayName("TC-Q08-01 多段 schema 前缀跳过到表名，外键引用同样处理")
++  void sqlThreePartSchemaPrefixKeepsTableAndReferences() {
++    String ddl =
++        """
++        CREATE TABLE "db"."dbo"."orders" (id INT PRIMARY KEY);
++        CREATE TABLE [catalog].[dbo].[items] ([id] INT PRIMARY KEY);
++        CREATE TABLE child (
++          order_id INT,
++          FOREIGN KEY (order_id) REFERENCES "db"."dbo"."orders" (id),
++          FOREIGN KEY (order_id) REFERENCES [catalog].[dbo].[items] ([id])
++        );
++        """;
++
++    var chunks =
++        router.prepare(QaDocType.SQL_DDL, ddl, "kb", "kgen", "kdoc", "schema/qualified.sql");
++
++    assertThat(chunks).hasSize(3);
++    assertThat(meta(chunks.get(0)).path("tableName").asText()).isEqualTo("orders");
++    assertThat(meta(chunks.get(1)).path("tableName").asText()).isEqualTo("items");
++    assertThat(meta(chunks.get(2)).path("foreignKeys").get(0).path("references").asText())
++        .isEqualTo("orders");
++    assertThat(meta(chunks.get(2)).path("foreignKeys").get(1).path("references").asText())
++        .isEqualTo("items");
++  }
++
++  @Test
++  @DisplayName("TC-Q08-01 SQL Server 方括号转义还原为单个右括号")
++  void sqlServerBracketEscapeIsUnquoted() {
++    String ddl =
++        """
++        CREATE TABLE [ord]]ers] (
++          [i]]d] INT PRIMARY KEY,
++          parent_id INT,
++          FOREIGN KEY ([parent_id]) REFERENCES [ord]]ers] ([i]]d])
++        );
++        """;
++
++    var chunks = router.prepare(QaDocType.SQL_DDL, ddl, "kb", "kgen", "kdoc", "schema/escape.sql");
++
++    assertThat(chunks).hasSize(1);
++    assertThat(meta(chunks.get(0)).path("tableName").asText()).isEqualTo("ord]ers");
++    assertThat(primaryKeys(chunks.get(0))).containsExactly("i]d");
++    assertThat(meta(chunks.get(0)).path("foreignKeys").get(0).path("references").asText())
++        .isEqualTo("ord]ers");
++  }
++
+   @Test
+   @DisplayName("TC-Q08-01 缺陷、代码摘要和 PRD 各自保留结构路径")
+   void defectsCodeAndPrdStayWhole() {
+diff --git a/qualityos-storage/src/main/java/com/qualityos/storage/knowledge/JdbcKnowledgeChunkStore.java b/qualityos-storage/src/main/java/com/qualityos/storage/knowledge/JdbcKnowledgeChunkStore.java
+index 537cc649..8e13ab79 100644
+--- a/qualityos-storage/src/main/java/com/qualityos/storage/knowledge/JdbcKnowledgeChunkStore.java
++++ b/qualityos-storage/src/main/java/com/qualityos/storage/knowledge/JdbcKnowledgeChunkStore.java
+@@ -560,7 +560,7 @@ public class JdbcKnowledgeChunkStore implements ChunkStore {
+             + "JOIN knowledge_bases kb ON kb.id = c.kb_id "
+             + "WHERE f.kb_id = ? AND c.generation_id = kb.active_generation_id "
+             + "AND knowledge_chunks_fts MATCH ? "
+-            + QaSearchSql.where(filter)
++            + QaSearchSql.where(filter, false)
+             + "ORDER BY raw_score LIMIT ?";
+     List<Object> args = new ArrayList<>();
+     args.add(kbId);
+@@ -589,7 +589,7 @@ public class JdbcKnowledgeChunkStore implements ChunkStore {
+             + "JOIN knowledge_bases kb ON kb.id = c.kb_id "
+             + "WHERE c.kb_id = ? AND c.generation_id = kb.active_generation_id "
+             + "AND c.search_vector @@ plainto_tsquery('simple', ?) "
+-            + QaSearchSql.where(filter)
++            + QaSearchSql.where(filter, true)
+             + "ORDER BY raw_score DESC LIMIT ?";
+     List<Object> args = new ArrayList<>();
+     args.add(query);
+@@ -626,7 +626,7 @@ public class JdbcKnowledgeChunkStore implements ChunkStore {
+                 java.util.Collections.nCopies(
+                     terms.size(), "(LOWER(c.content) LIKE ? OR LOWER(c.heading_path) LIKE ?)"))
+             + ") "
+-            + QaSearchSql.where(filter)
++            + QaSearchSql.where(filter, postgres)
+             + "ORDER BY c.chunk_index LIMIT ?";
+     try {
+       return jdbc.query(
+@@ -657,7 +657,7 @@ public class JdbcKnowledgeChunkStore implements ChunkStore {
+     String sql =
+         "SELECT c.* FROM knowledge_chunks c "
+             + "WHERE c.kb_id = ? AND c.generation_id = ? "
+-            + QaSearchSql.where(filter);
++            + QaSearchSql.where(filter, postgres);
+     List<Object> args = new ArrayList<>();
+     args.add(kbId);
+     args.add(generationId);
+diff --git a/qualityos-storage/src/main/java/com/qualityos/storage/knowledge/QaSearchSql.java b/qualityos-storage/src/main/java/com/qualityos/storage/knowledge/QaSearchSql.java
+index 0d1de002..87bbb16c 100644
+--- a/qualityos-storage/src/main/java/com/qualityos/storage/knowledge/QaSearchSql.java
++++ b/qualityos-storage/src/main/java/com/qualityos/storage/knowledge/QaSearchSql.java
+@@ -8,32 +8,35 @@ import java.util.List;
+ /** 测开检索的固定 WHERE 片段。查询值只走参数绑定。 */
+ final class QaSearchSql {
+ 
+-  private static final String TAG_PRESENT = "tag";
+-
+-  /** {@link #TAG_PREDICATE} 里的参数个数：{@code ? IS NULL} 一个，加四个 LIKE 模式。 */
+-  private static final int TAG_SLOTS = 5;
+-
+-  private static final char LIKE_ESCAPE = '\\';
+-  private static final char LIKE_PERCENT = '%';
+-  private static final char LIKE_UNDERSCORE = '_';
++  /** {@link #where(QaChunkFilter, boolean)} 的 tag 谓词参数个数：{@code ? IS NULL} 一个，标签值一个。 */
++  private static final int TAG_SLOTS = 2;
+ 
+   private QaSearchSql() {}
+ 
+-  static String where(QaChunkFilter filter) {
++  static String where(QaChunkFilter filter, boolean postgres) {
+     if (filter == null) {
+       return "";
+     }
+     return " AND c.project_id = ? AND (? IS NULL OR c.doc_type = ?)"
+         + " AND (? IS NULL OR c.version = ?)"
+         + " AND (? IS NULL OR "
+-        + TAG_PREDICATE
++        + tagPredicate(postgres)
+         + ") ";
+   }
+ 
+-  /** 标签既可能是数组首元素，也可能跟在别的元素后面；标签值既可能在数组中间，也可能是数组最后一个元素（后面紧跟 {@code ]}）。 两种前缀 × 两种后缀共四个占位符。 */
+-  private static final String TAG_PREDICATE =
+-      "(c.metadata_json LIKE ? ESCAPE '\\' OR c.metadata_json LIKE ? ESCAPE '\\'"
+-          + " OR c.metadata_json LIKE ? ESCAPE '\\' OR c.metadata_json LIKE ? ESCAPE '\\')";
++  /**
++   * tag 只在 metadata_json 的 {@code tags} 数组里做精确匹配（区分大小写，SQLite 与 PostgreSQL 语义一致）。
++   *
++   * <p>此前用 LIKE 匹配整个 metadata_json，会把同一条 metadata 里 {@code primaryKeys} 等其它数组的元素、{@code version} /
++   * {@code sourceKey} 的普通值也当成标签命中；JSON 数组函数只遍历 {@code tags}，且查询值直接参数绑定，不再需要手写 JSON 字面量与 LIKE
++   * 转义（换行、制表符、引号、{@code %}、{@code _} 都能原样匹配）。
++   */
++  private static String tagPredicate(boolean postgres) {
++    if (postgres) {
++      return "jsonb_exists(c.metadata_json::jsonb -> 'tags', ?)";
++    }
++    return "EXISTS (SELECT 1 FROM json_each(c.metadata_json, '$.tags') AS tag WHERE tag.value = ?)";
++  }
+ 
+   static void addArgs(List<Object> args, QaChunkFilter filter) {
+     if (filter == null) {
+@@ -50,10 +53,8 @@ final class QaSearchSql {
+       }
+       return;
+     }
+-    args.add(TAG_PRESENT);
+-    for (String pattern : tagPatterns(filter.tag())) {
+-      args.add(pattern);
+-    }
++    args.add(filter.tag());
++    args.add(filter.tag());
+   }
+ 
+   static int bind(PreparedStatement statement, int index, QaChunkFilter filter)
+@@ -72,59 +73,8 @@ final class QaSearchSql {
+       }
+       return index;
+     }
+-    statement.setString(index++, TAG_PRESENT);
+-    for (String pattern : tagPatterns(filter.tag())) {
+-      statement.setString(index++, pattern);
+-    }
++    statement.setString(index++, filter.tag());
++    statement.setString(index++, filter.tag());
+     return index;
+   }
+-
+-  /**
+-   * 标签只做整元素匹配：元素前面必是 {@code [}（首元素）或 {@code ,}（后续元素），后面必是 {@code ,} 或 {@code ]}。
+-   *
+-   * <p>此前用的 {@code %"tag"%} 既会把同一条 metadata 里 {@code "version":"1"}、{@code "sourceKey":"..."}
+-   * 这类普通字段值 当标签命中，也会让 {@code bill} 命中 {@code ["billing"]}。两种前缀 × 两种后缀共四个模式。
+-   */
+-  private static List<String> tagPatterns(String tag) {
+-    String literal = jsonStringLiteral(tag);
+-    return List.of(
+-        LIKE_PERCENT + "[" + literal + "," + LIKE_PERCENT,
+-        LIKE_PERCENT + "[" + literal + "]" + LIKE_PERCENT,
+-        LIKE_PERCENT + "," + literal + "," + LIKE_PERCENT,
+-        LIKE_PERCENT + "," + literal + "]" + LIKE_PERCENT);
+-  }
+-
+-  /**
+-   * 标签在 metadata JSON 里的字符串字面量，再整体按 LIKE 规则转义。
+-   *
+-   * <p>两侧引号是 JSON 结构，<b>不能</b> 转义（Jackson 存的就是 {@code ["billing"]}）；只有标签值自身里的 {@code \}、 {@code "}
+-   * 和控制字符需要按 JSON 规则转义。
+-   */
+-  private static String jsonStringLiteral(String value) {
+-    StringBuilder json = new StringBuilder(value.length() + 2);
+-    json.append('"');
+-    for (int i = 0; i < value.length(); i++) {
+-      char current = value.charAt(i);
+-      if (current == '"' || current == LIKE_ESCAPE) {
+-        json.append(LIKE_ESCAPE).append(current);
+-      } else if (current < ' ') {
+-        // 控制字符按 JSON 的 unicode 转义写法（反斜杠 + u00 + 两位十六进制）写出；只处理 < 0x20，高位恒为 0。
+-        json.append("\\u00")
+-            .append(Character.forDigit(current >> 4, 16))
+-            .append(Character.forDigit(current & 0xF, 16));
+-      } else {
+-        json.append(current);
+-      }
+-    }
+-    json.append('"');
+-    StringBuilder like = new StringBuilder(json.length());
+-    for (int i = 0; i < json.length(); i++) {
+-      char current = json.charAt(i);
+-      if (current == LIKE_ESCAPE || current == LIKE_PERCENT || current == LIKE_UNDERSCORE) {
+-        like.append(LIKE_ESCAPE);
+-      }
+-      like.append(current);
+-    }
+-    return like.toString();
+-  }
+ }
+diff --git a/qualityos-storage/src/test/java/com/qualityos/storage/knowledge/QaSearchSqlTest.java b/qualityos-storage/src/test/java/com/qualityos/storage/knowledge/QaSearchSqlTest.java
+new file mode 100644
+index 00000000..e6502d33
+--- /dev/null
++++ b/qualityos-storage/src/test/java/com/qualityos/storage/knowledge/QaSearchSqlTest.java
+@@ -0,0 +1,58 @@
++package com.qualityos.storage.knowledge;
++
++import static org.assertj.core.api.Assertions.assertThat;
++
++import com.qualityos.core.knowledge.QaChunkFilter;
++import java.util.ArrayList;
++import java.util.List;
++import org.junit.jupiter.api.DisplayName;
++import org.junit.jupiter.api.Test;
++
++/** tag 过滤在 SQLite / PostgreSQL 两个方言下都限定在 tags 数组内，且占位符与参数一一对应。 */
++class QaSearchSqlTest {
++
++  @Test
++  @DisplayName("SQLite 用 json_each，PostgreSQL 用 jsonb_exists 匹配 tags 数组元素")
++  void tagPredicateUsesDialectJsonArrays() {
++    QaChunkFilter filter = new QaChunkFilter("order", "PRD_MARKDOWN", "1", "billing");
++
++    String sqlite = QaSearchSql.where(filter, false);
++    String postgres = QaSearchSql.where(filter, true);
++
++    assertThat(sqlite).contains("json_each(c.metadata_json, '$.tags')").doesNotContain("LIKE");
++    assertThat(postgres).contains("jsonb_exists(c.metadata_json::jsonb -> 'tags'");
++
++    for (String sql : List.of(sqlite, postgres)) {
++      assertThat(questionMarks(sql)).isEqualTo(args(filter).size());
++    }
++  }
++
++  @Test
++  @DisplayName("tag 为空时仍保留占位符与参数数量一致")
++  void nullTagKeepsPlaceholderCount() {
++    QaChunkFilter filter = new QaChunkFilter("order", null, null, null);
++
++    for (boolean postgres : List.of(false, true)) {
++      String sql = QaSearchSql.where(filter, postgres);
++      List<Object> args = args(filter);
++      assertThat(questionMarks(sql)).isEqualTo(args.size());
++      assertThat(args.subList(1, args.size())).allMatch(java.util.Objects::isNull);
++    }
++  }
++
++  private static List<Object> args(QaChunkFilter filter) {
++    List<Object> args = new ArrayList<>();
++    QaSearchSql.addArgs(args, filter);
++    return args;
++  }
++
++  private static int questionMarks(String sql) {
++    int count = 0;
++    for (int index = 0; index < sql.length(); index++) {
++      if (sql.charAt(index) == '?') {
++        count++;
++      }
++    }
++    return count;
++  }
++}
+-- 
+2.47.3
+
