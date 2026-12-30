@@ -15,10 +15,17 @@ public final class OpenApiSpecParser {
 
   private static final String REF = "$ref";
   private static final String CIRCULAR = "$circularRef";
+  private static final String REF_LIMIT = "$refLimitExceeded";
   private static final String LOCAL_PREFIX = "#/";
   private static final String POINTER_SEPARATOR = "/";
   private static final Set<String> METHODS =
       Set.of("get", "post", "put", "patch", "delete", "head", "options", "trace");
+
+  /**
+   * 单个操作展开后的结构节点上限。分层 {@code $ref} 合流（{@code A -> {B, B}}、{@code B -> {C, C}}）会指数放大： 3 KB 输入可以展开成几十
+   * MB，不设上限就是一条 OOM / 本地拒绝服务路径。
+   */
+  private static final int MAX_EXPANDED_NODES = 20_000;
 
   public List<QaPreparedChunk> parse(String content) {
     Object loaded = BoundedYaml.load(content);
@@ -56,7 +63,9 @@ public final class OpenApiSpecParser {
   private static QaPreparedChunk operationChunk(
       Map<?, ?> spec, String apiPath, String method, Map<?, ?> operation) {
     Deque<String> stack = new ArrayDeque<>();
-    Object expanded = inline(operation, spec, stack);
+    Deque<String> ancestors = new ArrayDeque<>();
+    Budget budget = new Budget(MAX_EXPANDED_NODES);
+    Object expanded = inline(operation, spec, stack, ancestors, budget);
     Map<String, Object> body = new LinkedHashMap<>();
     body.put("apiPath", apiPath);
     body.put("httpMethod", asciiUpper(method));
@@ -73,44 +82,72 @@ public final class OpenApiSpecParser {
         json, asciiUpper(method) + " " + apiPath, 1, lineCount(json), BoundedYaml.write(meta));
   }
 
-  private static Object inline(Object node, Map<?, ?> root, Deque<String> stack) {
+  private static Object inline(
+      Object node, Map<?, ?> root, Deque<String> stack, Deque<String> ancestors, Budget budget) {
     if (node instanceof Map<?, ?> map) {
       Object ref = map.get(REF);
       if (ref instanceof String refText && refText.startsWith(LOCAL_PREFIX)) {
-        return inlineRef(refText, root, stack);
+        return inlineRef(refText, root, stack, ancestors, budget);
       }
       Map<String, Object> copy = new LinkedHashMap<>();
       for (Map.Entry<?, ?> entry : map.entrySet()) {
-        copy.put(String.valueOf(entry.getKey()), inline(entry.getValue(), root, stack));
+        copy.put(
+            String.valueOf(entry.getKey()),
+            inline(entry.getValue(), root, stack, ancestors, budget));
       }
       return copy;
     }
     if (node instanceof List<?> list) {
       List<Object> copy = new ArrayList<>(list.size());
       for (Object item : list) {
-        copy.add(inline(item, root, stack));
+        copy.add(inline(item, root, stack, ancestors, budget));
       }
       return copy;
     }
     return node;
   }
 
-  private static Object inlineRef(String refText, Map<?, ?> root, Deque<String> stack) {
+  private static Object inlineRef(
+      String refText, Map<?, ?> root, Deque<String> stack, Deque<String> ancestors, Budget budget) {
     if (stack.contains(refText)) {
-      Map<String, String> marker = new LinkedHashMap<>();
-      marker.put(CIRCULAR, refText);
-      return marker;
+      return marker(CIRCULAR, refText);
     }
     Object target = pointer(root, refText);
     if (target == null) {
-      Map<String, String> unresolved = new LinkedHashMap<>();
-      unresolved.put(REF, refText);
-      return unresolved;
+      return marker(REF, refText);
+    }
+    // 同一条展开路径上已经展开过的引用不再复制一遍：共享 $ref 的指数膨胀由此变成线性。
+    // 仍保留原始引用文本，调用方（人和模型）能顺着它回源文档取完整定义。
+    if (ancestors.contains(refText) || !budget.consume()) {
+      return marker(REF_LIMIT, refText);
     }
     stack.addLast(refText);
-    Object expanded = inline(target, root, stack);
+    ancestors.addLast(refText);
+    Object expanded = inline(target, root, stack, ancestors, budget);
+    ancestors.removeLast();
     stack.removeLast();
     return expanded;
+  }
+
+  private static Map<String, String> marker(String key, String refText) {
+    Map<String, String> marker = new LinkedHashMap<>();
+    marker.put(key, refText);
+    return marker;
+  }
+
+  /** 单次展开的节点预算；耗尽的引用改写为 {@code $refLimitExceeded} 而不是继续膨胀。 */
+  private static final class Budget {
+
+    private int remaining;
+
+    private Budget(int remaining) {
+      this.remaining = remaining;
+    }
+
+    private boolean consume() {
+      remaining--;
+      return remaining >= 0;
+    }
   }
 
   private static Object pointer(Object root, String ref) {

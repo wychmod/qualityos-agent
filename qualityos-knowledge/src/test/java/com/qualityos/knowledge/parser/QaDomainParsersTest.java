@@ -7,6 +7,8 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.qualityos.core.knowledge.KnowledgeIds;
 import com.qualityos.core.knowledge.QaDocType;
 import com.qualityos.knowledge.MarkdownAwareChunker;
+import java.util.ArrayList;
+import java.util.List;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -109,10 +111,84 @@ class QaDomainParsersTest {
     assertThat(chunks).hasSize(2);
     assertThat(chunks.get(0).content()).contains("INTEGER NOT NULL PRIMARY KEY");
     assertThat(meta(chunks.get(0)).path("tableName").asText()).isEqualTo("orders");
-    assertThat(meta(chunks.get(0)).path("primaryKeys").get(0).asText()).isEqualTo("id");
+    assertThat(primaryKeys(chunks.get(0))).containsExactly("id");
     assertThat(chunks.get(1).content()).contains("VARCHAR(32) PRIMARY KEY");
     assertThat(meta(chunks.get(1)).path("tableName").asText()).isEqualTo("payments");
-    assertThat(meta(chunks.get(1)).path("primaryKeys").get(0).asText()).isEqualTo("code");
+    assertThat(primaryKeys(chunks.get(1))).containsExactly("code");
+  }
+
+  @Test
+  @DisplayName("TC-Q08-01 SQL Server 表级主键跳过 CLUSTERED/NONCLUSTERED 修饰词")
+  void sqlServerTablePrimaryKeySkipsClusteredModifiers() {
+    String ddl =
+        """
+        CREATE TABLE clustered_pk (
+          id INT,
+          CONSTRAINT pk PRIMARY KEY CLUSTERED (id)
+        );
+        CREATE TABLE nonclustered_pk (
+          id INT,
+          PRIMARY KEY NONCLUSTERED (id)
+        );
+        """;
+
+    var chunks =
+        router.prepare(QaDocType.SQL_DDL, ddl, "kb", "kgen", "kdoc", "schema/sqlserver.sql");
+
+    assertThat(chunks).hasSize(2);
+    assertThat(meta(chunks.get(0)).path("tableName").asText()).isEqualTo("clustered_pk");
+    assertThat(primaryKeys(chunks.get(0))).containsExactly("id");
+    assertThat(meta(chunks.get(1)).path("tableName").asText()).isEqualTo("nonclustered_pk");
+    assertThat(primaryKeys(chunks.get(1))).containsExactly("id");
+  }
+
+  @Test
+  @DisplayName("TC-Q08-01 SQL Server 方括号标识符不被当成列类型括号")
+  void sqlServerBracketedIdentifiersKeepTableAndPrimaryKey() {
+    String ddl =
+        """
+        CREATE TABLE [dbo].[orders] (
+          [id] INT PRIMARY KEY,
+          [name] NVARCHAR(10)
+        );
+        """;
+
+    var chunks = router.prepare(QaDocType.SQL_DDL, ddl, "kb", "kgen", "kdoc", "schema/mssql.sql");
+
+    assertThat(chunks).hasSize(1);
+    assertThat(meta(chunks.get(0)).path("tableName").asText()).isEqualTo("orders");
+    assertThat(primaryKeys(chunks.get(0))).containsExactly("id");
+    assertThat(meta(chunks.get(0)).path("foreignKeys")).isEmpty();
+  }
+
+  @Test
+  @DisplayName("TC-Q08-01 引号 schema 前缀的表名与主键不串到 schema 名")
+  void quotedSchemaPrefixKeepsTableAndPrimaryKey() {
+    String ddl =
+        """
+        CREATE TABLE "public"."orders" (id INT PRIMARY KEY);
+        CREATE TABLE IF NOT EXISTS `shop`.`items` (`code` VARCHAR(8) PRIMARY KEY);
+        """;
+
+    var chunks = router.prepare(QaDocType.SQL_DDL, ddl, "kb", "kgen", "kdoc", "schema/pg.sql");
+
+    assertThat(chunks).hasSize(2);
+    assertThat(meta(chunks.get(0)).path("tableName").asText()).isEqualTo("orders");
+    assertThat(primaryKeys(chunks.get(0))).containsExactly("id");
+    assertThat(meta(chunks.get(1)).path("tableName").asText()).isEqualTo("items");
+    assertThat(primaryKeys(chunks.get(1))).containsExactly("code");
+  }
+
+  @Test
+  @DisplayName("TC-Q08-01 表级主键里的排序修饰词不被当成列名")
+  void tablePrimaryKeyIgnoresSortDirection() {
+    String ddl =
+        "CREATE TABLE events (id INT, created_at BIGINT, PRIMARY KEY (id, created_at DESC));";
+
+    var chunks = router.prepare(QaDocType.SQL_DDL, ddl, "kb", "kgen", "kdoc", "schema/sort.sql");
+
+    assertThat(chunks).hasSize(1);
+    assertThat(primaryKeys(chunks.get(0))).containsExactly("id", "created_at");
   }
 
   @Test
@@ -169,6 +245,12 @@ class QaDomainParsersTest {
     assertThat(prdChunks).isNotEmpty();
     assertThat(prdChunks.get(0).sectionPath()).isEqualTo("Checkout > Payment > Card");
     assertThat(prdChunks.get(0).content()).contains("Pay with card.");
+  }
+
+  private static List<String> primaryKeys(QaPreparedChunk chunk) {
+    List<String> keys = new ArrayList<>();
+    meta(chunk).path("primaryKeys").forEach(node -> keys.add(node.asText()));
+    return keys;
   }
 
   private static JsonNode meta(QaPreparedChunk chunk) {
