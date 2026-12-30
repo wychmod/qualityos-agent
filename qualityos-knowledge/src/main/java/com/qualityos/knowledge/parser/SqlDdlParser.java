@@ -20,6 +20,9 @@ public final class SqlDdlParser {
   private static final String FOREIGN = "FOREIGN";
   private static final String KEY = "KEY";
   private static final String REFERENCES = "REFERENCES";
+  private static final String CONSTRAINT = "CONSTRAINT";
+  private static final String CLUSTERED = "CLUSTERED";
+  private static final String NONCLUSTERED = "NONCLUSTERED";
   private static final String OPEN = "(";
   private static final String CLOSE = ")";
   private static final String COMMA = ",";
@@ -94,8 +97,12 @@ public final class SqlDdlParser {
       if (!keyword(words, index, PRIMARY) || !keyword(words, index + 1, KEY)) {
         continue;
       }
-      if (OPEN.equals(token(words, index + 2))) {
-        names.addAll(namesUntilClose(words, index + MIN_CREATE_WORDS));
+      int open = index + 2;
+      if (keyword(words, open, CLUSTERED) || keyword(words, open, NONCLUSTERED)) {
+        open++;
+      }
+      if (OPEN.equals(token(words, open))) {
+        names.addAll(namesUntilClose(words, open + 1));
       } else {
         addColumnKey(names, words, index);
       }
@@ -139,7 +146,14 @@ public final class SqlDdlParser {
   }
 
   private static boolean isColumnName(String name) {
-    return !name.isEmpty() && !OPEN.equals(name) && !CLOSE.equals(name) && !COMMA.equals(name);
+    return !name.isEmpty()
+        && !OPEN.equals(name)
+        && !CLOSE.equals(name)
+        && !COMMA.equals(name)
+        && !isKeyword(name)
+        && !AsciiCase.same(name, CONSTRAINT)
+        && !AsciiCase.same(name, CLUSTERED)
+        && !AsciiCase.same(name, NONCLUSTERED);
   }
 
   private static List<Map<String, Object>> foreignKeys(List<String> words) {
