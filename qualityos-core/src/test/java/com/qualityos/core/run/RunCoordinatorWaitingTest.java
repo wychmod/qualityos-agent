@@ -132,6 +132,77 @@ class RunCoordinatorWaitingTest {
   }
 
   @Test
+  @DisplayName("null requestId fail-closed：不跳过内存匹配，内存与库都保持 WAITING_INPUT")
+  void nullRequestIdResumeFailsClosed() {
+    String runId = acceptRunning(coordinator, "run-null-request");
+    assertThat(coordinator.markWaiting(runId, "req-null-test", "{\"schemaVersion\":1}", Map.of()))
+        .isTrue();
+
+    assertThat(coordinator.resumeFromWaiting(runId, null, Map.of())).isFalse();
+
+    assertThat(coordinator.isWaiting(runId)).isTrue();
+    assertThat(coordinator.waitingForSession("cli:u:a").orElseThrow().requestId())
+        .isEqualTo("req-null-test");
+    RunRecord stored = store.findById(runId).orElseThrow();
+    assertThat(stored.status()).isEqualTo(RunStatus.WAITING_INPUT);
+    assertThat(stored.waitingRequestId()).isEqualTo("req-null-test");
+    RunRecord inMemory = coordinator.find(runId).orElseThrow();
+    assertThat(inMemory.status()).isEqualTo(RunStatus.WAITING_INPUT);
+    assertThat(inMemory.waitingRequestId()).isEqualTo("req-null-test");
+
+    // 正确 requestId 仍可恢复，证明内存未被 null 调用破坏。
+    assertThat(coordinator.resumeFromWaiting(runId, "req-null-test", Map.of())).isTrue();
+    assertThat(coordinator.isWaiting(runId)).isFalse();
+    assertThat(store.findById(runId).orElseThrow().status()).isEqualTo(RunStatus.RUNNING);
+    coordinator.close();
+  }
+
+  @Test
+  @DisplayName("持久层拒绝恢复时内存保持 WAITING_INPUT，可随后用同一 requestId 成功恢复")
+  void storeRejectedResumeKeepsMemoryWaiting() {
+    MemoryRunStore localStore = new MemoryRunStore();
+    RunCoordinator localCoordinator =
+        new RunCoordinator(
+            localStore,
+            bus,
+            clock,
+            Duration.ofSeconds(60),
+            new SensitiveDataSanitizer(List.of()),
+            false);
+    try {
+      String runId = acceptRunning(localCoordinator, "run-store-reject");
+      assertThat(
+              localCoordinator.markWaiting(
+                  runId, "req-store-fail", "{\"schemaVersion\":1}", Map.of()))
+          .isTrue();
+      Instant deadlineBefore = localCoordinator.context(runId).deadlineAt();
+      localStore.rejectResume = true;
+
+      assertThat(localCoordinator.resumeFromWaiting(runId, "req-store-fail", Map.of())).isFalse();
+
+      assertThat(localCoordinator.isWaiting(runId)).isTrue();
+      assertThat(localCoordinator.waitingForSession("cli:u:a").orElseThrow().requestId())
+          .isEqualTo("req-store-fail");
+      RunRecord stored = localStore.findById(runId).orElseThrow();
+      assertThat(stored.status()).isEqualTo(RunStatus.WAITING_INPUT);
+      assertThat(stored.waitingRequestId()).isEqualTo("req-store-fail");
+      RunRecord inMemory = localCoordinator.find(runId).orElseThrow();
+      assertThat(inMemory.status()).isEqualTo(RunStatus.WAITING_INPUT);
+      assertThat(inMemory.waitingRequestId()).isEqualTo("req-store-fail");
+      assertThat(inMemory.deadlineAt()).isEqualTo(Instant.MAX);
+      assertThat(localCoordinator.context(runId).deadlineAt()).isEqualTo(deadlineBefore);
+
+      localStore.rejectResume = false;
+      assertThat(localCoordinator.resumeFromWaiting(runId, "req-store-fail", Map.of())).isTrue();
+      assertThat(localCoordinator.isWaiting(runId)).isFalse();
+      assertThat(localStore.findById(runId).orElseThrow().status()).isEqualTo(RunStatus.RUNNING);
+    } finally {
+      localStore.rejectResume = false;
+      localCoordinator.close();
+    }
+  }
+
+  @Test
   @DisplayName("等待中的会话拒绝新运行（409 语义）")
   void waitingSessionRejectsNewRun() {
     String runId =
@@ -149,6 +220,17 @@ class RunCoordinatorWaitingTest {
                         "cli:u:a", "a", "web_stream", RunMode.NORMAL, "u", "trace", null, null)))
         .isInstanceOf(com.qualityos.core.interaction.SessionBusyException.class);
     coordinator.close();
+  }
+
+  private static String acceptRunning(RunCoordinator target, String runId) {
+    String actual =
+        target.accept(
+            new RunCoordinator.Request(
+                "cli:u:a", "a", "web_stream", RunMode.NORMAL, "u", "trace", null, null),
+            runId);
+    target.publishAccepted(actual);
+    assertThat(target.markRunning(actual)).isTrue();
+    return actual;
   }
 
   private static final class MutableClock extends Clock {
@@ -180,6 +262,7 @@ class RunCoordinatorWaitingTest {
 
   private static final class MemoryRunStore implements RunStore {
     private final ConcurrentMap<String, RunRecord> records = new ConcurrentHashMap<>();
+    private volatile boolean rejectResume;
 
     @Override
     public void insert(RunRecord record) {
@@ -317,6 +400,8 @@ class RunCoordinatorWaitingTest {
       RunRecord current = records.get(runId);
       if (current == null
           || current.status() != RunStatus.WAITING_INPUT
+          || rejectResume
+          || expectedWaitingRequestId == null
           || !expectedWaitingRequestId.equals(current.waitingRequestId())) {
         return false;
       }

@@ -129,7 +129,8 @@ public final class MemoryRunStore implements RunStore {
     RunRecord current = records.get(runId);
     if (current == null
         || current.status() != RunStatus.WAITING_INPUT
-        || !java.util.Objects.equals(expectedWaitingRequestId, current.waitingRequestId())) {
+        || expectedWaitingRequestId == null
+        || !expectedWaitingRequestId.equals(current.waitingRequestId())) {
       return false;
     }
     records.put(

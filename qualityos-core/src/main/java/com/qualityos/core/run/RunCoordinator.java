@@ -462,13 +462,18 @@ public final class RunCoordinator implements AutoCloseable {
    * @return 状态条件更新是否成功
    */
   public boolean resumeFromWaiting(String runId, String requestId, Map<String, Object> payload) {
+    if (requestId == null) {
+      // 生产 RunRepository 的条件更新是 `waiting_request_id = :requestId`，null 恒不命中；
+      // 在改动任何内存状态前 fail-closed，绝不把内存改成 RUNNING 而库里仍停在 WAITING_INPUT。
+      return false;
+    }
     ActiveRun run = active.get(runId);
     Instant now = clock.instant();
     if (run == null) {
       return resumeDetached(runId, requestId, payload, now);
     }
-    long seq;
     long elapsed;
+    boolean childPaused;
     Instant nextDeadline;
     ReentrantLock stripe = stripe(runId);
     stripe.lock();
@@ -476,21 +481,33 @@ public final class RunCoordinator implements AutoCloseable {
       if (run.terminalClaimed || run.outcome != null || !run.waiting) {
         return false;
       }
-      if (requestId != null && !requestId.equals(run.waitingRequestId)) {
+      if (!requestId.equals(run.waitingRequestId)) {
         return false;
       }
+      elapsed = run.activeElapsedMs;
+      childPaused = run.childPaused;
+      nextDeadline = now.plus(remainingBudget(run));
+    } finally {
+      stripe.unlock();
+    }
+    // 先落库再改内存：持久层条件更新失败（不命中 / 写失败）时内存保持 WAITING_INPUT，
+    // 不出现「返回 false 但内存已切 RUNNING、库里仍 WAITING_INPUT」的分叉。
+    boolean updated = store.resumeFromWaiting(runId, requestId, nextDeadline, now);
+    if (!updated) {
+      return false;
+    }
+    long seq;
+    stripe.lock();
+    try {
       run.waiting = false;
       run.waitingRequestId = null;
-      elapsed = run.activeElapsedMs;
-      if (run.childPaused) {
+      if (childPaused) {
         // 023：子运行仍在执行，父运行预算保持暂停：内存不重启活动段、不刷新截止时间（仍为 MAX），
         // 落库截止时间按剩余预算给一个真实值，避免把 Instant.MAX 写进时间戳列。
         run.segmentStartedAt = null;
         run.context.segmentStartedAtEpochMs(0L);
-        nextDeadline = now.plus(remainingBudget(run));
       } else {
         run.segmentStartedAt = now;
-        nextDeadline = now.plus(remainingBudget(run));
         run.deadline = nextDeadline;
         run.context.deadlineAt(nextDeadline);
         run.context.segmentStartedAtEpochMs(now.toEpochMilli());
@@ -500,19 +517,16 @@ public final class RunCoordinator implements AutoCloseable {
     } finally {
       stripe.unlock();
     }
-    boolean updated = store.resumeFromWaiting(runId, requestId, nextDeadline, now);
-    if (updated) {
-      store.noteProgress(runId, seq, run.context.hasEmittedText());
-      long remaining = Math.max(1L, nextDeadline.toEpochMilli() - now.toEpochMilli());
-      bus.publish(
-          event(
-              run,
-              seq,
-              RunEventType.RUN_RESUMED,
-              resumePayload(payload, elapsed, remaining, nextDeadline)));
-      LOG.info("运行恢复：runId={} requestId={}", safe(runId), safe(requestId));
-    }
-    return updated;
+    store.noteProgress(runId, seq, run.context.hasEmittedText());
+    long remaining = Math.max(1L, nextDeadline.toEpochMilli() - now.toEpochMilli());
+    bus.publish(
+        event(
+            run,
+            seq,
+            RunEventType.RUN_RESUMED,
+            resumePayload(payload, elapsed, remaining, nextDeadline)));
+    LOG.info("运行恢复：runId={} requestId={}", safe(runId), safe(requestId));
+    return true;
   }
 
   /** 重启后内存里没有活动运行：按挂起快照的剩余预算恢复，而不是重新给满默认 60 秒。 */
