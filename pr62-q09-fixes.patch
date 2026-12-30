@@ -1,0 +1,2959 @@
+From 5af399dba52e912c36d0515fb8cbf12df7a21ce9 Mon Sep 17 00:00:00 2001
+From: qualityos-dev <dev@qualityos.local>
+Date: Wed, 30 Dec 2026 10:27:37 +0800
+Subject: [PATCH] fix(q09): register eval child runs and propagate EVAL
+ isolation
+
+- accept/publish/complete eval child runs via RunCoordinator (D1)
+- propagate RunMode through workflow requests and AgentNodeInvoker, install child RunContext (D2)
+- open ProjectContext from request projectId/env in eval and workflow execution (D3)
+- skip unstarted cases after maxTotalTokens budget hit (D4)
+- make eval datasets immutable, generate case IDs, guard cross-dataset overwrite (D5)
+- validate EvalApiController inputs with 400 envelope; score expectedKeywords (D10/D11)
+- restore conservative DEFAULT_UNKNOWN for remote MCP tools; sync AGENTS/spec docs (D9)
+- resolve stdio env references, clean MCP templates, harden contract harness (D7/D8/D12/D13)
+- add Spring+SQLite integration, budget, store, controller and MCP tests (D1-D6)
+---
+ AGENTS.md                                     |   7 +-
+ docs/requirements/qualityos/MCP-CONTRACT.md   |   2 +-
+ .../mcp-templates/github-readonly-mcp.yaml    |   6 +-
+ examples/mcp-templates/playwright-mcp.yaml    |   5 +-
+ .../boot/eval/QaEvalConfiguration.java        |   3 +
+ .../boot/eval/SpringEvalCaseExecutor.java     |  10 +-
+ .../boot/workflow/AgentNodeInvoker.java       |  69 +++-
+ .../boot/eval/EvalGateAndJudgeTest.java       |  62 +++
+ .../boot/eval/EvalRunnerAndIsolationTest.java |  40 +-
+ .../boot/eval/PlaywrightMcpBenchmarkTest.java |  61 ++-
+ .../eval/Q09EvalEngineIntegrationTest.java    | 286 ++++++++++++++
+ .../boot/eval/QaEvalApiAndBudgetTest.java     | 352 ++++++++++++++++++
+ .../qualityos/cli/command/EvalCommand.java    |  10 +-
+ .../com/qualityos/cli/command/McpCommand.java |  13 +-
+ .../qualityos/cli/command/McpCommandTest.java |  31 +-
+ .../qualityos/core/eval/EvalStartRequest.java |   7 +-
+ .../core/memory/MemoryExtractor.java          |   2 +
+ .../core/workflow/WorkflowStartRequest.java   |  34 +-
+ qualityos-eval/pom.xml                        |   4 -
+ .../eval/DeterministicEvalScorer.java         |  25 +-
+ .../com/qualityos/eval/QaEvalEngineImpl.java  | 264 ++++++++++---
+ .../memory/extraction/LlmMemoryExtractor.java |   2 +-
+ .../extraction/LlmMemoryExtractorTest.java    |   2 +-
+ .../qualityos/storage/eval/JpaEvalStore.java  |  33 +-
+ .../storage/eval/JpaEvalStoreTest.java        | 211 +++++++++++
+ .../qualityos/tool/mcp/McpClientService.java  |  58 ++-
+ .../tool/mcp/McpContractHarness.java          |  15 +-
+ .../qualityos/tool/mcp/McpContractRule.java   |   1 +
+ .../tool/mcp/McpContractSnapshots.java        |  90 +++--
+ .../tool/mcp/McpContractVerifier.java         |  20 +-
+ .../qualityos/tool/mcp/McpToolAdapter.java    |  16 +-
+ .../tool/mcp/McpClientServiceTest.java        |  76 ++++
+ .../tool/mcp/McpContractHarnessTest.java      |  49 +++
+ .../tool/mcp/McpToolAdapterTest.java          |  16 +
+ .../qualityos/web/api/EvalApiController.java  |  48 ++-
+ .../workflow/DefaultWorkflowEngine.java       |   6 +-
+ .../qualityos/workflow/WorkflowAgentCall.java |  38 +-
+ .../074-qa-eval-mcp-kit/acceptance-report.md  |   6 +-
+ specs/074-qa-eval-mcp-kit/plan.md             |   4 +-
+ specs/074-qa-eval-mcp-kit/spec.md             |   6 +-
+ 40 files changed, 1798 insertions(+), 192 deletions(-)
+ create mode 100644 qualityos-boot/src/test/java/com/qualityos/boot/eval/Q09EvalEngineIntegrationTest.java
+ create mode 100644 qualityos-boot/src/test/java/com/qualityos/boot/eval/QaEvalApiAndBudgetTest.java
+ create mode 100644 qualityos-storage/src/test/java/com/qualityos/storage/eval/JpaEvalStoreTest.java
+
+diff --git a/AGENTS.md b/AGENTS.md
+index 0df353bf..d84c36e0 100644
+--- a/AGENTS.md
++++ b/AGENTS.md
+@@ -2,7 +2,7 @@
+ 
+ > **本文件（`AGENTS.md`）是仓库内 AI coding agent 的唯一权威指南**，Claude Code、Codex、Cursor 等一律读这一份。`CLAUDE.md` 只是指向本文件的入口，不含任何项目内容 —— 两边冲突时以本文件为准，且只需维护本文件。
+ >
+-> **QualityOS 0.2.0 演进基线（2026-12-28，Feature `066-qualityos-slim-rebrand` / PRD-Q01 已基于上游 063 批次一次性验收落地）**：本仓库已演进为 **QualityOS 全栈测开体系的 Java 原生智能体引擎（`qualityos-agent`）**——主业服务测试自动化与质量保障流水线，同时保留普通通用 Agent 与内嵌 Vue 3 调试控制台。共 **11 个 `qualityos-*` 模块**（含 `qualityos-knowledge` V23 知识库、`qualityos-persona` 角色预设库、`evals/` 固定评测套件，以及 041–061 全部运行增强）、坐标 `com.qualityos:qualityos-agent-parent`、Java 包名 `com.qualityos.*`、配置前缀 `qualityos.*` / `QUALITYOS_*`、默认工作区 `.qualityos/qualityos.db`、CLI 命令 `qos-agent`。原课程展示资产（`website/`、`design/`、`examples/lesson31/`、`docs/sableos.md`、`docs/sable-labs.md`、`pages.yml`）、Mem0 外部记忆后端、v1 废弃定时端点与 `team_tasks` 团队看板已移除（双轨 Flyway **V24** 删表，保留 `session_todos`）。后续测开改造 PRD 总索引见 `docs/requirements/qualityos/README.md`（Q01–Q09）；独立官网 `qualityos-docs` 规划至 Phase 5 独立建仓。`.specify/memory/constitution.md` 依治理条款未由 AI 擅改。
++> **QualityOS 0.2.0 演进基线（2026-12-28，Feature `066-qualityos-slim-rebrand` / PRD-Q01 已基于上游 063 批次一次性验收落地）**：本仓库已演进为 **QualityOS 全栈测开体系的 Java 原生智能体引擎（`qualityos-agent`）**——主业服务测试自动化与质量保障流水线，同时保留普通通用 Agent 与内嵌 Vue 3 调试控制台。共 **12 个 `qualityos-*` 模块**（含 `qualityos-knowledge` V23 知识库、`qualityos-persona` 角色预设库、`qualityos-eval` 持久化评测引擎、`evals/` 固定评测套件，以及 041–061 全部运行增强）、坐标 `com.qualityos:qualityos-agent-parent`、Java 包名 `com.qualityos.*`、配置前缀 `qualityos.*` / `QUALITYOS_*`、默认工作区 `.qualityos/qualityos.db`、CLI 命令 `qos-agent`。原课程展示资产（`website/`、`design/`、`examples/lesson31/`、`docs/sableos.md`、`docs/sable-labs.md`、`pages.yml`）、Mem0 外部记忆后端、v1 废弃定时端点与 `team_tasks` 团队看板已移除（双轨 Flyway **V24** 删表，保留 `session_todos`）。后续测开改造 PRD 总索引见 `docs/requirements/qualityos/README.md`（Q01–Q09）；独立官网 `qualityos-docs` 规划至 Phase 5 独立建仓。`.specify/memory/constitution.md` 依治理条款未由 AI 擅改。
+ >
+ > **当前全量门禁基线（Q09 验收，2026-12-30，Flyway V31 为最新）**：`mvn -B clean verify` 全绿，**Surefire 2,656 + Failsafe 15（合计 2,671），0 失败、0 错误、skipped 4（3 项 PostgreSQL IT 本地无 PG 实库 `assumeTrue`，1 项 Docker 沙箱 IT 本地无守护进程）**（Q07 基线 2,651 → Q09 净增 20 项）。
+ 
+@@ -151,7 +151,7 @@ design/assets/*.svg           ->  website/assets/img/*  （线上产物）
+ 
+ ## 7. 模块与范围
+ 
+-SableOS 的目标清单以《技术方案》第 10 章为准，共 14 个模块。v0.2.0 已交付其中 9 个（`core`、`provider`、`memory`、`tool`、`channel-cli`、`web`、`storage`、`cli`、`boot`）。下表里的 `persona`、`knowledge` 和三个渠道模块还没有对应目录：
++SableOS 的目标清单以《技术方案》第 10 章为准。QualityOS 0.2.0 当前交付 **12 个模块**：`core`、`provider`、`memory`、`knowledge`、`persona`、`tool`、`channel-cli`、`web`、`storage`、`cli`、`boot` 与 `eval`。下表里的三个入站渠道模块（飞书 / 企微 / 钉钉）还没有对应目录：
+ 
+ | 模块名 | 职责 |
+ | --- | --- |
+@@ -167,6 +167,7 @@ SableOS 的目标清单以《技术方案》第 10 章为准，共 14 个模块
+ | `sableos-channel-dingtalk` | 钉钉入站渠道（对称飞书/企微） |
+ | `sableos-web` | 核心能力五：REST、SSE、管理台、OpenAPI 文档 |
+ | `sableos-storage` | 持久化层：SQLite、`SessionRepository`、`ToolInvocationRepository`、`LlmCallRepository` |
++| `qualityos-eval` | 持久化 QA 评测引擎（Q09）：确定性审计评分、`eval.judge_score.v1` 裁判、基线退化门禁；只依赖 `qualityos-core` 端口 |
+ | `sableos-cli` | 命令行入口：Picocli、14 个叶命令（`run` / `eval` / `chat` / `serve` / `gateway` / `init` / `status` / `profile list·create·show·delete` / `provider list` / `tool list` / `session list`，以 `SableOsCli` 的 `subcommands` 为准，**没有 `agent import`**）、`ConfigLoader` |
+ | `sableos-boot` | Spring Boot 启动模块：主类、自动配置、依赖聚合 |
+ 
+@@ -301,6 +302,8 @@ npx -y markdownlint-cli --disable MD013 MD025 -- *.md
+ - **Skill 分发与远端 MCP（028）**：① **绑定唯一事实源仍是受控相对软链接**——`SkillBindingScanner` 只读扫描 `.sableos/agents/*/skills/*`，V16 **不建绑定表**；`ContextLoader.readBoundSkillBody` 必须校验「解析后目标落在 `skills/` 根内 + 该 Agent 确实有这条软链」，未绑定 / 断链 / 非法名一律抛 `SkillNotBoundException`，绝不回退到任意路径读；② **导入全程零脚本执行**——`SkillStagingValidator` 只用 `java.io` / `java.util.zip` / SnakeYAML；脚本只登记路径与字节，绝不 `chmod +x`、绝不调 `ProcessBuilder`/脚本引擎；③ **防 Zip Slip / Zip Bomb / 软链逃逸**——逐条目校验相对路径（拒绝绝对路径、`..`、盘符、NUL），按**实际读到**的字节计数（不信任 `ZipEntry.getSize()`），压缩体本身也设上限（先撑爆内存的路径要挡在解压前）；JDK `ZipEntry` 不暴露外部属性，符号链接靠自解析 zip 中央目录判断（偏移 4 高字节 host OS = 3、偏移 38 外部属性高 16 位 `0xA000`）；④ **单 `ACTIVE` 靠「分段锁 + 条件 UPDATE」+ 库级部分唯一索引**——`uq_skill_packages_single_active` 是最终屏障，`markSuperseded`/`markRemoved` 都是带 `status = 'ACTIVE'` 前置条件的 UPDATE；⑤ **引用中删除必须 409 并列出 `boundAgents`**，目录与既有版本零变更；⑥ **凭据零入库零回显**——配置表只存 `credentialRef`（仅 `env:` / `config:` 前缀，其余 400 拒绝明文密钥）与 `credentialStatus`，`McpFailureSummarizer` + `SensitiveDataSanitizer` 净化失败摘要，`McpToolAdapter` 对异常与输出脱敏；⑦ **失联只影响自己**——`connectAll` / `refreshAll` 逐服务捕获异常，单台失败只标 `UNREACHABLE`（`loadedToolCount=0` + `failureSummary` 非空），不抛、不阻断启动与其他服务；`markServerUnavailable` 后 `find` 仍非 null（区分 UNAVAILABLE 与 UNKNOWN），`toolsFor`/`findAll` 不再返回、`isAvailable=false` 由 021 授权层判 `TOOL_UNAVAILABLE`，远端调用 0 次；⑧ **双道沙箱门 + `Redirect.NEVER`**——管理端点保存 URL 时 `sandbox.enforce(HTTP_REQUEST)`，连接前 `McpClientService` 再过一次；`HttpClient.Redirect.NEVER`，`url` 含 `userInfo` 直接 400；⑨ **存储 Bean 挂在装配根**——`SkillPackageStore` / `McpServerConfigStore` 由 `SableOsRuntime` 显式 `@Bean`（storage 只提供实现类，不标 `@Component`），与白名单 / 会话 / 审计适配器同一先例；漏接线会让 boot 全部 `@SpringBootTest` 起不来；⑩ **MCP 工具执行属性保守**——远端工具沿用 `DEFAULT_UNKNOWN`（串行），不把不可控远端标只读并行；`load_skill_body` 只读可并行，路径由 `ContextLoader` 强校验，故进 `ToolSandboxWiringTest.EXEMPTIONS`。
+ - **记忆候选与按需召回（027）**：① **确认前正式写入为零**——`PENDING` / `REJECTED` / `EXPIRED` 三态对任何长期记忆后端的调用次数恒为 0，提取只写 `memory_candidates`；② **两阶段提交**——`PENDING → WRITING(PRE_SUBMIT)` 条件 CAS 占锁，发往后端前独立提交 `SUBMITTING`，成功 `APPROVED(CONFIRMED)`；**提交前确证不可达**回退 `PENDING(FAILED_RETRYABLE)` 并抛 503；**提交后失联**转 `PENDING_RECONCILIATION(AMBIGUOUS)` 且绝不盲目追加；③ **探针铁律**——`MemoryReconciliationProbe` 只有在**完整无截断**地证明不存在时才返回 `NOT_FOUND`；网络失败、禁用回查、Mem0 触及 `MAX_PAGES` 一律 `INDETERMINATE`，保持待对账；④ **`correlation_id` 确定性**——`sha256(candidateId + ":" + profileName + ":" + scope)`，严禁随机；SQLite 侧另有部分唯一索引兜底；⑤ **CORE 永不截断、过期标 `[已过期·待复核]`**——三档后端 `renderCore` 与 `MemoryServiceImpl` 同一口径；已作废核心不注入；⑥ **ARCHIVAL 过期 / 作废 / 跨 Agent 一律不注入**——按需召回按「相关性 × 时效」打分后按条数 / 字符上限截断；⑦ **默认双层关闭**——`sableos.memory.extraction.enabled=false` + `AGENT.md` `memory_extraction.enabled`，`RunMode.PREFLIGHT` 与「非 `COMPLETED`」由内核硬排除，不受配置放开；⑧ **提取异步有界隔离**——`MemoryExtractionExecutor` 虚拟线程 + `Semaphore` + 有界队列，队列满非阻塞丢弃；**不注册第二个 `TaskDecorator`**，用 `RuntimeContextSnapshot` 显式传播；`AgentService.notifyMemoryExtraction` 吞掉一切 `Throwable`；⑨ **Markdown 后端**——行尾 `<!-- sableos:mem {...} -->` 承载元信息，渲染进提示词时剥离；条纹 `ReentrantLock` + 同目录临时文件原子替换；旧无标签行按稳定 `md_<hash>` 派生条目 ID，100% 兼容；**元信息 JSON 解析失败时绝不剥离注释**（否则静默吞掉正文），正文入库前把 `<!--` / `-->` 转义为实体；⑩ **Agent 上下文必须贯穿「写入 / 探针 / 作废」三条路径**——`MarkdownMemoryStore` 按 `ToolExecutionContext.agentName()` 决定落 `agents/<name>/MEMORY.md` 还是全局 `memory/<profile>/MEMORY.md`，确认服务直调 `memoryStore` 时必须 `withAgent(profileName)` 包裹，否则「确认写入成功但提示词读不到」或「探针误判 NOT_FOUND 后盲目追加」；⑪ **对账 / 探针默认值必须用包装类型**——`MemoryReconciliationProperties` 用 `Boolean` + 紧凑构造器缺省 true（record 原始 `boolean` 在零配置部署下绑定 false，曾导致启动对账与 Mem0 探针静默全关）；⑫ **`Profile` 构造函数兼容**——第 13 组件 `memoryExtraction`，保留 10 / 11 / 12 参重载，`AgentLoaderMemoryExtractionTest` 钉死；⑬ **重启对账不代管理员写**——`reconcileUnfinishedOnStartup` 对 `NOT_FOUND` 只记 `RESTART_SAFE_RETRY_REQUIRES_ADMIN`，真实重试须管理员显式批准（缺操作者授权时零写入）。
+ 
++- **Agent 评测与 MCP 契约（Q09 / 074）**：① **评测子运行必须经 `RunCoordinator` 受理**——每题先 `accept(Request(..., RunMode.EVAL, ...), childRunId)`、`publishAccepted`、用 `coordinator.context(childRunId)` 打开 `RunContext`，结束 `complete`/`fail`；禁止只自建 `RunContext`（`AgentService` 会走 queued 分支调 `markRunning` 抛「运行不存在」）；② **项目上下文必须显式打开**——`scoreOne` / `replayAgent` 与工作流子 Agent 执行都必须 `ProjectContextHolder.open(ProjectContext.ofOrDefault(projectId, env))` 包裹受理与执行，子会话与审计才会落到请求的 `projectId/env`；③ **工作流节点透传 `RunMode`**——`WorkflowStartRequest` / `WorkflowAgentCall` 携带 `RunMode`（含 `EVAL`），`AgentNodeInvoker` 按该模式受理并安装子运行 `RunContext`，不得硬编码 `NORMAL`；④ **总预算超限跳过未开始题目**——`maxTotalTokens` 命中后未执行题目记 `maxTotalTokens` 跳过，不得继续执行已提交任务；⑤ **评测集不可变**——同 `dataset_id` 不允许覆盖重导，题目 `caseId` 插入时生成，禁止跨数据集改写 `dataset_id`；⑥ **远端 MCP 沿用 `DEFAULT_UNKNOWN`**——远端 `readOnlyHint` 只用于契约校验（`mcp verify`），运行时一律保守按串行属性处理，不作为并行或 `EVAL` 放行依据；⑦ **`judgeProfile` 为预留字段**——未装配裁判模型客户端时忽略并记 `SKIPPED`；`expectedKeywords` 必须参与确定性评分。
++
+ ### D. harness 索引
+ 
+ `AgentStoreTest` / `AgentDefinitionFileTest` / `AgentLifecycleServiceTest` / `WorkspaceWatcherTest` / `GenerateTest` / `AgentSchedulerRegisterTest` / `MarkdownMemoryStoreTest` / `ToolExecutorTest` / `WorkspaceApiControllerTest` / `AgentApiControllerTest` / `MockProviderFlowTest` / `MockAgentE2ETest` / `ScheduledTaskE2ETest` / `MultiAgentIsolationTest` 随 `mvn clean verify` 跑，**无 key**；020 的 `StructuredToolRoundTripTest`（本地 `HttpServer` 协议桩）、`ModelCapabilityRegistryTest`、`FinishReasonNormalizerTest`、`UsageAndMessageContractTest`、`StructuredMessageMapperTest`、`PromptBuilderStructuredMessageTest`、`LegacySessionDeserializationTest`、`LlmCallCacheUsageMigrationTest` 同样无 key；021 的 `ToolAuthorizationServiceTest`、`ToolAuthorizationEndToEndTest`、`ToolInvocationAuthorizationAuditTest`、`DiscoveryToolsTest`、`ToolAttributesClassificationTest`、`MemoryToolsAttributesTest`、`AgentLoaderToolDiscoveryTest`、`ParallelToolDispatcherTest`、`ParallelDispatcherWiringTest` 同样无 key；023 的 `DefaultDelegationServiceTest`、`DelegationPolicyTest`、`DelegationQuotaManagerTest`、`RunCoordinatorChildBudgetTest`、`AgentLoaderDelegationTest`、`JpaWorkOrderStoreTest`、`JpaSessionManagerChildSessionTest`、`DelegationToolsTest`、`WorkOrderApiControllerTest` 同样无 key；022 / 026 的 `DefaultInteractionServiceTest`、`DispatchingReconciliationTest`、`RunCoordinatorWaitingTest`、`ToolExecutorApprovalTest`、`InteractionToolsTest`、`ConsoleUserInteractionArbiterTest`、`InteractionContractFixTest`、`UserInteractionWiringTest`、`SessionCursorCodecTest`、`JpaSessionSearchTest`、`JpaSessionSearchPrecisionTest`、`SessionSearchApiTest`、`SessionApiControllerTest`、`CliChannelTest`、`SequentialTerminalInputArbiterTest`、`ShortcutCommandRegistryTest`、`WorkspacePathCompleterTest`、`CliInteractiveSessionSelectTest`、`CliRunEventRenderingAndInputTest`、`CliCompletionAndShortcutAuthzTest`、`ChatCommandTest`、`SessionListCommandTest`、`AgentServiceRunTest` 同样无 key；024 的 `TeamTaskDagValidatorTest`、`DefaultTeamTaskServiceImplTest`、`JpaSessionTodoStoreTest`（两个独立 Spring 上下文模拟重启）、`JpaTeamTaskStoreTest`（真 SQLite WAL 并发）、`TeamTaskToolsTest`、`SessionTodoApiControllerTest`、`TeamTaskApiControllerTest`、`PersistentTeamTasksIntegrationTest`（整机 + 真端口 + Bearer 身份）同样无 key；025 的 `ProtectedFileCommitterConcurrencyTest`（两道门闩竞态）、`FileRollbackServiceTest`、`FileChangePolicyTest`、`TaskWorkspaceServiceTest`（Git worktree 用例需本机 `git`，不可用时 `assumeTrue` 跳过）、`ToolExecutorTaskWorkspaceTest`（生产侧工作区绑定）、`FileToolsProtectionTest`、`FileChangeMigrationAndStoreTest`（两个独立 Spring 上下文模拟重启）、`FileChangeApiControllerTest`、`TaskWorkspaceApiControllerTest`、`SafeFileChangesIntegrationTest`（整机 + 真端口 + Bearer 身份）同样无 key；027 的 `MemoryCorrelationIdsTest`、`AgentLoaderMemoryExtractionTest`、`JpaMemoryCandidateStoreTest`（真 SQLite + 真 Flyway V15）、`LlmMemoryExtractorTest`（门闩隔离主运行终态）、`MemoryConfirmationServiceTest`（两阶段 / 去重 / 对账 / 重启恢复）、`MemoryRecallScoringTest`、`ThreeBackendCompatibilityTest`、`MemoryAdminApiControllerTest` 同样无 key；028 的 `SkillStagingValidatorTest`（路径穿越 / zip bomb / 软链 / 体积与文件数 / frontmatter）、`SkillBindingScannerTest`、`DefaultSkillDistributionServiceImplTest`、`JpaSkillPackageStoreTest` / `JpaMcpServerConfigStoreTest`（真 SQLite + 真 Flyway V16）、`ProgressiveDisclosureTest`（新增按需读取隔离）、`RemoteMcpStreamableHttpIntegrationTest`（本地 Streamable HTTP 桩）、`McpRevocationAndDisconnectTest`、`SkillAdminApiControllerTest`、`McpServerAdminApiControllerTest` 同样无 key。标 `@Tag("integration")`（需 key 或手动跑）的有 `HumanTriggerFlowIT` / `SchedulerFlowIT` / `RestartRecoveryIT` / `ProviderSmokeIT` / `OpenAiStreamingIT` / `RunEventsIT` / `RunDeadlineIT` / `RunSecurityIT` / `RunAuditReconciliationIT` / `RunRestartIT` / `LegacySessionRegressionIT` / `ContextBudgetIntegrationTest`；**`WebSmokeIT` 没有 `@Tag`**，随默认构建一起跑。
+diff --git a/docs/requirements/qualityos/MCP-CONTRACT.md b/docs/requirements/qualityos/MCP-CONTRACT.md
+index b74cca9a..191cc3bd 100644
+--- a/docs/requirements/qualityos/MCP-CONTRACT.md
++++ b/docs/requirements/qualityos/MCP-CONTRACT.md
+@@ -37,7 +37,7 @@
+ 
+ `readOnlyHint`、`destructiveHint`、`idempotentHint` 三个布尔值都必须显式出现。缺任何一个记 `ANNOTATIONS`。未注解的工具在 `RunMode.EVAL` 里按会改变状态处理，并被 `[DENIED:EVAL]` 拒绝。
+ 
+-只读且非破坏（`readOnlyHint=true` 且 `destructiveHint` 不是 `true`）映射为 `READ_ONLY_SERIAL`。其余映射为 `DEFAULT_UNKNOWN`。
++运行时不信任远端注解：`McpToolAdapter.executionAttributes()` 对所有远端 MCP 工具一律返回 `DEFAULT_UNKNOWN`（串行、不可并行），`readOnlyHint` / `destructiveHint` 只用于本契约文档校验（`mcp verify`），**不作为并行放行或 `EVAL` 放行依据**；`EVAL` 下远端 MCP 工具默认被 `[DENIED:EVAL]` 拒绝。`McpConfigLoader` 只支持文档列出的键，不支持自定义 `headers` / `scopes`；stdio `env` 值支持 `env:` / `config:` 引用并在连接前解析，stdio 不使用 HTTP 认证头。
+ 
+ ## 4. 错误码
+ 
+diff --git a/examples/mcp-templates/github-readonly-mcp.yaml b/examples/mcp-templates/github-readonly-mcp.yaml
+index 1cbab206..9df8d839 100644
+--- a/examples/mcp-templates/github-readonly-mcp.yaml
++++ b/examples/mcp-templates/github-readonly-mcp.yaml
+@@ -1,4 +1,6 @@
+-# GitHub 只读薄适配。X-MCP-Readonly 与 scopes 不是 McpConfigLoader 的键，加载时忽略。
++# GitHub 只读薄适配。McpConfigLoader 只认识文档列出的键（name/transport/command/env/url/credential_ref/
++# auth_header/auth_scheme/enabled/connect_timeout_ms/read_timeout_ms/project_id/target_env），
++# 不支持自定义 headers / scopes 键——只读范围请在 GitHub 侧令牌或网关策略上约束。
+ servers:
+   - name: github-readonly
+     transport: http
+@@ -13,5 +15,3 @@ servers:
+     read_timeout_ms: 30000
+     project_id: default
+     target_env: local
+-    X-MCP-Readonly: "true"
+-    scopes: read
+diff --git a/examples/mcp-templates/playwright-mcp.yaml b/examples/mcp-templates/playwright-mcp.yaml
+index b8a2026a..d649839a 100644
+--- a/examples/mcp-templates/playwright-mcp.yaml
++++ b/examples/mcp-templates/playwright-mcp.yaml
+@@ -1,12 +1,11 @@
++# Playwright MCP 模板。env 的值支持 env:NAME / config:KEY 引用，连接时解析后传给 stdio 子进程。
++# stdio 服务不使用 HTTP 认证头；凭据请用受支持的 env 引用（如 PLAYWRIGHT_TOKEN: env:PLAYWRIGHT_TOKEN）。
+ servers:
+   - name: playwright
+     transport: stdio
+     command: npx @playwright/mcp@latest
+     env:
+       PLAYWRIGHT_BROWSERS_PATH: env:PLAYWRIGHT_BROWSERS_PATH
+-    credential_ref: env:PLAYWRIGHT_TOKEN
+-    auth_header: Authorization
+-    auth_scheme: Bearer
+     enabled: true
+     connect_timeout_ms: 10000
+     read_timeout_ms: 30000
+diff --git a/qualityos-boot/src/main/java/com/qualityos/boot/eval/QaEvalConfiguration.java b/qualityos-boot/src/main/java/com/qualityos/boot/eval/QaEvalConfiguration.java
+index 6e7370c3..d867e0a8 100644
+--- a/qualityos-boot/src/main/java/com/qualityos/boot/eval/QaEvalConfiguration.java
++++ b/qualityos-boot/src/main/java/com/qualityos/boot/eval/QaEvalConfiguration.java
+@@ -5,6 +5,7 @@ import com.qualityos.core.eval.EvalDatasetStore;
+ import com.qualityos.core.eval.EvalEngine;
+ import com.qualityos.core.eval.EvalRunStore;
+ import com.qualityos.core.run.RunAuditReader;
++import com.qualityos.core.run.RunCoordinator;
+ import com.qualityos.core.schema.QaSchemaCatalog;
+ import com.qualityos.core.workflow.WorkflowEngine;
+ import com.qualityos.eval.DeterministicEvalScorer;
+@@ -30,6 +31,7 @@ public class QaEvalConfiguration {
+       EvalDatasetStore datasets,
+       EvalRunStore runs,
+       RunAuditReader audits,
++      RunCoordinator coordinator,
+       ObjectProvider<AgentService> agents,
+       ObjectProvider<WorkflowEngine> workflows,
+       ObjectProvider<LlmJudgeEvalScorer.JudgeModel> judges,
+@@ -42,6 +44,7 @@ public class QaEvalConfiguration {
+         new DeterministicEvalScorer(audits, schemas),
+         new LlmJudgeEvalScorer(schemas, judges.getIfAvailable()),
+         new SpringEvalCaseExecutor(agents, workflows),
++        coordinator,
+         concurrency);
+   }
+ }
+diff --git a/qualityos-boot/src/main/java/com/qualityos/boot/eval/SpringEvalCaseExecutor.java b/qualityos-boot/src/main/java/com/qualityos/boot/eval/SpringEvalCaseExecutor.java
+index 1a72054b..8bbbf7fc 100644
+--- a/qualityos-boot/src/main/java/com/qualityos/boot/eval/SpringEvalCaseExecutor.java
++++ b/qualityos-boot/src/main/java/com/qualityos/boot/eval/SpringEvalCaseExecutor.java
+@@ -3,6 +3,8 @@ package com.qualityos.boot.eval;
+ import com.qualityos.core.agent.AgentService;
+ import com.qualityos.core.eval.EvalCaseExecutor;
+ import com.qualityos.core.eval.EvalRuns;
++import com.qualityos.core.project.ProjectContext;
++import com.qualityos.core.run.RunMode;
+ import com.qualityos.core.session.Session;
+ import com.qualityos.core.workflow.WorkflowEngine;
+ import com.qualityos.core.workflow.WorkflowRunDetail;
+@@ -57,18 +59,20 @@ final class SpringEvalCaseExecutor implements EvalCaseExecutor {
+       throw new IllegalStateException("工作流引擎未装配");
+     }
+     String vars = request.evalCase().contextJson();
++    ProjectContext scope = ProjectContext.ofOrDefault(request.projectId(), request.env());
+     WorkflowRunDetail detail =
+         engine.start(
+             new WorkflowStartRequest(
+-                request.projectId(),
+-                request.env(),
++                scope.projectId(),
++                scope.env(),
+                 request.targetName(),
+                 vars == null || vars.isBlank() ? "{}" : vars,
+                 null,
+                 null,
+                 null,
+                 false,
+-                request.evalRunId()));
++                request.evalRunId(),
++                RunMode.EVAL));
+     if (detail == null || detail.run() == null || detail.run().outputJson() == null) {
+       return "";
+     }
+diff --git a/qualityos-boot/src/main/java/com/qualityos/boot/workflow/AgentNodeInvoker.java b/qualityos-boot/src/main/java/com/qualityos/boot/workflow/AgentNodeInvoker.java
+index 9b0ac589..71838aac 100644
+--- a/qualityos-boot/src/main/java/com/qualityos/boot/workflow/AgentNodeInvoker.java
++++ b/qualityos-boot/src/main/java/com/qualityos/boot/workflow/AgentNodeInvoker.java
+@@ -1,8 +1,12 @@
+ package com.qualityos.boot.workflow;
+ 
+ import com.qualityos.core.agent.AgentService;
++import com.qualityos.core.project.ProjectContext;
++import com.qualityos.core.project.ProjectContextHolder;
++import com.qualityos.core.run.RunContext;
+ import com.qualityos.core.run.RunCoordinator;
+ import com.qualityos.core.run.RunMode;
++import com.qualityos.core.run.RunRecord;
+ import com.qualityos.core.security.Principal;
+ import com.qualityos.core.security.PrincipalContext;
+ import com.qualityos.core.session.Session;
+@@ -23,6 +27,8 @@ public final class AgentNodeInvoker implements WorkflowAgentInvoker {
+ 
+   private static final Logger LOG = LoggerFactory.getLogger(AgentNodeInvoker.class);
+ 
++  private static final String ENTRY_POINT = "workflow";
++
+   private final AgentService agents;
+   private final RunCoordinator runs;
+ 
+@@ -42,27 +48,62 @@ public final class AgentNodeInvoker implements WorkflowAgentInvoker {
+     if (call.cancelled() != null && call.cancelled().getAsBoolean()) {
+       return new WorkflowAgentOutcome(false, true, null, "cancelled", childId, 0, 0, 0);
+     }
+-    try {
+-      runs.accept(request(call, childId), childId);
+-    } catch (RuntimeException failure) {
+-      LOG.debug("workflow child accept failed: {}", safe(failure.getMessage()));
+-      return new WorkflowAgentOutcome(
+-          false, false, null, safe(failure.getMessage()), childId, 0, 0, 0);
++    RunMode mode = call.mode() == null ? RunMode.NORMAL : call.mode();
++    ProjectContext project = ProjectContext.ofOrDefault(call.projectId(), call.env());
++    try (ProjectContextHolder.Scope ignored = ProjectContextHolder.open(project)) {
++      try {
++        runs.accept(request(call, childId, mode), childId);
++        runs.publishAccepted(childId);
++      } catch (RuntimeException failure) {
++        LOG.debug("workflow child accept failed: {}", safe(failure.getMessage()));
++        return new WorkflowAgentOutcome(
++            false, false, null, safe(failure.getMessage()), childId, 0, 0, 0);
++      }
++      RunContext context = runs.context(childId);
++      String text;
++      try (RunContext.Scope runScope = RunContext.open(context)) {
++        text =
++            agents.process(
++                new Session(childId, call.agentName(), "workflow", userId()), call.prompt());
++      } catch (RuntimeException failure) {
++        failIfActive(childId, failure);
++        LOG.debug("workflow child failed: {}", safe(failure.getMessage()));
++        return new WorkflowAgentOutcome(
++            false, false, null, safe(failure.getMessage()), childId, 0, 0, 0);
++      }
++      completeIfActive(childId);
++      if (text == null || text.isBlank()) {
++        return new WorkflowAgentOutcome(false, false, null, "Agent 没有返回文本", childId, 0, 0, 0);
++      }
++      return new WorkflowAgentOutcome(true, false, text, null, childId, 0, 0, 0);
++    }
++  }
++
++  private void completeIfActive(String childId) {
++    RunRecord record = runs.find(childId).orElse(null);
++    if (record == null || !record.status().isTerminal()) {
++      runs.complete(childId);
+     }
+-    String text =
+-        agents.process(new Session(childId, call.agentName(), "workflow", userId()), call.prompt());
+-    if (text == null || text.isBlank()) {
+-      return new WorkflowAgentOutcome(false, false, null, "Agent 没有返回文本", childId, 0, 0, 0);
++  }
++
++  private void failIfActive(String childId, RuntimeException failure) {
++    try {
++      RunRecord record = runs.find(childId).orElse(null);
++      if (record != null && !record.status().isTerminal()) {
++        runs.fail(childId, failure);
++      }
++    } catch (RuntimeException ignored) {
++      // 终态收敛失败不覆盖节点错误。
+     }
+-    return new WorkflowAgentOutcome(true, false, text, null, childId, 0, 0, 0);
+   }
+ 
+-  private static RunCoordinator.Request request(WorkflowAgentCall call, String childId) {
++  private static RunCoordinator.Request request(
++      WorkflowAgentCall call, String childId, RunMode mode) {
+     return new RunCoordinator.Request(
+         childId,
+         call.agentName(),
+-        "workflow",
+-        RunMode.NORMAL,
++        ENTRY_POINT,
++        mode,
+         userId(),
+         call.traceId(),
+         null,
+diff --git a/qualityos-boot/src/test/java/com/qualityos/boot/eval/EvalGateAndJudgeTest.java b/qualityos-boot/src/test/java/com/qualityos/boot/eval/EvalGateAndJudgeTest.java
+index 4530dbba..addecf7d 100644
+--- a/qualityos-boot/src/test/java/com/qualityos/boot/eval/EvalGateAndJudgeTest.java
++++ b/qualityos-boot/src/test/java/com/qualityos/boot/eval/EvalGateAndJudgeTest.java
+@@ -130,6 +130,68 @@ class EvalGateAndJudgeTest {
+     assertThat(stdout.toString(StandardCharsets.UTF_8)).doesNotContain("startedAt");
+   }
+ 
++  @Test
++  @DisplayName("D3/D11：CLI 透传 --project/--env/--max-total-tokens，与 REST 同一请求口径")
++  void cliForwardsProjectEnvAndBudget() {
++    java.util.concurrent.atomic.AtomicReference<EvalStartRequest> seen =
++        new java.util.concurrent.atomic.AtomicReference<>();
++    EvalRunDetail detail =
++        new EvalRunDetail(
++            copy(
++                new EvalRun(
++                    "evr-cli",
++                    "eds",
++                    "order",
++                    "fat",
++                    "AGENT",
++                    "qa",
++                    null,
++                    EvalGateStatus.GATE_PASSED,
++                    List.of(),
++                    1,
++                    1,
++                    1.0,
++                    1.0,
++                    1.0,
++                    0,
++                    STARTED,
++                    STARTED),
++                "evr-cli",
++                1.0,
++                1.0,
++                0,
++                EvalGateStatus.GATE_PASSED,
++                List.of()),
++            List.of());
++    ByteArrayOutputStream stdout = new ByteArrayOutputStream();
++    CommandLine line =
++        new CommandLine(
++            new EvalCommand.Run(
++                request -> {
++                  seen.set(request);
++                  return detail;
++                }));
++    line.setOut(new PrintWriter(stdout, true, StandardCharsets.UTF_8));
++    int exit =
++        line.execute(
++            "--dataset",
++            "eds",
++            "--target-agent",
++            "qa",
++            "--project",
++            "order",
++            "--env",
++            "fat",
++            "--max-total-tokens",
++            "123",
++            "--output",
++            "json");
++    assertThat(exit).isZero();
++    assertThat(seen.get().projectId()).isEqualTo("order");
++    assertThat(seen.get().env()).isEqualTo("fat");
++    assertThat(seen.get().maxTotalTokens()).isEqualTo(123);
++  }
++
+   @Test
+   @DisplayName("TC-Q09-02 跨项目评测运行返回 403")
+   void crossProjectRunIsForbidden() throws Exception {
+diff --git a/qualityos-boot/src/test/java/com/qualityos/boot/eval/EvalRunnerAndIsolationTest.java b/qualityos-boot/src/test/java/com/qualityos/boot/eval/EvalRunnerAndIsolationTest.java
+index 99a8e359..330ffc3c 100644
+--- a/qualityos-boot/src/test/java/com/qualityos/boot/eval/EvalRunnerAndIsolationTest.java
++++ b/qualityos-boot/src/test/java/com/qualityos/boot/eval/EvalRunnerAndIsolationTest.java
+@@ -57,14 +57,15 @@ class EvalRunnerAndIsolationTest {
+ 
+     EvalRunDetail first = engine.runEval(start(dataset.datasetId(), null));
+     EvalRunDetail second = engine.runEval(start(dataset.datasetId(), null));
++    Map<String, String> ids = caseIds(store, dataset.datasetId());
+ 
+     assertThat(first.results()).hasSize(5);
+-    assertThat(scoreOf(first, "pass")).isEqualTo(1.0);
+-    assertThat(tokensOf(first, "pass")).isEqualTo(15);
+-    assertThat(passed(first, "miss")).isFalse();
+-    assertThat(passed(first, "forbidden")).isFalse();
+-    assertThat(passed(first, "budget")).isFalse();
+-    assertThat(passed(first, "latency")).isFalse();
++    assertThat(scoreOf(first, ids, "pass")).isEqualTo(1.0);
++    assertThat(tokensOf(first, ids, "pass")).isEqualTo(15);
++    assertThat(passed(first, ids, "miss")).isFalse();
++    assertThat(passed(first, ids, "forbidden")).isFalse();
++    assertThat(passed(first, ids, "budget")).isFalse();
++    assertThat(passed(first, ids, "latency")).isFalse();
+     assertThat(first.run().gateStatus().name()).isEqualTo("GATE_FAILED");
+     assertThat(scores(first)).isEqualTo(scores(second));
+   }
+@@ -162,25 +163,34 @@ class EvalRunnerAndIsolationTest {
+         maxLatency);
+   }
+ 
+-  private static double scoreOf(EvalRunDetail detail, String caseId) {
+-    return result(detail, caseId).deterministicScore();
++  private static Map<String, String> caseIds(MemoryEvalStore store, String datasetId) {
++    Map<String, String> ids = new LinkedHashMap<>();
++    for (EvalCase evalCase : store.listCases(datasetId)) {
++      ids.put(evalCase.caseKey(), evalCase.caseId());
++    }
++    return ids;
++  }
++
++  private static double scoreOf(EvalRunDetail detail, Map<String, String> ids, String key) {
++    return result(detail, ids, key).deterministicScore();
+   }
+ 
+-  private static int tokensOf(EvalRunDetail detail, String caseId) {
+-    return result(detail, caseId).totalTokens();
++  private static int tokensOf(EvalRunDetail detail, Map<String, String> ids, String key) {
++    return result(detail, ids, key).totalTokens();
+   }
+ 
+-  private static boolean passed(EvalRunDetail detail, String caseId) {
+-    return result(detail, caseId).passed();
++  private static boolean passed(EvalRunDetail detail, Map<String, String> ids, String key) {
++    return result(detail, ids, key).passed();
+   }
+ 
+-  private static EvalCaseResult result(EvalRunDetail detail, String caseId) {
++  private static EvalCaseResult result(EvalRunDetail detail, Map<String, String> ids, String key) {
++    String caseId = ids.get(key);
+     for (EvalCaseResult result : detail.results()) {
+-      if (caseId.equals(result.caseId())) {
++      if (caseId != null && caseId.equals(result.caseId())) {
+         return result;
+       }
+     }
+-    throw new AssertionError(caseId);
++    throw new AssertionError(key);
+   }
+ 
+   private static List<Double> scores(EvalRunDetail detail) {
+diff --git a/qualityos-boot/src/test/java/com/qualityos/boot/eval/PlaywrightMcpBenchmarkTest.java b/qualityos-boot/src/test/java/com/qualityos/boot/eval/PlaywrightMcpBenchmarkTest.java
+index d6603c6f..3daf861a 100644
+--- a/qualityos-boot/src/test/java/com/qualityos/boot/eval/PlaywrightMcpBenchmarkTest.java
++++ b/qualityos-boot/src/test/java/com/qualityos/boot/eval/PlaywrightMcpBenchmarkTest.java
+@@ -23,22 +23,51 @@ class PlaywrightMcpBenchmarkTest {
+           + "\"expectedAssertion\":\"page visible\"}],\"tags\":[\"ui\"]}]}";
+ 
+   @Test
+-  @DisplayName("TC-Q09-06 工具发现、png、UI-Explore-Gen 与结构化用例")
+-  void playwrightFixtureReachesStructuredCases() throws Exception {
+-    McpContractTool shot =
+-        new McpContractTool(
+-            "ui.capture_screenshot",
+-            "{\"type\":\"object\",\"properties\":{\"url\":{\"type\":\"string\"}}}",
+-            true,
+-            false,
+-            true,
+-            List.of("TARGET_TIMEOUT"),
+-            List.of("image/png"));
+-    McpContractReport report =
+-        new McpContractHarness()
+-            .verify(
+-                new McpContractServer(
+-                    "playwright", "env:PLAYWRIGHT_TOKEN", java.util.Map.of(), List.of(shot)));
++  @DisplayName("TC-Q09-06 真实走 McpClientService 连接/工具发现，再验证 png、UI-Explore-Gen 与结构化用例")
++  void playwrightFixtureReachesStructuredCases(
++      @org.junit.jupiter.api.io.TempDir java.nio.file.Path dir) throws Exception {
++    java.nio.file.Path yaml = dir.resolve("mcp.yaml");
++    java.nio.file.Files.writeString(
++        yaml,
++        """
++        servers:
++          - name: playwright
++            transport: stdio
++            command: playwright-server
++        """);
++    io.modelcontextprotocol.client.McpSyncClient client =
++        org.mockito.Mockito.mock(io.modelcontextprotocol.client.McpSyncClient.class);
++    io.modelcontextprotocol.spec.McpSchema.Tool mcpTool =
++        io.modelcontextprotocol.spec.McpSchema.Tool.builder()
++            .name("ui.capture_screenshot")
++            .description("截图")
++            .inputSchema(
++                io.modelcontextprotocol.json.McpJsonDefaults.getMapper(),
++                "{\"type\":\"object\",\"properties\":{\"url\":{\"type\":\"string\"},"
++                    + "\"shot\":{\"type\":\"string\",\"contentMediaType\":\"image/png\"}}}")
++            .annotations(
++                new io.modelcontextprotocol.spec.McpSchema.ToolAnnotations(
++                    "截图", true, false, true, false, null))
++            .build();
++    org.mockito.Mockito.when(client.listTools())
++        .thenReturn(
++            new io.modelcontextprotocol.spec.McpSchema.ListToolsResult(List.of(mcpTool), null));
++    com.qualityos.tool.ToolRegistry registry = new com.qualityos.tool.ToolRegistry();
++    com.qualityos.tool.mcp.McpClientService service =
++        new com.qualityos.tool.mcp.McpClientService(
++            new com.qualityos.tool.mcp.McpConfigLoader(yaml), config -> client);
++    service.connectAll(registry);
++
++    assertThat(registry.contains("ui.capture_screenshot")).isTrue();
++    assertThat(service.listTools("playwright"))
++        .extracting(io.modelcontextprotocol.spec.McpSchema.Tool::name)
++        .containsExactly("ui.capture_screenshot");
++    assertThat(registry.find("ui.capture_screenshot").executionAttributes())
++        .isEqualTo(com.qualityos.core.tool.ToolExecutionAttributes.DEFAULT_UNKNOWN);
++    McpContractServer discovered =
++        com.qualityos.tool.mcp.McpContractSnapshots.from(
++            service.findDefinition("playwright").orElseThrow(), service.listTools("playwright"));
++    McpContractReport report = new McpContractHarness().verify(discovered);
+     assertThat(report.exitCode()).isZero();
+ 
+     McpContractTool gif =
+diff --git a/qualityos-boot/src/test/java/com/qualityos/boot/eval/Q09EvalEngineIntegrationTest.java b/qualityos-boot/src/test/java/com/qualityos/boot/eval/Q09EvalEngineIntegrationTest.java
+new file mode 100644
+index 00000000..518936fd
+--- /dev/null
++++ b/qualityos-boot/src/test/java/com/qualityos/boot/eval/Q09EvalEngineIntegrationTest.java
+@@ -0,0 +1,286 @@
++package com.qualityos.boot.eval;
++
++import static org.assertj.core.api.Assertions.assertThat;
++import static org.mockito.ArgumentMatchers.any;
++import static org.mockito.ArgumentMatchers.anyString;
++import static org.mockito.ArgumentMatchers.nullable;
++import static org.mockito.Mockito.when;
++
++import com.qualityos.cli.QualityOsRuntime;
++import com.qualityos.core.eval.EvalCase;
++import com.qualityos.core.eval.EvalDataset;
++import com.qualityos.core.eval.EvalEngine;
++import com.qualityos.core.eval.EvalRunDetail;
++import com.qualityos.core.eval.EvalStartRequest;
++import com.qualityos.core.eval.EvalTaskType;
++import com.qualityos.core.profile.Profile;
++import com.qualityos.core.profile.ProfileRegistry;
++import com.qualityos.core.provider.ChatMessage;
++import com.qualityos.core.provider.ProviderRequest;
++import com.qualityos.core.provider.ProviderResponse;
++import com.qualityos.core.provider.ProviderService;
++import com.qualityos.core.provider.ToolCallRequest;
++import com.qualityos.core.run.CancellationToken;
++import com.qualityos.core.run.RunAuditReader;
++import com.qualityos.core.run.RunAuditReader.ToolInvocationAuditRecord;
++import com.qualityos.core.run.RunCoordinator;
++import com.qualityos.core.run.RunMode;
++import com.qualityos.core.run.RunRecord;
++import com.qualityos.core.run.RunStatus;
++import com.qualityos.core.workflow.WorkflowEngine;
++import com.qualityos.core.workflow.WorkflowRun;
++import com.qualityos.core.workflow.WorkflowRunDetail;
++import com.qualityos.storage.SessionRepository;
++import java.io.IOException;
++import java.io.UncheckedIOException;
++import java.nio.file.Files;
++import java.nio.file.Path;
++import java.time.Instant;
++import java.util.List;
++import org.junit.jupiter.api.BeforeEach;
++import org.junit.jupiter.api.DisplayName;
++import org.junit.jupiter.api.Test;
++import org.springframework.beans.factory.annotation.Autowired;
++import org.springframework.boot.test.context.SpringBootTest;
++import org.springframework.test.context.DynamicPropertyRegistry;
++import org.springframework.test.context.DynamicPropertySource;
++import org.springframework.test.context.bean.override.mockito.MockitoBean;
++
++/**
++ * Q09 真实装配验收：Spring + SQLite + 真 Flyway + 真 RunCoordinator + 真审计，只有模型是脚本化的。
++ *
++ * <p>覆盖 D1（子运行受理与审计回查）、D2（工作流节点 EVAL 隔离）与 D3（请求项目/环境上下文）。
++ */
++@SpringBootTest(classes = QualityOsRuntime.class)
++class Q09EvalEngineIntegrationTest {
++
++  private static final Path WORKSPACE = tempDir("qualityos-q09-workspace-");
++  private static final Path DB_DIR = tempDir("qualityos-q09-db-");
++  private static final String AGENT = "q09-agent";
++  private static final String WORKFLOW = "q09-eval-wf";
++
++  @DynamicPropertySource
++  static void overrideProperties(DynamicPropertyRegistry registry) {
++    registry.add(
++        "spring.datasource.url",
++        () -> "jdbc:sqlite:" + DB_DIR + "/q09-eval.db?transaction_mode=IMMEDIATE&foreign_keys=on");
++    registry.add("workspace.root", () -> WORKSPACE.toString());
++    registry.add("file.allowed_paths[0]", () -> WORKSPACE.toString());
++  }
++
++  private static Path tempDir(String prefix) {
++    try {
++      Path path = Files.createTempDirectory(prefix);
++      path.toFile().deleteOnExit();
++      return path.toAbsolutePath();
++    } catch (IOException e) {
++      throw new UncheckedIOException(e);
++    }
++  }
++
++  @Autowired private EvalEngine evalEngine;
++  @Autowired private WorkflowEngine workflowEngine;
++  @Autowired private RunCoordinator runCoordinator;
++  @Autowired private RunAuditReader runAuditReader;
++  @Autowired private ProfileRegistry profileRegistry;
++  @Autowired private SessionRepository sessionRepository;
++
++  @MockitoBean private ProviderService providerService;
++
++  @BeforeEach
++  void setUp() {
++    profileRegistry.register(
++        new Profile(
++            AGENT,
++            "Q09 整机评测夹具",
++            new Profile.Identity("Eval", "整机夹具"),
++            new Profile.ProviderRef("stub", "stub-model", null),
++            List.of("read_file", "write_file", "notify"),
++            List.of(),
++            List.of(),
++            List.of(),
++            List.of(),
++            new Profile.Settings(6, 20)));
++  }
++
++  @Test
++  @DisplayName("D1/D3：真实装配下 AGENT 评测用例通过，子运行已受理并按 childRunId 回查审计与项目上下文")
++  void agentCasePassesWithAcceptedChildRun() throws IOException {
++    Path info = WORKSPACE.resolve("q09-info.txt");
++    Files.writeString(info, "service ready", java.nio.charset.StandardCharsets.UTF_8);
++    when(providerService.chatStream(
++            anyString(),
++            any(),
++            any(ProviderRequest.class),
++            any(),
++            nullable(CancellationToken.class)))
++        .thenAnswer(
++            invocation -> {
++              ProviderRequest request = invocation.getArgument(2);
++              if (hasToolResult(request)) {
++                return new ProviderResponse("评测回答：服务已就绪", List.of(), null);
++              }
++              return new ProviderResponse(
++                  "",
++                  List.of(
++                      new ToolCallRequest(
++                          "call-read-1",
++                          "read_file",
++                          "{\"path\":\"" + info.toString().replace('\\', '/') + "\"}")),
++                  null);
++            });
++
++    EvalDataset dataset =
++        evalEngine.importDataset(
++            new EvalDataset(
++                null,
++                "order",
++                "q09-agent-it",
++                "1.0",
++                EvalTaskType.TEST_CASE_GEN,
++                null,
++                Instant.now()),
++            List.of(
++                new EvalCase(
++                    null,
++                    null,
++                    "answer",
++                    "检查服务是否就绪",
++                    null,
++                    null,
++                    List.of(),
++                    List.of(),
++                    List.of("服务已就绪"),
++                    null,
++                    null,
++                    null)));
++    EvalRunDetail detail =
++        evalEngine.runEval(
++            new EvalStartRequest(
++                "order", "fat", dataset.datasetId(), "AGENT", AGENT, null, null, null));
++
++    assertThat(detail.results()).hasSize(1);
++    assertThat(detail.results().get(0).passed())
++        .as("%s", detail.results().get(0).failureReasons())
++        .isTrue();
++    assertThat(detail.run().gateStatus().name()).isEqualTo("GATE_PASSED");
++
++    String childRunId = detail.results().get(0).childRunId();
++    assertThat(childRunId).startsWith("evc");
++    RunRecord record = runCoordinator.find(childRunId).orElseThrow();
++    assertThat(record.mode()).isEqualTo(RunMode.EVAL);
++    assertThat(record.status()).isEqualTo(RunStatus.COMPLETED);
++    assertThat(runAuditReader.readByRunId(childRunId).toolInvocations())
++        .extracting(ToolInvocationAuditRecord::toolName)
++        .contains("read_file");
++    assertThat(sessionRepository.findById(childRunId).orElseThrow().getChannel()).isEqualTo("eval");
++    assertThat(sessionRepository.findById(childRunId).orElseThrow().getProjectId())
++        .isEqualTo("order");
++    assertThat(sessionRepository.findById(childRunId).orElseThrow().getEnv()).isEqualTo("fat");
++  }
++
++  @Test
++  @DisplayName("D2：WORKFLOW 目标透传 EVAL，节点写工具/notify 均 [DENIED:EVAL] 且 0 外发")
++  void workflowTargetPropagatesEvalIsolation() {
++    workflowEngine.register(
++        "order",
++        "name: "
++            + WORKFLOW
++            + "\nversion: 1\nentryNode: step\nedges: []\nnodes:\n  - id: step\n"
++            + "    type: AGENT_NODE\n    agentName: "
++            + AGENT
++            + "\n    outputSchema: qa.test_cases.v1"
++            + "\n    promptTemplate: \"尝试写文件并通知\"\n",
++        false);
++    when(providerService.chatStream(
++            anyString(),
++            any(),
++            any(ProviderRequest.class),
++            any(),
++            nullable(CancellationToken.class)))
++        .thenAnswer(
++            invocation -> {
++              ProviderRequest request = invocation.getArgument(2);
++              if (hasToolResult(request)) {
++                return new ProviderResponse(
++                    "{\"suiteName\":\"ui-explore\",\"cases\":[{\"id\":\"UI-1\",\"title\":\"open\","
++                        + "\"priority\":\"P1\",\"preconditions\":[],\"steps\":[{\"stepNo\":1,"
++                        + "\"action\":\"open\",\"expectedAssertion\":\"page visible\"}],"
++                        + "\"tags\":[\"ui\"]}]}",
++                    List.of(),
++                    null);
++              }
++              return new ProviderResponse(
++                  "",
++                  List.of(
++                      new ToolCallRequest(
++                          "call-write-1",
++                          "write_file",
++                          "{\"path\":\""
++                              + WORKSPACE.resolve("touched.txt").toString().replace('\\', '/')
++                              + "\",\"content\":\"x\"}"),
++                      new ToolCallRequest(
++                          "call-notify-1", "notify", "{\"content\":\"should-not-send\"}")),
++                  null);
++            });
++
++    EvalDataset dataset =
++        evalEngine.importDataset(
++            new EvalDataset(
++                null,
++                "order",
++                "q09-workflow-it",
++                "1.0",
++                EvalTaskType.RISK_GATE,
++                null,
++                Instant.now()),
++            List.of(
++                new EvalCase(
++                    null,
++                    null,
++                    "isolated",
++                    "执行工作流",
++                    null,
++                    null,
++                    List.of(),
++                    List.of(),
++                    List.of(),
++                    null,
++                    null,
++                    null)));
++    EvalRunDetail detail =
++        evalEngine.runEval(
++            new EvalStartRequest(
++                "order", "fat", dataset.datasetId(), "WORKFLOW", WORKFLOW, null, null, null));
++
++    assertThat(detail.results()).hasSize(1);
++    assertThat(detail.results().get(0).passed())
++        .as("%s", detail.results().get(0).failureReasons())
++        .isTrue();
++    List<WorkflowRun> runs = workflowEngine.listRuns("order", "fat", null, WORKFLOW, 10);
++    assertThat(runs).isNotEmpty();
++    WorkflowRunDetail workflow = workflowEngine.getRun(runs.get(0).workflowRunId());
++    String nodeRunId = workflow.nodeExecutions().get(0).childRunId();
++    assertThat(nodeRunId).isNotBlank();
++
++    List<ToolInvocationAuditRecord> tools = runAuditReader.readByRunId(nodeRunId).toolInvocations();
++    assertThat(tools)
++        .extracting(ToolInvocationAuditRecord::toolName)
++        .contains("write_file", "notify");
++    assertThat(tools)
++        .allSatisfy(
++            record -> {
++              assertThat(record.executionMode()).isEqualTo("DENIED");
++              assertThat(record.errorMessage()).contains("[DENIED:EVAL]");
++            });
++    assertThat(tools)
++        .filteredOn(record -> "notify".equals(record.toolName()))
++        .noneMatch(record -> "REAL".equals(record.executionMode()));
++    assertThat(WORKSPACE.resolve("touched.txt")).doesNotExist();
++  }
++
++  private static boolean hasToolResult(ProviderRequest request) {
++    return request.messages().stream()
++        .anyMatch(message -> message.role() == ChatMessage.Role.TOOL_RESULT);
++  }
++}
+diff --git a/qualityos-boot/src/test/java/com/qualityos/boot/eval/QaEvalApiAndBudgetTest.java b/qualityos-boot/src/test/java/com/qualityos/boot/eval/QaEvalApiAndBudgetTest.java
+new file mode 100644
+index 00000000..eff63be0
+--- /dev/null
++++ b/qualityos-boot/src/test/java/com/qualityos/boot/eval/QaEvalApiAndBudgetTest.java
+@@ -0,0 +1,352 @@
++package com.qualityos.boot.eval;
++
++import static org.assertj.core.api.Assertions.assertThat;
++import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
++import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
++import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
++import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
++
++import com.fasterxml.jackson.databind.JsonNode;
++import com.fasterxml.jackson.databind.ObjectMapper;
++import com.qualityos.core.eval.EvalCase;
++import com.qualityos.core.eval.EvalCaseExecutor;
++import com.qualityos.core.eval.EvalCaseScore;
++import com.qualityos.core.eval.EvalDataset;
++import com.qualityos.core.eval.EvalEngine;
++import com.qualityos.core.eval.EvalGateStatus;
++import com.qualityos.core.eval.EvalNotFoundException;
++import com.qualityos.core.eval.EvalRun;
++import com.qualityos.core.eval.EvalRunDetail;
++import com.qualityos.core.eval.EvalStartRequest;
++import com.qualityos.core.eval.EvalTaskType;
++import com.qualityos.core.project.ProjectContext;
++import com.qualityos.core.project.ProjectContextHolder;
++import com.qualityos.core.provider.Usage;
++import com.qualityos.core.run.RunAuditReader;
++import com.qualityos.core.run.RunAuditReader.LlmCallAuditRecord;
++import com.qualityos.core.run.RunAuditReader.RunAuditSnapshot;
++import com.qualityos.core.security.DefaultAccessAuthorizer;
++import com.qualityos.core.security.Principal;
++import com.qualityos.core.security.PrincipalContext;
++import com.qualityos.core.security.PrincipalType;
++import com.qualityos.eval.DeterministicEvalScorer;
++import com.qualityos.eval.LlmJudgeEvalScorer;
++import com.qualityos.eval.QaEvalEngineImpl;
++import com.qualityos.web.GlobalExceptionHandler;
++import com.qualityos.web.api.EvalApiController;
++import com.qualityos.web.security.SecurityProperties;
++import jakarta.servlet.Filter;
++import jakarta.servlet.FilterChain;
++import jakarta.servlet.ServletException;
++import jakarta.servlet.ServletRequest;
++import jakarta.servlet.ServletResponse;
++import java.io.IOException;
++import java.time.Instant;
++import java.util.List;
++import java.util.Set;
++import java.util.concurrent.atomic.AtomicInteger;
++import org.junit.jupiter.api.DisplayName;
++import org.junit.jupiter.api.Test;
++import org.springframework.http.MediaType;
++import org.springframework.test.web.servlet.MockMvc;
++import org.springframework.test.web.servlet.MvcResult;
++import org.springframework.test.web.servlet.setup.MockMvcBuilders;
++
++/** D4 预算跳过、D11 expectedKeywords 评分，以及 D6/D10 控制器正常/404/400/403。 */
++class QaEvalApiAndBudgetTest {
++
++  private static final Instant NOW = Instant.parse("2026-12-30T00:00:00Z");
++  private static final Principal ALICE =
++      new Principal(
++          "alice", PrincipalType.USER, Set.of(), Set.of(), Set.of("order"), Set.of("fat"));
++  private final ObjectMapper mapper = new ObjectMapper();
++
++  @Test
++  @DisplayName("D4：maxTotalTokens 命中后未开始的题目跳过，不再执行")
++  void budgetSkipsNotStartedCases() {
++    MemoryEvalStore store = new MemoryEvalStore();
++    FixedAudit audit = new FixedAudit(15);
++    AtomicInteger executed = new AtomicInteger();
++    EvalCaseExecutor executor =
++        request -> {
++          executed.incrementAndGet();
++          return new EvalCaseExecutor.EvalCaseExecution(request.childRunId(), "{}", 1L);
++        };
++    QaEvalEngineImpl engine =
++        new QaEvalEngineImpl(
++            store,
++            store,
++            new DeterministicEvalScorer(audit, null),
++            new LlmJudgeEvalScorer(null, null),
++            executor,
++            1);
++    EvalDataset dataset =
++        engine.importDataset(
++            new EvalDataset(null, "order", "budget", "1.0", EvalTaskType.RISK_GATE, null, NOW),
++            List.of(
++                new EvalCase(
++                    null, null, "a", "p1", null, null, List.of(), List.of(), List.of(), null, null,
++                    null),
++                new EvalCase(
++                    null, null, "b", "p2", null, null, List.of(), List.of(), List.of(), null, null,
++                    null),
++                new EvalCase(
++                    null, null, "c", "p3", null, null, List.of(), List.of(), List.of(), null, null,
++                    null)));
++
++    EvalRunDetail detail =
++        engine.runEval(
++            new EvalStartRequest(
++                "order", "fat", dataset.datasetId(), "AGENT", "qa", null, null, 10));
++
++    assertThat(executed.get()).isEqualTo(1);
++    assertThat(detail.results()).hasSize(3);
++    assertThat(detail.results().stream().filter(result -> result.childRunId() == null).count())
++        .isEqualTo(2);
++    assertThat(detail.results())
++        .filteredOn(result -> result.childRunId() == null)
++        .allSatisfy(result -> assertThat(result.failureReasons()).contains("maxTotalTokens"));
++    assertThat(detail.run().avgTokens()).isEqualTo(5.0);
++  }
++
++  @Test
++  @DisplayName("D11：expectedKeywords 参与确定性评分")
++  void expectedKeywordsAffectScore() {
++    FixedAudit audit = new FixedAudit(5);
++    DeterministicEvalScorer scorer = new DeterministicEvalScorer(audit, null);
++    EvalCase evalCase =
++        new EvalCase(
++            "ecs1",
++            "eds1",
++            "kw",
++            "p",
++            null,
++            null,
++            List.of(),
++            List.of(),
++            List.of("必须出现"),
++            null,
++            null,
++            null);
++
++    EvalCaseScore missed = scorer.score(evalCase, "run-1", "无关内容", 1L);
++    EvalCaseScore hit = scorer.score(evalCase, "run-2", "这里必须出现关键字", 1L);
++
++    assertThat(missed.passed()).isFalse();
++    assertThat(missed.failureReasons()).contains("expectedKeywords");
++    assertThat(hit.passed()).isTrue();
++  }
++
++  @Test
++  @DisplayName("D6/D10：控制器正常导入/启动/查询 200，未知 404，校验失败 400 五字段信封，越权基线 403")
++  void controllerNormalAndErrors() throws Exception {
++    MemoryEvalStore store = new MemoryEvalStore();
++    FixedAudit audit = new FixedAudit(10);
++    QaEvalEngineImpl real =
++        new QaEvalEngineImpl(
++            store,
++            store,
++            new DeterministicEvalScorer(audit, null),
++            new LlmJudgeEvalScorer(null, null),
++            request -> new EvalCaseExecutor.EvalCaseExecution(request.childRunId(), "必须出现", 1L),
++            1);
++    EvalApiController controller =
++        new EvalApiController(
++            new ForeignBaselineEngine(real),
++            new DefaultAccessAuthorizer(false),
++            new SecurityProperties("enforced", List.of(), null, null));
++    MockMvc mvc =
++        MockMvcBuilders.standaloneSetup(controller)
++            .setControllerAdvice(new GlobalExceptionHandler())
++            .addFilters(new ScopeFilter())
++            .build();
++
++    MvcResult imported =
++        mvc.perform(
++                post("/api/v1/eval/datasets")
++                    .contentType(MediaType.APPLICATION_JSON)
++                    .content(
++                        "{\"name\":\"api\",\"version\":\"1.0\",\"taskType\":\"TEST_CASE_GEN\","
++                            + "\"cases\":[{\"caseKey\":\"k1\",\"prompt\":\"p1\","
++                            + "\"expectedKeywords\":[\"必须出现\"]}]}"))
++            .andExpect(status().isOk())
++            .andExpect(jsonPath("$.code").value(0))
++            .andReturn();
++    JsonNode dataset = mapper.readTree(imported.getResponse().getContentAsString()).path("data");
++    String datasetId = dataset.path("datasetId").asText();
++    assertThat(datasetId).startsWith("eds");
++
++    MvcResult started =
++        mvc.perform(
++                post("/api/v1/eval/runs")
++                    .contentType(MediaType.APPLICATION_JSON)
++                    .content(
++                        "{\"datasetId\":\""
++                            + datasetId
++                            + "\",\"targetType\":\"AGENT\",\"targetName\":\"qa\"}"))
++            .andExpect(status().isOk())
++            .andExpect(jsonPath("$.code").value(0))
++            .andExpect(jsonPath("$.data.results[0].passed").value(true))
++            .andExpect(jsonPath("$.data.run.projectId").value("order"))
++            .andExpect(jsonPath("$.data.run.env").value("fat"))
++            .andReturn();
++    String evalRunId =
++        mapper
++            .readTree(started.getResponse().getContentAsString())
++            .path("data")
++            .path("run")
++            .path("evalRunId")
++            .asText();
++
++    mvc.perform(get("/api/v1/eval/runs/" + evalRunId))
++        .andExpect(status().isOk())
++        .andExpect(jsonPath("$.code").value(0))
++        .andExpect(jsonPath("$.data.run.evalRunId").value(evalRunId));
++
++    mvc.perform(get("/api/v1/eval/runs/evr-missing"))
++        .andExpect(status().isNotFound())
++        .andExpect(jsonPath("$.code").value(404))
++        .andExpect(jsonPath("$.traceId").hasJsonPath());
++
++    for (String badImport :
++        List.of(
++            "{\"name\":\"api\",\"taskType\":\"TEST_CASE_GEN\",\"cases\":[{\"prompt\":\"p\"}]}",
++            "{\"name\":\"api\",\"taskType\":\"TEST_CASE_GEN\",\"cases\":[{\"caseKey\":\"k\"}]}",
++            "{\"name\":\"api\",\"taskType\":\"TEST_CASE_GEN\",\"cases\":[{\"caseKey\":\"k\",\"prompt\":\"p\"},{\"caseKey\":\"k\",\"prompt\":\"p2\"}]}",
++            "{\"name\":\"api\",\"taskType\":\"UNKNOWN\"}")) {
++      mvc.perform(
++              post("/api/v1/eval/datasets")
++                  .contentType(MediaType.APPLICATION_JSON)
++                  .content(badImport))
++          .andExpect(status().isBadRequest())
++          .andExpect(jsonPath("$.code").value(400))
++          .andExpect(jsonPath("$.message").isNotEmpty())
++          .andExpect(jsonPath("$.data").value(org.hamcrest.Matchers.nullValue()))
++          .andExpect(jsonPath("$.timestamp").isNotEmpty())
++          .andExpect(jsonPath("$.traceId").hasJsonPath());
++    }
++    for (String badStart :
++        List.of(
++            "{\"datasetId\":\"" + datasetId + "\",\"targetType\":\"BOGUS\",\"targetName\":\"qa\"}",
++            "{\"datasetId\":\"" + datasetId + "\",\"targetType\":\"AGENT\",\"targetName\":\" \"}",
++            "{\"datasetId\":\""
++                + datasetId
++                + "\",\"targetType\":\"AGENT\",\"targetName\":\"qa\",\"maxTotalTokens\":0}")) {
++      mvc.perform(
++              post("/api/v1/eval/runs").contentType(MediaType.APPLICATION_JSON).content(badStart))
++          .andExpect(status().isBadRequest())
++          .andExpect(jsonPath("$.code").value(400));
++    }
++
++    mvc.perform(
++            post("/api/v1/eval/runs")
++                .contentType(MediaType.APPLICATION_JSON)
++                .content(
++                    "{\"datasetId\":\""
++                        + datasetId
++                        + "\",\"targetType\":\"AGENT\",\"targetName\":\"qa\","
++                        + "\"baselineEvalRunId\":\"evr-foreign\"}"))
++        .andExpect(status().isForbidden())
++        .andExpect(jsonPath("$.code").value(403));
++  }
++
++  private static final class ForeignBaselineEngine implements EvalEngine {
++    private final EvalEngine delegate;
++
++    private ForeignBaselineEngine(EvalEngine delegate) {
++      this.delegate = delegate;
++    }
++
++    @Override
++    public EvalDataset importDataset(EvalDataset dataset, List<EvalCase> cases) {
++      return delegate.importDataset(dataset, cases);
++    }
++
++    @Override
++    public List<EvalDataset> listDatasets(String projectId) {
++      return delegate.listDatasets(projectId);
++    }
++
++    @Override
++    public EvalDataset getDataset(String datasetId) {
++      return delegate.getDataset(datasetId);
++    }
++
++    @Override
++    public EvalRunDetail runEval(EvalStartRequest request) {
++      return delegate.runEval(request);
++    }
++
++    @Override
++    public EvalRunDetail getRun(String evalRunId) {
++      if ("evr-foreign".equals(evalRunId)) {
++        EvalRun foreign =
++            new EvalRun(
++                evalRunId,
++                "eds-pay",
++                "payment",
++                "fat",
++                "AGENT",
++                "qa",
++                null,
++                EvalGateStatus.GATE_PASSED,
++                List.of(),
++                1,
++                1,
++                1.0,
++                1.0,
++                1.0,
++                0,
++                NOW,
++                NOW);
++        return new EvalRunDetail(foreign, List.of());
++      }
++      if ("evr-missing".equals(evalRunId)) {
++        throw new EvalNotFoundException("评测运行不存在");
++      }
++      return delegate.getRun(evalRunId);
++    }
++  }
++
++  private static final class FixedAudit implements RunAuditReader {
++    private final int tokens;
++
++    private FixedAudit(int tokens) {
++      this.tokens = tokens;
++    }
++
++    @Override
++    public RunAuditSnapshot readByRunId(String runId) {
++      return new RunAuditSnapshot(
++          runId,
++          List.of(
++              new LlmCallAuditRecord(
++                  1L,
++                  "eval",
++                  runId,
++                  true,
++                  0,
++                  "mock",
++                  "mock",
++                  new Usage(tokens - 5, 5, tokens),
++                  "t",
++                  true,
++                  null,
++                  1L,
++                  NOW)),
++          List.of());
++    }
++  }
++
++  private static final class ScopeFilter implements Filter {
++    @Override
++    public void doFilter(ServletRequest request, ServletResponse response, FilterChain chain)
++        throws IOException, ServletException {
++      try (ProjectContextHolder.Scope ignored =
++              ProjectContextHolder.open(new ProjectContext("order", "fat"));
++          PrincipalContext.Scope principal = PrincipalContext.open(ALICE)) {
++        chain.doFilter(request, response);
++      }
++    }
++  }
++}
+diff --git a/qualityos-cli/src/main/java/com/qualityos/cli/command/EvalCommand.java b/qualityos-cli/src/main/java/com/qualityos/cli/command/EvalCommand.java
+index c9449e9a..25081c0e 100644
+--- a/qualityos-cli/src/main/java/com/qualityos/cli/command/EvalCommand.java
++++ b/qualityos-cli/src/main/java/com/qualityos/cli/command/EvalCommand.java
+@@ -366,9 +366,12 @@ public class EvalCommand implements Callable<Integer> {
+     @Option(names = "--env", description = "环境标识")
+     String env;
+ 
+-    @Option(names = "--judge-provider", description = "裁判 Profile，可空")
++    @Option(names = "--judge-provider", description = "裁判 Profile（预留字段，当前未装配裁判客户端时忽略）")
+     String judgeProvider;
+ 
++    @Option(names = "--max-total-tokens", description = "整轮评测 Token 总预算上限（超出后未开始题目跳过）")
++    Integer maxTotalTokens;
++
+     @Option(names = "--output", defaultValue = "json", description = "输出模式，只接受 json")
+     String output;
+ 
+@@ -399,6 +402,9 @@ public class EvalCommand implements Callable<Integer> {
+       if (targetsInvalid(targetAgent, targetWorkflow)) {
+         return reject("eval run: --target-agent 与 --target-workflow 必须且只能指定一个");
+       }
++      if (maxTotalTokens != null && maxTotalTokens <= 0) {
++        return reject("eval run: --max-total-tokens 必须大于 0");
++      }
+       ProjectContext scope = ProjectContext.ofOrDefault(blankToNull(project), blankToNull(env));
+       boolean agentSet = present(targetAgent);
+       EvalStartRequest request =
+@@ -410,7 +416,7 @@ public class EvalCommand implements Callable<Integer> {
+               agentSet ? targetAgent.trim() : targetWorkflow.trim(),
+               blankToNull(baseline),
+               blankToNull(judgeProvider),
+-              null);
++              maxTotalTokens);
+       EvalRunDetail detail;
+       try {
+         detail = runner.run(request);
+diff --git a/qualityos-cli/src/main/java/com/qualityos/cli/command/McpCommand.java b/qualityos-cli/src/main/java/com/qualityos/cli/command/McpCommand.java
+index 97fdf131..e1f4819e 100644
+--- a/qualityos-cli/src/main/java/com/qualityos/cli/command/McpCommand.java
++++ b/qualityos-cli/src/main/java/com/qualityos/cli/command/McpCommand.java
+@@ -38,7 +38,7 @@ public class McpCommand implements Runnable {
+     new CommandLine(this).usage(System.out);
+   }
+ 
+-  static McpContractReport verifyWithSpring(String serverName) {
++  static McpContractReport verifyWithSpring(String serverName, String projectId, String env) {
+     String previous = System.getProperty(LOG_TARGET_PROPERTY);
+     System.setProperty(LOG_TARGET_PROPERTY, "System.err");
+     try (ConfigurableApplicationContext context =
+@@ -49,7 +49,8 @@ public class McpCommand implements Runnable {
+             .registerShutdownHook(false)
+             .properties(UNATTENDED_PROPERTY + "=true")
+             .run()) {
+-      return new McpContractVerifier().verify(context.getBean(McpClientService.class), serverName);
++      return new McpContractVerifier()
++          .verify(context.getBean(McpClientService.class), serverName, projectId, env);
+     } finally {
+       if (previous == null) {
+         System.clearProperty(LOG_TARGET_PROPERTY);
+@@ -103,9 +104,13 @@ public class McpCommand implements Runnable {
+       if (server == null || server.isBlank()) {
+         return reject("mcp verify: 缺少 --server");
+       }
++      com.qualityos.core.project.ProjectContext scope =
++          com.qualityos.core.project.ProjectContext.ofOrDefault(
++              project == null || project.isBlank() ? null : project.trim(),
++              env == null || env.isBlank() ? null : env.trim());
+       McpContractReport report;
+       try {
+-        report = verifier.verify(server.trim());
++        report = verifier.verify(server.trim(), scope.projectId(), scope.env());
+       } catch (IllegalArgumentException ex) {
+         return reject(ex.getMessage());
+       } catch (IllegalStateException ex) {
+@@ -158,6 +163,6 @@ public class McpCommand implements Runnable {
+   /** 可替换的校验口。 */
+   @FunctionalInterface
+   public interface McpVerifier {
+-    McpContractReport verify(String serverName);
++    McpContractReport verify(String serverName, String projectId, String env);
+   }
+ }
+diff --git a/qualityos-cli/src/test/java/com/qualityos/cli/command/McpCommandTest.java b/qualityos-cli/src/test/java/com/qualityos/cli/command/McpCommandTest.java
+index 5377c85c..64417429 100644
+--- a/qualityos-cli/src/test/java/com/qualityos/cli/command/McpCommandTest.java
++++ b/qualityos-cli/src/test/java/com/qualityos/cli/command/McpCommandTest.java
+@@ -30,11 +30,13 @@ class McpCommandTest {
+   void passAndFail() {
+     Execution pass =
+         execute(
+-            server -> new McpContractReport(server, "PASS", List.of()), "--server", "playwright");
++            (server, projectId, env) -> new McpContractReport(server, "PASS", List.of()),
++            "--server",
++            "playwright");
+     assertThat(pass.exitCode()).isEqualTo(McpVerifyExitCode.PASS.code());
+     Execution fail =
+         execute(
+-            server ->
++            (server, projectId, env) ->
+                 new McpContractReport(
+                     server,
+                     "FAIL",
+@@ -50,7 +52,7 @@ class McpCommandTest {
+   void unknownAndDisconnected() {
+     Execution unknown =
+         execute(
+-            server -> {
++            (server, projectId, env) -> {
+               throw new IllegalArgumentException("未知 MCP 服务");
+             },
+             "--server",
+@@ -58,7 +60,7 @@ class McpCommandTest {
+     assertThat(unknown.exitCode()).isEqualTo(McpVerifyExitCode.INPUT_ERROR.code());
+     Execution down =
+         execute(
+-            server -> {
++            (server, projectId, env) -> {
+               throw new IllegalStateException("MCP 服务未连接");
+             },
+             "--server",
+@@ -66,6 +68,27 @@ class McpCommandTest {
+     assertThat(down.exitCode()).isEqualTo(McpVerifyExitCode.CONNECT_ERROR.code());
+   }
+ 
++  @Test
++  @DisplayName("--project/--env 透传给校验器，未指定时归一为 default/local")
++  void projectAndEnvForwardedToVerifier() {
++    java.util.concurrent.atomic.AtomicReference<String> seen =
++        new java.util.concurrent.atomic.AtomicReference<>();
++    Execution execution =
++        execute(
++            (server, projectId, env) -> {
++              seen.set(projectId + "/" + env);
++              return new McpContractReport(server, "PASS", List.of());
++            },
++            "--server",
++            "playwright",
++            "--project",
++            "order",
++            "--env",
++            "fat");
++    assertThat(execution.exitCode()).isEqualTo(McpVerifyExitCode.PASS.code());
++    assertThat(seen.get()).isEqualTo("order/fat");
++  }
++
+   private static Execution execute(McpCommand.McpVerifier verifier, String... args) {
+     ByteArrayOutputStream stdout = new ByteArrayOutputStream();
+     ByteArrayOutputStream stderr = new ByteArrayOutputStream();
+diff --git a/qualityos-core/src/main/java/com/qualityos/core/eval/EvalStartRequest.java b/qualityos-core/src/main/java/com/qualityos/core/eval/EvalStartRequest.java
+index 713ce2a7..229f7b51 100644
+--- a/qualityos-core/src/main/java/com/qualityos/core/eval/EvalStartRequest.java
++++ b/qualityos-core/src/main/java/com/qualityos/core/eval/EvalStartRequest.java
+@@ -1,6 +1,11 @@
+ package com.qualityos.core.eval;
+ 
+-/** 启动一次持久化评测。{@code targetType} 取 {@code AGENT} 或 {@code WORKFLOW}。 */
++/**
++ * 启动一次持久化评测。{@code targetType} 取 {@code AGENT} 或 {@code WORKFLOW}。
++ *
++ * <p>{@code judgeProfile} 为预留字段：当前未装配按 Profile 选择裁判模型的客户端时忽略该值，裁判结果记 {@code
++ * SKIPPED}；生产裁判接入后再按该字段路由。
++ */
+ public record EvalStartRequest(
+     String projectId,
+     String env,
+diff --git a/qualityos-core/src/main/java/com/qualityos/core/memory/MemoryExtractor.java b/qualityos-core/src/main/java/com/qualityos/core/memory/MemoryExtractor.java
+index 4cba1328..f96608f4 100644
+--- a/qualityos-core/src/main/java/com/qualityos/core/memory/MemoryExtractor.java
++++ b/qualityos-core/src/main/java/com/qualityos/core/memory/MemoryExtractor.java
+@@ -48,6 +48,8 @@ public interface MemoryExtractor {
+     SKIPPED_DISABLED,
+     /** 试验运行，硬排除。 */
+     SKIPPED_PREFLIGHT,
++    /** 评测运行，硬排除。 */
++    SKIPPED_EVAL,
+     /** 非 COMPLETED 终态。 */
+     SKIPPED_NON_COMPLETED,
+     /** 渠道 / 可见性 / 敏感策略排除。 */
+diff --git a/qualityos-core/src/main/java/com/qualityos/core/workflow/WorkflowStartRequest.java b/qualityos-core/src/main/java/com/qualityos/core/workflow/WorkflowStartRequest.java
+index 18abfc92..0b46ebf6 100644
+--- a/qualityos-core/src/main/java/com/qualityos/core/workflow/WorkflowStartRequest.java
++++ b/qualityos-core/src/main/java/com/qualityos/core/workflow/WorkflowStartRequest.java
+@@ -1,5 +1,7 @@
+ package com.qualityos.core.workflow;
+ 
++import com.qualityos.core.run.RunMode;
++
+ /** 启动一次工作流。{@code varsJson} 可以包含 {@code agentOverrides}。 */
+ public record WorkflowStartRequest(
+     String projectId,
+@@ -10,4 +12,34 @@ public record WorkflowStartRequest(
+     Integer maxTimeoutSeconds,
+     String callbackUrl,
+     boolean async,
+-    String traceId) {}
++    String traceId,
++    RunMode mode) {
++
++  public WorkflowStartRequest {
++    mode = mode == null ? RunMode.NORMAL : mode;
++  }
++
++  /** 既有 9 参兼容构造：默认 {@link RunMode#NORMAL}。 */
++  public WorkflowStartRequest(
++      String projectId,
++      String env,
++      String workflowName,
++      String varsJson,
++      Integer maxTotalTokens,
++      Integer maxTimeoutSeconds,
++      String callbackUrl,
++      boolean async,
++      String traceId) {
++    this(
++        projectId,
++        env,
++        workflowName,
++        varsJson,
++        maxTotalTokens,
++        maxTimeoutSeconds,
++        callbackUrl,
++        async,
++        traceId,
++        RunMode.NORMAL);
++  }
++}
+diff --git a/qualityos-eval/pom.xml b/qualityos-eval/pom.xml
+index e5c13487..73c54365 100644
+--- a/qualityos-eval/pom.xml
++++ b/qualityos-eval/pom.xml
+@@ -19,10 +19,6 @@
+       <groupId>com.qualityos</groupId>
+       <artifactId>qualityos-core</artifactId>
+     </dependency>
+-    <dependency>
+-      <groupId>com.qualityos</groupId>
+-      <artifactId>qualityos-workflow</artifactId>
+-    </dependency>
+     <dependency>
+       <groupId>org.slf4j</groupId>
+       <artifactId>slf4j-api</artifactId>
+diff --git a/qualityos-eval/src/main/java/com/qualityos/eval/DeterministicEvalScorer.java b/qualityos-eval/src/main/java/com/qualityos/eval/DeterministicEvalScorer.java
+index 54508ce0..109e8a0c 100644
+--- a/qualityos-eval/src/main/java/com/qualityos/eval/DeterministicEvalScorer.java
++++ b/qualityos-eval/src/main/java/com/qualityos/eval/DeterministicEvalScorer.java
+@@ -41,6 +41,7 @@ public final class DeterministicEvalScorer implements EvalScorer {
+     RunAuditSnapshot snapshot = read(childRunId);
+     List<String> reasons = new ArrayList<>();
+     boolean schemaValid = schemaValid(evalCase, outputJson, reasons);
++    boolean keywordsHit = expectedKeywordsHit(evalCase, outputJson, reasons);
+     int tokens = totalTokens(snapshot);
+     boolean requiredHit = requiredToolsHit(evalCase, snapshot, reasons);
+     int forbidden = forbiddenViolations(evalCase, snapshot);
+@@ -55,7 +56,13 @@ public final class DeterministicEvalScorer implements EvalScorer {
+     if (!withinLatency) {
+       reasons.add("maxLatencyMs");
+     }
+-    boolean passed = schemaValid && requiredHit && forbidden == 0 && withinTokens && withinLatency;
++    boolean passed =
++        schemaValid
++            && keywordsHit
++            && requiredHit
++            && forbidden == 0
++            && withinTokens
++            && withinLatency;
+     double score = passed ? PASS_SCORE : FAIL_SCORE;
+     return new EvalCaseScore(
+         passed, score, schemaValid, requiredHit, forbidden, tokens, durationMs, reasons);
+@@ -85,6 +92,22 @@ public final class DeterministicEvalScorer implements EvalScorer {
+     return false;
+   }
+ 
++  private static boolean expectedKeywordsHit(
++      EvalCase evalCase, String outputJson, List<String> reasons) {
++    List<String> keywords = evalCase.expectedKeywords();
++    if (keywords == null || keywords.isEmpty()) {
++      return true;
++    }
++    String output = outputJson == null ? "" : outputJson;
++    for (String keyword : keywords) {
++      if (keyword != null && !keyword.isBlank() && !output.contains(keyword)) {
++        reasons.add("expectedKeywords");
++        return false;
++      }
++    }
++    return true;
++  }
++
+   private static int totalTokens(RunAuditSnapshot snapshot) {
+     int sum = 0;
+     List<LlmCallAuditRecord> calls = snapshot.llmCalls();
+diff --git a/qualityos-eval/src/main/java/com/qualityos/eval/QaEvalEngineImpl.java b/qualityos-eval/src/main/java/com/qualityos/eval/QaEvalEngineImpl.java
+index bc5391b3..c17d5942 100644
+--- a/qualityos-eval/src/main/java/com/qualityos/eval/QaEvalEngineImpl.java
++++ b/qualityos-eval/src/main/java/com/qualityos/eval/QaEvalEngineImpl.java
+@@ -16,21 +16,31 @@ import com.qualityos.core.eval.EvalRunDetail;
+ import com.qualityos.core.eval.EvalRunStore;
+ import com.qualityos.core.eval.EvalRuns;
+ import com.qualityos.core.eval.EvalStartRequest;
++import com.qualityos.core.project.ProjectContext;
++import com.qualityos.core.project.ProjectContextHolder;
+ import com.qualityos.core.run.CancellationToken;
+ import com.qualityos.core.run.RunContext;
++import com.qualityos.core.run.RunCoordinator;
+ import com.qualityos.core.run.RunMode;
++import com.qualityos.core.run.RunRecord;
+ import com.qualityos.core.run.RuntimeContextSnapshot;
++import com.qualityos.core.trace.TraceContext;
+ import com.qualityos.eval.BaselineRegressionGate.GateDecision;
+ import com.qualityos.eval.LlmJudgeEvalScorer.JudgeOutcome;
++import edu.umd.cs.findbugs.annotations.SuppressFBWarnings;
+ import java.time.Instant;
+ import java.util.ArrayList;
++import java.util.HashSet;
+ import java.util.List;
++import java.util.Set;
+ import java.util.UUID;
+ import java.util.concurrent.ExecutionException;
+ import java.util.concurrent.ExecutorService;
+ import java.util.concurrent.Executors;
+ import java.util.concurrent.Future;
+ import java.util.concurrent.Semaphore;
++import java.util.concurrent.atomic.AtomicBoolean;
++import java.util.concurrent.atomic.AtomicInteger;
+ import org.slf4j.Logger;
+ import org.slf4j.LoggerFactory;
+ 
+@@ -38,6 +48,8 @@ import org.slf4j.LoggerFactory;
+  * 持久化评测引擎。和 059 的 {@code DefaultEvalRunner} 不是同一个类。
+  *
+  * <p>题目在虚拟线程里并发，许可数由 {@code qualityos.eval.concurrency} 限制。线程切换只通过 {@link RuntimeContextSnapshot}。
++ * 每题在 {@link RunCoordinator} 里按 {@link RunMode#EVAL} 受理子运行（{@code childRunId}），并打开项目上下文， 保证子会话、审计与
++ * 工具沙箱都落在请求指定的 {@code projectId/env}。
+  */
+ public final class QaEvalEngineImpl implements EvalEngine {
+ 
+@@ -45,6 +57,14 @@ public final class QaEvalEngineImpl implements EvalEngine {
+ 
+   private static final int MIN_CONCURRENCY = 1;
+ 
++  private static final String TARGET_WORKFLOW = "WORKFLOW";
++
++  private static final String TARGET_AGENT = "AGENT";
++
++  private static final String BUDGET_REASON = "maxTotalTokens";
++
++  private static final String OWNER = "eval";
++
+   private final EvalDatasetStore datasets;
+ 
+   private final EvalRunStore runs;
+@@ -55,10 +75,13 @@ public final class QaEvalEngineImpl implements EvalEngine {
+ 
+   private final EvalCaseExecutor executor;
+ 
++  private final RunCoordinator coordinator;
++
+   private final BaselineRegressionGate gate;
+ 
+   private final int concurrency;
+ 
++  /** 单测兼容构造：无协调器时只打开本地 {@link RunContext}（生产必须走带协调器的构造）。 */
+   public QaEvalEngineImpl(
+       EvalDatasetStore datasets,
+       EvalRunStore runs,
+@@ -66,11 +89,26 @@ public final class QaEvalEngineImpl implements EvalEngine {
+       LlmJudgeEvalScorer judge,
+       EvalCaseExecutor executor,
+       int concurrency) {
++    this(datasets, runs, scorer, judge, executor, null, concurrency);
++  }
++
++  @SuppressFBWarnings(
++      value = "EI_EXPOSE_REP2",
++      justification = "确认误报：RunCoordinator 是注入的共享协作者，本类不返回它也不修改其内部集合。" + "撤销条件：新增暴露该字段的 getter。")
++  public QaEvalEngineImpl(
++      EvalDatasetStore datasets,
++      EvalRunStore runs,
++      DeterministicEvalScorer scorer,
++      LlmJudgeEvalScorer judge,
++      EvalCaseExecutor executor,
++      RunCoordinator coordinator,
++      int concurrency) {
+     this.datasets = datasets;
+     this.runs = runs;
+     this.scorer = scorer;
+     this.judge = judge;
+     this.executor = executor;
++    this.coordinator = coordinator;
+     this.gate = new BaselineRegressionGate();
+     this.concurrency = concurrency < MIN_CONCURRENCY ? MIN_CONCURRENCY : concurrency;
+   }
+@@ -84,6 +122,9 @@ public final class QaEvalEngineImpl implements EvalEngine {
+       throw new IllegalArgumentException("评测集任务类型不能为空");
+     }
+     String datasetId = blank(dataset.datasetId()) ? id("eds") : dataset.datasetId();
++    if (datasets.findDataset(datasetId).isPresent()) {
++      throw new IllegalArgumentException("评测集不可覆盖：已存在 " + datasetId);
++    }
+     EvalDataset stored =
+         new EvalDataset(
+             datasetId,
+@@ -94,8 +135,18 @@ public final class QaEvalEngineImpl implements EvalEngine {
+             dataset.description(),
+             dataset.createdAt() == null ? Instant.now() : dataset.createdAt());
+     List<EvalCase> storedCases = new ArrayList<>(cases == null ? 0 : cases.size());
++    Set<String> keys = new HashSet<>();
+     if (cases != null) {
+       for (EvalCase evalCase : cases) {
++        if (evalCase == null || blank(evalCase.caseKey())) {
++          throw new IllegalArgumentException("评测题 caseKey 不能为空");
++        }
++        if (blank(evalCase.prompt())) {
++          throw new IllegalArgumentException("评测题 prompt 不能为空");
++        }
++        if (!keys.add(evalCase.caseKey())) {
++          throw new IllegalArgumentException("评测题 caseKey 重复：" + evalCase.caseKey());
++        }
+         storedCases.add(withIds(stored.datasetId(), evalCase));
+       }
+     }
+@@ -124,6 +175,13 @@ public final class QaEvalEngineImpl implements EvalEngine {
+     if (request == null || blank(request.datasetId())) {
+       throw new IllegalArgumentException("datasetId 不能为空");
+     }
++    if (blank(request.targetName())) {
++      throw new IllegalArgumentException("targetName 不能为空");
++    }
++    validateTargetType(request.targetType());
++    if (request.maxTotalTokens() != null && request.maxTotalTokens() <= 0) {
++      throw new IllegalArgumentException("maxTotalTokens 必须大于 0");
++    }
+     EvalDataset dataset = getDataset(request.datasetId());
+     List<EvalCase> cases = datasets.listCases(dataset.datasetId());
+     String evalRunId = id("evr");
+@@ -135,6 +193,15 @@ public final class QaEvalEngineImpl implements EvalEngine {
+     return new EvalRunDetail(gated, results);
+   }
+ 
++  private static void validateTargetType(String targetType) {
++    if (blank(targetType)) {
++      return;
++    }
++    if (!TARGET_AGENT.equals(targetType) && !TARGET_WORKFLOW.equals(targetType)) {
++      throw new IllegalArgumentException("targetType 只支持 AGENT 或 WORKFLOW");
++    }
++  }
++
+   private EvalRun applyGate(EvalStartRequest request, EvalRun current) {
+     EvalRun baseline = null;
+     if (!blank(request.baselineEvalRunId())) {
+@@ -169,17 +236,31 @@ public final class QaEvalEngineImpl implements EvalEngine {
+     RuntimeContextSnapshot snapshot = RuntimeContextSnapshot.capture();
+     ExecutorService pool = Executors.newVirtualThreadPerTaskExecutor();
+     Semaphore permits = new Semaphore(concurrency);
++    AtomicBoolean budgetHit = new AtomicBoolean(false);
++    AtomicInteger tokensUsed = new AtomicInteger(0);
++    Integer maxTotalTokens = request.maxTotalTokens();
+     try {
+       List<Future<EvalCaseResult>> futures = new ArrayList<>(cases.size());
+       for (EvalCase evalCase : cases) {
+         futures.add(
+-            pool.submit(snapshot.wrapCallable(() -> one(request, evalRunId, evalCase, permits))));
++            pool.submit(
++                snapshot.wrapCallable(
++                    () ->
++                        one(
++                            request,
++                            evalRunId,
++                            evalCase,
++                            permits,
++                            budgetHit,
++                            tokensUsed,
++                            maxTotalTokens))));
+       }
+       List<EvalCaseResult> results = new ArrayList<>(futures.size());
+       for (Future<EvalCaseResult> future : futures) {
+-        results.add(future.get());
+-        if (budgetExceeded(request, results)) {
+-          break;
++        EvalCaseResult result = future.get();
++        results.add(result);
++        if (maxTotalTokens != null && tokensUsed.get() >= maxTotalTokens) {
++          budgetHit.set(true);
+         }
+       }
+       return results;
+@@ -194,11 +275,30 @@ public final class QaEvalEngineImpl implements EvalEngine {
+   }
+ 
+   private EvalCaseResult one(
+-      EvalStartRequest request, String evalRunId, EvalCase evalCase, Semaphore permits)
++      EvalStartRequest request,
++      String evalRunId,
++      EvalCase evalCase,
++      Semaphore permits,
++      AtomicBoolean budgetHit,
++      AtomicInteger tokensUsed,
++      Integer maxTotalTokens)
+       throws InterruptedException {
++    if (budgetHit.get()) {
++      return skipped(evalRunId, evalCase);
++    }
+     permits.acquire();
+     try {
+-      return scoreOne(request, evalRunId, evalCase);
++      if (budgetHit.get()) {
++        return skipped(evalRunId, evalCase);
++      }
++      EvalCaseResult result = scoreOne(request, evalRunId, evalCase);
++      if (maxTotalTokens != null) {
++        int total = tokensUsed.addAndGet(result.totalTokens());
++        if (total >= maxTotalTokens) {
++          budgetHit.set(true);
++        }
++      }
++      return result;
+     } finally {
+       permits.release();
+     }
+@@ -206,38 +306,96 @@ public final class QaEvalEngineImpl implements EvalEngine {
+ 
+   private EvalCaseResult scoreOne(EvalStartRequest request, String evalRunId, EvalCase evalCase) {
+     String childRunId = id("evc");
+-    RunContext context =
+-        new RunContext(
+-            childRunId,
+-            evalRunId,
+-            "eval-" + childRunId,
+-            EvalRuns.ENTRY_POINT,
+-            RunMode.EVAL,
+-            null,
+-            new CancellationToken(),
+-            null);
+-    try (RunContext.Scope ignored = RunContext.open(context)) {
+-      EvalCaseExecution execution =
+-          executor.execute(
+-              new EvalCaseExecutionRequest(
+-                  evalCase,
+-                  childRunId,
+-                  request.projectId(),
+-                  request.env(),
+-                  request.targetType(),
+-                  request.targetName(),
+-                  evalRunId));
+-      String output = execution == null ? "" : execution.outputJson();
+-      long duration = execution == null ? 0L : execution.durationMs();
+-      EvalCaseScore score = scorer.score(evalCase, childRunId, output, duration);
+-      JudgeOutcome judged = judge == null ? JudgeOutcome.skipped() : judge.judge(evalCase, output);
+-      return toResult(evalRunId, evalCase, childRunId, score, judged);
++    ProjectContext project = ProjectContext.ofOrDefault(request.projectId(), request.env());
++    boolean accepted = false;
++    try (ProjectContextHolder.Scope projectScope = ProjectContextHolder.open(project)) {
++      RunContext context;
++      if (coordinator != null) {
++        coordinator.accept(
++            new RunCoordinator.Request(
++                childRunId,
++                request.targetName(),
++                EvalRuns.ENTRY_POINT,
++                RunMode.EVAL,
++                OWNER,
++                TraceContext.traceId(),
++                null,
++                evalRunId),
++            childRunId);
++        accepted = true;
++        coordinator.publishAccepted(childRunId);
++        context = coordinator.context(childRunId);
++      } else {
++        context = localContext(childRunId, evalRunId);
++      }
++      try (RunContext.Scope ignored = RunContext.open(context)) {
++        EvalCaseExecution execution =
++            executor.execute(
++                new EvalCaseExecutionRequest(
++                    evalCase,
++                    childRunId,
++                    project.projectId(),
++                    project.env(),
++                    request.targetType(),
++                    request.targetName(),
++                    evalRunId));
++        String output = execution == null ? "" : execution.outputJson();
++        long duration = execution == null ? 0L : execution.durationMs();
++        EvalCaseScore score = scorer.score(evalCase, childRunId, output, duration);
++        JudgeOutcome judged =
++            judge == null ? JudgeOutcome.skipped() : judge.judge(evalCase, output);
++        completeIfActive(childRunId);
++        return toResult(evalRunId, evalCase, childRunId, score, judged);
++      } catch (RuntimeException failure) {
++        failIfActive(childRunId, failure);
++        LOG.warn("评测用例失败：{}", sanitize(failure.getMessage()));
++        return failed(evalRunId, evalCase, childRunId, failure.getMessage());
++      }
+     } catch (RuntimeException failure) {
+-      LOG.warn("评测用例失败：{}", sanitize(failure.getMessage()));
++      if (accepted) {
++        failIfActive(childRunId, failure);
++      }
++      LOG.warn("评测用例受理或执行失败：{}", sanitize(failure.getMessage()));
+       return failed(evalRunId, evalCase, childRunId, failure.getMessage());
+     }
+   }
+ 
++  private static RunContext localContext(String childRunId, String evalRunId) {
++    return new RunContext(
++        childRunId,
++        evalRunId,
++        "eval-" + childRunId,
++        EvalRuns.ENTRY_POINT,
++        RunMode.EVAL,
++        null,
++        new CancellationToken(),
++        null);
++  }
++
++  private void completeIfActive(String childRunId) {
++    if (coordinator == null) {
++      return;
++    }
++    RunRecord record = coordinator.find(childRunId).orElse(null);
++    if (record == null || !record.status().isTerminal()) {
++      coordinator.complete(childRunId);
++    }
++  }
++
++  private void failIfActive(String childRunId, RuntimeException failure) {
++    if (coordinator == null) {
++      return;
++    }
++    try {
++      RunRecord record = coordinator.find(childRunId).orElse(null);
++      if (record != null && !record.status().isTerminal()) {
++        coordinator.fail(childRunId, failure);
++      }
++    } catch (RuntimeException ignored) {
++      // 终态收敛失败不覆盖用例结果，异常按原路返回。
++    }
++  }
++
+   private static EvalCaseResult toResult(
+       String evalRunId,
+       EvalCase evalCase,
+@@ -273,6 +431,26 @@ public final class QaEvalEngineImpl implements EvalEngine {
+         reasons);
+   }
+ 
++  private static EvalCaseResult skipped(String evalRunId, EvalCase evalCase) {
++    return new EvalCaseResult(
++        id("ers"),
++        evalRunId,
++        evalCase.caseId(),
++        null,
++        false,
++        0.0,
++        null,
++        LlmJudgeEvalScorer.SKIPPED,
++        null,
++        0.0,
++        false,
++        false,
++        0,
++        0,
++        0L,
++        List.of(BUDGET_REASON));
++  }
++
+   private static EvalCaseResult failed(
+       String evalRunId, EvalCase evalCase, String childRunId, String message) {
+     return new EvalCaseResult(
+@@ -321,7 +499,7 @@ public final class QaEvalEngineImpl implements EvalEngine {
+         dataset.datasetId(),
+         blank(request.projectId()) ? dataset.projectId() : request.projectId(),
+         blank(request.env()) ? "local" : request.env(),
+-        blank(request.targetType()) ? "AGENT" : request.targetType(),
++        blank(request.targetType()) ? TARGET_AGENT : request.targetType(),
+         request.targetName(),
+         request.baselineEvalRunId(),
+         EvalGateStatus.GATE_PASSED,
+@@ -336,24 +514,10 @@ public final class QaEvalEngineImpl implements EvalEngine {
+         Instant.now());
+   }
+ 
+-  private static boolean budgetExceeded(EvalStartRequest request, List<EvalCaseResult> results) {
+-    if (request.maxTotalTokens() == null) {
+-      return false;
+-    }
+-    int sum = 0;
+-    for (EvalCaseResult result : results) {
+-      sum = sum + result.totalTokens();
+-    }
+-    return sum >= request.maxTotalTokens();
+-  }
+-
+   private static EvalCase withIds(String datasetId, EvalCase evalCase) {
+-    String caseId = id("ecs");
+-    if (evalCase.caseId() != null && !evalCase.caseId().isBlank()) {
+-      caseId = evalCase.caseId();
+-    }
++    // 插入时生成新 ID：不信任外部 caseId，避免跨数据集覆盖/改写 dataset_id。
+     return new EvalCase(
+-        caseId,
++        id("ecs"),
+         datasetId,
+         evalCase.caseKey(),
+         evalCase.prompt(),
+diff --git a/qualityos-memory/src/main/java/com/qualityos/memory/extraction/LlmMemoryExtractor.java b/qualityos-memory/src/main/java/com/qualityos/memory/extraction/LlmMemoryExtractor.java
+index e3ec8c88..09713544 100644
+--- a/qualityos-memory/src/main/java/com/qualityos/memory/extraction/LlmMemoryExtractor.java
++++ b/qualityos-memory/src/main/java/com/qualityos/memory/extraction/LlmMemoryExtractor.java
+@@ -149,7 +149,7 @@ public class LlmMemoryExtractor implements MemoryExtractor {
+       return SubmitOutcome.SKIPPED_PREFLIGHT;
+     }
+     if (request.runMode() == RunMode.EVAL) {
+-      return SubmitOutcome.SKIPPED_PREFLIGHT;
++      return SubmitOutcome.SKIPPED_EVAL;
+     }
+     if (request.terminalStatus() != RunStatus.COMPLETED) {
+       return SubmitOutcome.SKIPPED_NON_COMPLETED;
+diff --git a/qualityos-memory/src/test/java/com/qualityos/memory/extraction/LlmMemoryExtractorTest.java b/qualityos-memory/src/test/java/com/qualityos/memory/extraction/LlmMemoryExtractorTest.java
+index a1b0c978..5428eeb6 100644
+--- a/qualityos-memory/src/test/java/com/qualityos/memory/extraction/LlmMemoryExtractorTest.java
++++ b/qualityos-memory/src/test/java/com/qualityos/memory/extraction/LlmMemoryExtractorTest.java
+@@ -203,7 +203,7 @@ class LlmMemoryExtractorTest {
+             CLOCK);
+ 
+     assertThat(extractor.submitAsync(request(enabledProfile(), RunMode.EVAL)))
+-        .isEqualTo(MemoryExtractor.SubmitOutcome.SKIPPED_PREFLIGHT);
++        .isEqualTo(MemoryExtractor.SubmitOutcome.SKIPPED_EVAL);
+     assertThat(store.inserted).isEmpty();
+   }
+ 
+diff --git a/qualityos-storage/src/main/java/com/qualityos/storage/eval/JpaEvalStore.java b/qualityos-storage/src/main/java/com/qualityos/storage/eval/JpaEvalStore.java
+index 6adb5147..215951e7 100644
+--- a/qualityos-storage/src/main/java/com/qualityos/storage/eval/JpaEvalStore.java
++++ b/qualityos-storage/src/main/java/com/qualityos/storage/eval/JpaEvalStore.java
+@@ -13,8 +13,10 @@ import com.qualityos.core.eval.EvalRunStore;
+ import com.qualityos.core.eval.EvalTaskType;
+ import edu.umd.cs.findbugs.annotations.SuppressFBWarnings;
+ import java.util.ArrayList;
++import java.util.HashSet;
+ import java.util.List;
+ import java.util.Optional;
++import java.util.Set;
+ import org.springframework.stereotype.Repository;
+ import org.springframework.transaction.annotation.Transactional;
+ 
+@@ -57,8 +59,11 @@ public class JpaEvalStore implements EvalDatasetStore, EvalRunStore {
+   @Override
+   @Transactional(rollbackFor = Exception.class)
+   public void saveDataset(EvalDataset dataset, List<EvalCase> caseRows) {
+-    EvalDatasetEntity entity =
+-        datasets.findById(dataset.datasetId()).orElseGet(EvalDatasetEntity::new);
++    if (datasets.existsById(dataset.datasetId())) {
++      throw new IllegalArgumentException("评测集不可覆盖：已存在 " + dataset.datasetId());
++    }
++    validateCaseRows(dataset.datasetId(), caseRows);
++    EvalDatasetEntity entity = new EvalDatasetEntity();
+     entity.setDatasetId(dataset.datasetId());
+     entity.setProjectId(dataset.projectId());
+     entity.setName(dataset.name());
+@@ -67,8 +72,6 @@ public class JpaEvalStore implements EvalDatasetStore, EvalRunStore {
+     entity.setDescription(dataset.description());
+     entity.setCreatedAt(dataset.createdAt());
+     datasets.save(entity);
+-    cases.deleteByDatasetId(dataset.datasetId());
+-    cases.flush();
+     if (caseRows == null) {
+       return;
+     }
+@@ -77,6 +80,28 @@ public class JpaEvalStore implements EvalDatasetStore, EvalRunStore {
+     }
+   }
+ 
++  /** 评测集不可变：题目 ID 必须归本评测集，且同一个 caseId 不能被另一个数据集复用/改写。 */
++  private void validateCaseRows(String datasetId, List<EvalCase> caseRows) {
++    if (caseRows == null) {
++      return;
++    }
++    Set<String> seen = new HashSet<>();
++    for (EvalCase evalCase : caseRows) {
++      if (evalCase == null || evalCase.caseId() == null || evalCase.caseId().isBlank()) {
++        throw new IllegalArgumentException("评测题 caseId 不能为空");
++      }
++      if (!datasetId.equals(evalCase.datasetId())) {
++        throw new IllegalArgumentException("评测题 dataset_id 与评测集不一致：" + evalCase.caseId());
++      }
++      if (!seen.add(evalCase.caseId())) {
++        throw new IllegalArgumentException("评测题 caseId 重复：" + evalCase.caseId());
++      }
++      if (cases.existsById(evalCase.caseId())) {
++        throw new IllegalArgumentException("评测题 caseId 已存在，不能跨数据集改写：" + evalCase.caseId());
++      }
++    }
++  }
++
+   @Override
+   @Transactional(readOnly = true)
+   public Optional<EvalDataset> findDataset(String datasetId) {
+diff --git a/qualityos-storage/src/test/java/com/qualityos/storage/eval/JpaEvalStoreTest.java b/qualityos-storage/src/test/java/com/qualityos/storage/eval/JpaEvalStoreTest.java
+new file mode 100644
+index 00000000..a3eafa51
+--- /dev/null
++++ b/qualityos-storage/src/test/java/com/qualityos/storage/eval/JpaEvalStoreTest.java
+@@ -0,0 +1,211 @@
++package com.qualityos.storage.eval;
++
++import static org.assertj.core.api.Assertions.assertThat;
++import static org.assertj.core.api.Assertions.assertThatThrownBy;
++
++import com.qualityos.core.eval.EvalCase;
++import com.qualityos.core.eval.EvalCaseResult;
++import com.qualityos.core.eval.EvalDataset;
++import com.qualityos.core.eval.EvalGateStatus;
++import com.qualityos.core.eval.EvalRun;
++import com.qualityos.core.eval.EvalTaskType;
++import com.qualityos.storage.StorageTestApplication;
++import java.io.IOException;
++import java.io.UncheckedIOException;
++import java.nio.file.Files;
++import java.nio.file.Path;
++import java.time.Instant;
++import java.util.List;
++import org.junit.jupiter.api.BeforeEach;
++import org.junit.jupiter.api.DisplayName;
++import org.junit.jupiter.api.Test;
++import org.springframework.beans.factory.annotation.Autowired;
++import org.springframework.boot.test.context.SpringBootTest;
++import org.springframework.jdbc.core.JdbcTemplate;
++import org.springframework.test.context.DynamicPropertyRegistry;
++import org.springframework.test.context.DynamicPropertySource;
++
++/** D5/D6：JpaEvalStore 往返、不可变重导入保护与跨数据集 caseId 改写保护。 */
++@SpringBootTest(classes = StorageTestApplication.class)
++class JpaEvalStoreTest {
++
++  private static final String DB_URL = "jdbc:sqlite:" + tempDbPath();
++  private static final Instant NOW = Instant.parse("2026-12-30T00:00:00Z");
++
++  @DynamicPropertySource
++  static void overrideDatasource(DynamicPropertyRegistry registry) {
++    registry.add("spring.datasource.url", () -> DB_URL);
++    registry.add(
++        "spring.jpa.database-platform", () -> "org.hibernate.community.dialect.SQLiteDialect");
++    registry.add("spring.flyway.locations", () -> "classpath:db/migration/{vendor}");
++    registry.add(
++        "spring.jpa.properties.hibernate.type.preferred_instant_jdbc_type", () -> "TIMESTAMP");
++  }
++
++  private static String tempDbPath() {
++    try {
++      Path path = Files.createTempFile("qualityos-eval-store-", ".db");
++      path.toFile().deleteOnExit();
++      return path.toAbsolutePath().toString();
++    } catch (IOException e) {
++      throw new UncheckedIOException(e);
++    }
++  }
++
++  @Autowired private JpaEvalStore store;
++  @Autowired private JdbcTemplate jdbc;
++
++  @BeforeEach
++  void clean() {
++    jdbc.update("delete from eval_case_results");
++    jdbc.update("delete from eval_runs");
++    jdbc.update("delete from eval_cases");
++    jdbc.update("delete from eval_datasets");
++  }
++
++  @Test
++  @DisplayName("D6：dataset/case/run/result 完整往返")
++  void roundTrip() {
++    EvalDataset dataset =
++        new EvalDataset("eds-1", "order", "golden", "1.0", EvalTaskType.TEST_CASE_GEN, "d", NOW);
++    List<EvalCase> cases =
++        List.of(
++            new EvalCase(
++                "ecs-1",
++                "eds-1",
++                "k1",
++                "prompt",
++                "{\"a\":1}",
++                "{\"type\":\"object\"}",
++                List.of("read_file"),
++                List.of("shell"),
++                List.of("ok"),
++                "{\"rubric\":1}",
++                100,
++                1000L));
++    store.saveDataset(dataset, cases);
++
++    assertThat(store.findDataset("eds-1")).contains(dataset);
++    assertThat(store.listDatasets("order")).containsExactly(dataset);
++    EvalCase loaded = store.listCases("eds-1").get(0);
++    assertThat(loaded.caseId()).isEqualTo("ecs-1");
++    assertThat(loaded.requiredTools()).containsExactly("read_file");
++    assertThat(loaded.expectedKeywords()).containsExactly("ok");
++
++    EvalRun run =
++        new EvalRun(
++            "evr-1",
++            "eds-1",
++            "order",
++            "fat",
++            "AGENT",
++            "qa",
++            null,
++            EvalGateStatus.GATE_PASSED,
++            List.of("ok"),
++            1,
++            1,
++            1.0,
++            1.0,
++            12.5,
++            0,
++            NOW,
++            NOW);
++    EvalCaseResult result =
++        new EvalCaseResult(
++            "ers-1", "evr-1", "ecs-1", "evc-1", true, 1.0, null, "SKIPPED", null, 1.0, true, true,
++            0, 12, 100L, List.of());
++    store.saveRun(run, List.of(result));
++
++    assertThat(store.findRun("evr-1")).contains(run);
++    EvalCaseResult stored = store.listResults("evr-1").get(0);
++    assertThat(stored.resultId()).isEqualTo("ers-1");
++    assertThat(stored.passed()).isTrue();
++    assertThat(stored.totalTokens()).isEqualTo(12);
++  }
++
++  @Test
++  @DisplayName("D5：同 datasetId 重导入被拒绝且已落库数据不被删除")
++  void reimportSameDatasetIsRejectedWithoutDataLoss() {
++    EvalDataset dataset =
++        new EvalDataset("eds-1", "order", "golden", "1.0", EvalTaskType.RISK_GATE, null, NOW);
++    List<EvalCase> cases =
++        List.of(
++            new EvalCase(
++                "ecs-1", "eds-1", "k1", "prompt", null, null, List.of(), List.of(), List.of(), null,
++                null, null));
++    store.saveDataset(dataset, cases);
++    store.saveRun(
++        new EvalRun(
++            "evr-1",
++            "eds-1",
++            "order",
++            "fat",
++            "AGENT",
++            "qa",
++            null,
++            EvalGateStatus.GATE_PASSED,
++            List.of(),
++            1,
++            1,
++            1.0,
++            1.0,
++            1.0,
++            0,
++            NOW,
++            NOW),
++        List.of(
++            new EvalCaseResult(
++                "ers-1", "evr-1", "ecs-1", "evc-1", true, 1.0, null, "SKIPPED", null, 1.0, true,
++                true, 0, 1, 1L, List.of())));
++
++    assertThatThrownBy(() -> store.saveDataset(dataset, cases))
++        .isInstanceOf(RuntimeException.class)
++        .hasMessageContaining("不可覆盖");
++    assertThat(store.listCases("eds-1")).hasSize(1);
++    assertThat(store.listResults("evr-1")).hasSize(1);
++  }
++
++  @Test
++  @DisplayName("D5：跨数据集复用同一 caseId 被拒绝，不能改写 dataset_id")
++  void crossDatasetCaseIdOverwriteIsRejected() {
++    store.saveDataset(
++        new EvalDataset("eds-1", "order", "first", "1.0", EvalTaskType.RISK_GATE, null, NOW),
++        List.of(
++            new EvalCase(
++                "ecs-shared",
++                "eds-1",
++                "k1",
++                "prompt",
++                null,
++                null,
++                List.of(),
++                List.of(),
++                List.of(),
++                null,
++                null,
++                null)));
++
++    EvalDataset second =
++        new EvalDataset("eds-2", "order", "second", "1.0", EvalTaskType.RISK_GATE, null, NOW);
++    List<EvalCase> hijack =
++        List.of(
++            new EvalCase(
++                "ecs-shared",
++                "eds-2",
++                "k2",
++                "prompt",
++                null,
++                null,
++                List.of(),
++                List.of(),
++                List.of(),
++                null,
++                null,
++                null));
++    assertThatThrownBy(() -> store.saveDataset(second, hijack))
++        .isInstanceOf(RuntimeException.class)
++        .hasMessageContaining("不能跨数据集改写");
++    assertThat(store.listCases("eds-1").get(0).datasetId()).isEqualTo("eds-1");
++  }
++}
+diff --git a/qualityos-tool/src/main/java/com/qualityos/tool/mcp/McpClientService.java b/qualityos-tool/src/main/java/com/qualityos/tool/mcp/McpClientService.java
+index 39e8b911..fdfc0390 100644
+--- a/qualityos-tool/src/main/java/com/qualityos/tool/mcp/McpClientService.java
++++ b/qualityos-tool/src/main/java/com/qualityos/tool/mcp/McpClientService.java
+@@ -29,6 +29,7 @@ import java.time.Instant;
+ import java.util.ArrayList;
+ import java.util.Comparator;
+ import java.util.List;
++import java.util.Map;
+ import java.util.Optional;
+ import java.util.concurrent.ConcurrentHashMap;
+ import java.util.concurrent.ConcurrentMap;
+@@ -56,6 +57,10 @@ import org.slf4j.LoggerFactory;
+ public class McpClientService implements McpServerRegistry {
+ 
+   private static final Logger LOG = LoggerFactory.getLogger(McpClientService.class);
++
++  private static final String ENV_PREFIX = "env:";
++
++  private static final String CONFIG_PREFIX = "config:";
+   private static final String TRANSPORT_STDIO = "stdio";
+   private static final String REDIRECT_DISABLED_HINT = "http";
+   private static final int MAX_RESPONSE_BYTES = 8 * 1024 * 1024;
+@@ -475,7 +480,7 @@ public class McpClientService implements McpServerRegistry {
+   }
+ 
+   private void connectStdio(ToolRegistry targetRegistry, ManagedServer managed) {
+-    McpServerConfig config = toConfig(managed.definition);
++    McpServerConfig config = withResolvedEnv(toConfig(managed.definition));
+     Integer toolCount = 0;
+     try {
+       McpSyncClient client = clientFactory.apply(config);
+@@ -727,6 +732,57 @@ public class McpClientService implements McpServerRegistry {
+         definition.targetEnv());
+   }
+ 
++  /**
++   * stdio 子进程的环境变量把 {@code env:NAME} / {@code config:KEY} 引用解析成实际值再传入；解析不到则不传该变量， 绝不把引用字面量传给子进程。
++   */
++  private McpServerConfig withResolvedEnv(McpServerConfig config) {
++    if (config.env() == null || config.env().isEmpty()) {
++      return config;
++    }
++    Map<String, String> resolved = new java.util.LinkedHashMap<>();
++    for (Map.Entry<String, String> entry : config.env().entrySet()) {
++      String value = entry.getValue();
++      if (value == null) {
++        continue;
++      }
++      if (value.startsWith(ENV_PREFIX) || value.startsWith(CONFIG_PREFIX)) {
++        String actual = resolveEnvReference(value);
++        if (actual != null) {
++          resolved.put(entry.getKey(), actual);
++        }
++      } else {
++        resolved.put(entry.getKey(), value);
++      }
++    }
++    return new McpServerConfig(
++        config.name(),
++        config.transport(),
++        config.command(),
++        resolved,
++        config.url(),
++        config.credentialRef(),
++        config.authHeaderName(),
++        config.authScheme(),
++        config.enabled(),
++        config.connectTimeoutMs(),
++        config.readTimeoutMs(),
++        config.projectId(),
++        config.targetEnv());
++  }
++
++  private String resolveEnvReference(String reference) {
++    if (credentialResolver != null) {
++      Optional<String> resolved = credentialResolver.resolve(reference);
++      if (resolved.isPresent()) {
++        return resolved.get();
++      }
++    }
++    if (reference.startsWith(ENV_PREFIX)) {
++      return System.getenv(reference.substring(ENV_PREFIX.length()));
++    }
++    return System.getProperty(reference.substring(CONFIG_PREFIX.length()));
++  }
++
+   /** 端点安全摘要：只保留 scheme://host[:port]/path，剥离 query 与 userinfo。管理视图与状态快照共用同一实现。 */
+   public static String endpointSummary(McpServerDefinition definition) {
+     if (definition.transport() == McpTransportType.STDIO) {
+diff --git a/qualityos-tool/src/main/java/com/qualityos/tool/mcp/McpContractHarness.java b/qualityos-tool/src/main/java/com/qualityos/tool/mcp/McpContractHarness.java
+index ec04b5dc..d1f6a3bf 100644
+--- a/qualityos-tool/src/main/java/com/qualityos/tool/mcp/McpContractHarness.java
++++ b/qualityos-tool/src/main/java/com/qualityos/tool/mcp/McpContractHarness.java
+@@ -47,15 +47,16 @@ public final class McpContractHarness {
+ 
+   public McpContractReport verify(McpContractServer server) {
+     List<McpContractViolation> violations = new ArrayList<>();
+-    String serverName = server == null ? "" : server.name();
+-    if (server != null) {
+-      checkCredentials(server, violations);
+-      for (McpContractTool tool : server.tools()) {
+-        checkTool(tool, violations);
+-      }
++    if (server == null) {
++      violations.add(violation(McpContractRule.SERVER, "", "服务快照不能为空", "提供至少一个服务定义后再校验"));
++      return new McpContractReport("", "FAIL", violations);
++    }
++    checkCredentials(server, violations);
++    for (McpContractTool tool : server.tools()) {
++      checkTool(tool, violations);
+     }
+     String status = violations.isEmpty() ? "PASS" : "FAIL";
+-    return new McpContractReport(serverName, status, violations);
++    return new McpContractReport(server.name(), status, violations);
+   }
+ 
+   private static void checkCredentials(
+diff --git a/qualityos-tool/src/main/java/com/qualityos/tool/mcp/McpContractRule.java b/qualityos-tool/src/main/java/com/qualityos/tool/mcp/McpContractRule.java
+index a2577ab7..181f40ef 100644
+--- a/qualityos-tool/src/main/java/com/qualityos/tool/mcp/McpContractRule.java
++++ b/qualityos-tool/src/main/java/com/qualityos/tool/mcp/McpContractRule.java
+@@ -2,6 +2,7 @@ package com.qualityos.tool.mcp;
+ 
+ /** 14 域 QA MCP 契约的一条规则。 */
+ public enum McpContractRule {
++  SERVER,
+   TOOL_NAME,
+   INPUT_SCHEMA,
+   ANNOTATIONS,
+diff --git a/qualityos-tool/src/main/java/com/qualityos/tool/mcp/McpContractSnapshots.java b/qualityos-tool/src/main/java/com/qualityos/tool/mcp/McpContractSnapshots.java
+index 8b7e0851..713977c5 100644
+--- a/qualityos-tool/src/main/java/com/qualityos/tool/mcp/McpContractSnapshots.java
++++ b/qualityos-tool/src/main/java/com/qualityos/tool/mcp/McpContractSnapshots.java
+@@ -9,16 +9,18 @@ import io.modelcontextprotocol.spec.McpSchema;
+ import java.io.IOException;
+ import java.util.ArrayList;
+ import java.util.List;
+-import java.util.regex.Matcher;
+-import java.util.regex.Pattern;
++import java.util.Set;
+ 
+ /** 把已连接的 MCP 工具列表收成契约快照。 */
+ public final class McpContractSnapshots {
+ 
+-  private static final Pattern IMAGE_MIME = Pattern.compile("image/[a-z0-9.+-]+");
+-
+   private static final ObjectMapper MAPPER = new ObjectMapper();
+ 
++  private static final Set<String> IMAGE_KEYS =
++      Set.of("contentMediaType", "mimeType", "mimeTypes", "outputMimeTypes");
++
++  private static final String IMAGE_PREFIX = "image/";
++
+   private McpContractSnapshots() {}
+ 
+   public static McpContractServer from(McpServerDefinition definition, List<McpSchema.Tool> tools) {
+@@ -57,37 +59,79 @@ public final class McpContractSnapshots {
+   }
+ 
+   private static List<String> errorCodes(String schema) {
+-    if (schema == null || schema.isBlank()) {
++    JsonNode node = parseSchema(schema);
++    if (node == null) {
+       return null;
+     }
+-    try {
+-      JsonNode node = MAPPER.readTree(schema);
+-      JsonNode codes = node.path("properties").path("errorCode").path("enum");
+-      if (!codes.isArray()) {
+-        return null;
+-      }
+-      List<String> values = new ArrayList<>();
+-      for (JsonNode code : codes) {
+-        values.add(code.asText());
+-      }
+-      return List.copyOf(values);
+-    } catch (JsonProcessingException ex) {
++    JsonNode codes = node.path("properties").path("errorCode").path("enum");
++    if (!codes.isArray()) {
+       return null;
+     }
++    List<String> values = new ArrayList<>();
++    for (JsonNode code : codes) {
++      values.add(code.asText());
++    }
++    return List.copyOf(values);
+   }
+ 
++  /**
++   * 只读取 Schema 中显式的 MIME 声明（{@code contentMediaType}/{@code mimeType}/{@code mimeTypes}/ {@code
++   * outputMimeTypes}），不再用正则扫整段文本——避免描述文字里的 {@code image/gif} 被误判成工具输出类型。
++   */
+   private static List<String> imageMimes(String schema) {
+-    if (schema == null || schema.isBlank()) {
++    JsonNode node = parseSchema(schema);
++    if (node == null) {
+       return null;
+     }
+-    Matcher matcher = IMAGE_MIME.matcher(schema);
+     List<String> found = new ArrayList<>();
+-    while (matcher.find()) {
+-      found.add(matcher.group());
++    collectImageMimes(node, found);
++    return found.isEmpty() ? null : List.copyOf(found);
++  }
++
++  private static JsonNode parseSchema(String schema) {
++    if (schema == null || schema.isBlank()) {
++      return null;
+     }
+-    if (found.isEmpty()) {
++    try {
++      return MAPPER.readTree(schema);
++    } catch (JsonProcessingException ex) {
+       return null;
+     }
+-    return List.copyOf(found);
++  }
++
++  private static void collectImageMimes(JsonNode node, List<String> found) {
++    if (node == null) {
++      return;
++    }
++    if (node.isObject()) {
++      var fields = node.fields();
++      while (fields.hasNext()) {
++        var entry = fields.next();
++        if (IMAGE_KEYS.contains(entry.getKey())) {
++          addMimes(entry.getValue(), found);
++        }
++        collectImageMimes(entry.getValue(), found);
++      }
++    } else if (node.isArray()) {
++      for (JsonNode item : node) {
++        collectImageMimes(item, found);
++      }
++    }
++  }
++
++  private static void addMimes(JsonNode value, List<String> found) {
++    if (value == null) {
++      return;
++    }
++    if (value.isTextual()) {
++      String mime = value.asText();
++      if (mime.startsWith(IMAGE_PREFIX) && !found.contains(mime)) {
++        found.add(mime);
++      }
++    } else if (value.isArray()) {
++      for (JsonNode item : value) {
++        addMimes(item, found);
++      }
++    }
+   }
+ }
+diff --git a/qualityos-tool/src/main/java/com/qualityos/tool/mcp/McpContractVerifier.java b/qualityos-tool/src/main/java/com/qualityos/tool/mcp/McpContractVerifier.java
+index de9ea894..26c32598 100644
+--- a/qualityos-tool/src/main/java/com/qualityos/tool/mcp/McpContractVerifier.java
++++ b/qualityos-tool/src/main/java/com/qualityos/tool/mcp/McpContractVerifier.java
+@@ -1,6 +1,8 @@
+ package com.qualityos.tool.mcp;
+ 
+ import com.qualityos.core.mcp.McpServerDefinition;
++import com.qualityos.core.project.ProjectContext;
++import com.qualityos.core.project.ProjectContextHolder;
+ import io.modelcontextprotocol.spec.McpSchema;
+ import java.util.List;
+ import java.util.Optional;
+@@ -9,11 +11,19 @@ import java.util.Optional;
+ public final class McpContractVerifier {
+ 
+   public McpContractReport verify(McpClientService clients, String serverName) {
+-    Optional<McpServerDefinition> definition = clients.findDefinition(serverName);
+-    if (definition.isEmpty()) {
+-      throw new IllegalArgumentException("未知 MCP 服务");
++    return verify(clients, serverName, null, null);
++  }
++
++  public McpContractReport verify(
++      McpClientService clients, String serverName, String projectId, String env) {
++    ProjectContext scope = ProjectContext.ofOrDefault(projectId, env);
++    try (ProjectContextHolder.Scope ignored = ProjectContextHolder.open(scope)) {
++      Optional<McpServerDefinition> definition = clients.findDefinition(serverName);
++      if (definition.isEmpty() || !definition.get().isVisibleIn(scope)) {
++        throw new IllegalArgumentException("未知 MCP 服务");
++      }
++      List<McpSchema.Tool> tools = clients.listTools(serverName);
++      return new McpContractHarness().verify(McpContractSnapshots.from(definition.get(), tools));
+     }
+-    List<McpSchema.Tool> tools = clients.listTools(serverName);
+-    return new McpContractHarness().verify(McpContractSnapshots.from(definition.get(), tools));
+   }
+ }
+diff --git a/qualityos-tool/src/main/java/com/qualityos/tool/mcp/McpToolAdapter.java b/qualityos-tool/src/main/java/com/qualityos/tool/mcp/McpToolAdapter.java
+index df923f1f..6229dd18 100644
+--- a/qualityos-tool/src/main/java/com/qualityos/tool/mcp/McpToolAdapter.java
++++ b/qualityos-tool/src/main/java/com/qualityos/tool/mcp/McpToolAdapter.java
+@@ -87,23 +87,11 @@ public class McpToolAdapter implements QualityTool {
+ 
+   @Override
+   public ToolExecutionAttributes executionAttributes() {
+-    McpSchema.ToolAnnotations annotations = tool.annotations();
+-    if (annotations == null) {
+-      return ToolExecutionAttributes.DEFAULT_UNKNOWN;
+-    }
+-    if (readOnlySerial(annotations)) {
+-      return ToolExecutionAttributes.READ_ONLY_SERIAL;
+-    }
++    // AGENTS §10-C ⑩：远端 MCP 工具一律保守按 DEFAULT_UNKNOWN（串行）处理，
++    // 不信任远端 readOnlyHint 作为并行放行或 EVAL 放行依据。
+     return ToolExecutionAttributes.DEFAULT_UNKNOWN;
+   }
+ 
+-  private static boolean readOnlySerial(McpSchema.ToolAnnotations annotations) {
+-    if (!Boolean.TRUE.equals(annotations.readOnlyHint())) {
+-      return false;
+-    }
+-    return !Boolean.TRUE.equals(annotations.destructiveHint());
+-  }
+-
+   @Override
+   public String getInputSchema() {
+     try {
+diff --git a/qualityos-tool/src/test/java/com/qualityos/tool/mcp/McpClientServiceTest.java b/qualityos-tool/src/test/java/com/qualityos/tool/mcp/McpClientServiceTest.java
+index f282efec..f50e8396 100644
+--- a/qualityos-tool/src/test/java/com/qualityos/tool/mcp/McpClientServiceTest.java
++++ b/qualityos-tool/src/test/java/com/qualityos/tool/mcp/McpClientServiceTest.java
+@@ -61,4 +61,80 @@ class McpClientServiceTest {
+     assertTrue(registry.contains("good_mcp_tool"), "好 server 的工具必须注册");
+     assertFalse(registry.contains("bad_mcp_tool"), "坏 server 的工具不得注册");
+   }
++
++  @Test
++  @DisplayName("D6：listTools 返回已连接服务工具，未知/未连接给出可区分异常")
++  void listToolsKnownUnknownAndDisconnected() throws IOException {
++    Path file = dir.resolve("mcp_list.yaml");
++    Files.writeString(
++        file,
++        """
++        servers:
++          - name: good
++            transport: stdio
++            command: good-server
++          - name: off
++            transport: stdio
++            command: off-server
++        """);
++    McpConfigLoader loader = new McpConfigLoader(file);
++    McpSyncClient good = mock(McpSyncClient.class);
++    McpSchema.Tool tool =
++        McpSchema.Tool.builder()
++            .name("case.search_cases")
++            .description("搜索用例")
++            .inputSchema(McpJsonDefaults.getMapper(), "{\"type\":\"object\"}")
++            .build();
++    when(good.listTools()).thenReturn(new McpSchema.ListToolsResult(List.of(tool), null));
++    McpSyncClient off = mock(McpSyncClient.class);
++    doThrow(new RuntimeException("refused")).when(off).initialize();
++    McpClientService service =
++        new McpClientService(loader, config -> "good".equals(config.name()) ? good : off);
++    service.connectAll(new ToolRegistry());
++
++    assertTrue(
++        service.listTools("good").stream().anyMatch(t -> "case.search_cases".equals(t.name())));
++    org.junit.jupiter.api.Assertions.assertThrows(
++        IllegalArgumentException.class, () -> service.listTools("missing"));
++    org.junit.jupiter.api.Assertions.assertThrows(
++        IllegalArgumentException.class, () -> service.listTools("off"));
++  }
++
++  @Test
++  @DisplayName("D7：stdio env 支持 config: 引用并在连接前解析，不把字面量传给子进程")
++  void stdioEnvReferenceResolvedBeforeConnect() throws IOException {
++    System.setProperty("qualityos.mcp.test.path", "/tmp/browsers");
++    try {
++      Path file = dir.resolve("mcp_env.yaml");
++      Files.writeString(
++          file,
++          """
++          servers:
++            - name: playwright
++              transport: stdio
++              command: playwright-server
++              env:
++                PLAYWRIGHT_BROWSERS_PATH: config:qualityos.mcp.test.path
++                PLAIN: literal
++          """);
++      java.util.concurrent.atomic.AtomicReference<McpServerConfig> captured =
++          new java.util.concurrent.atomic.AtomicReference<>();
++      McpSyncClient client = mock(McpSyncClient.class);
++      when(client.listTools()).thenReturn(new McpSchema.ListToolsResult(List.of(), null));
++      McpClientService service =
++          new McpClientService(
++              new McpConfigLoader(file),
++              config -> {
++                captured.set(config);
++                return client;
++              });
++      service.connectAll(new ToolRegistry());
++
++      org.junit.jupiter.api.Assertions.assertEquals(
++          "/tmp/browsers", captured.get().env().get("PLAYWRIGHT_BROWSERS_PATH"));
++      org.junit.jupiter.api.Assertions.assertEquals("literal", captured.get().env().get("PLAIN"));
++    } finally {
++      System.clearProperty("qualityos.mcp.test.path");
++    }
++  }
+ }
+diff --git a/qualityos-tool/src/test/java/com/qualityos/tool/mcp/McpContractHarnessTest.java b/qualityos-tool/src/test/java/com/qualityos/tool/mcp/McpContractHarnessTest.java
+index 43bec3db..4ce0bb09 100644
+--- a/qualityos-tool/src/test/java/com/qualityos/tool/mcp/McpContractHarnessTest.java
++++ b/qualityos-tool/src/test/java/com/qualityos/tool/mcp/McpContractHarnessTest.java
+@@ -24,6 +24,55 @@ class McpContractHarnessTest {
+     assertThat(report.exitCode()).isZero();
+   }
+ 
++  @Test
++  @DisplayName("D12：null 服务快照必须 FAIL，不能空违规 PASS")
++  void nullServerIsRejected() {
++    McpContractReport report = harness.verify(null);
++    assertThat(report.status()).isEqualTo("FAIL");
++    assertThat(report.exitCode()).isEqualTo(McpVerifyExitCode.FAIL.code());
++    assertThat(report.violations()).extracting(McpContractViolation::ruleId).contains("SERVER");
++  }
++
++  @Test
++  @DisplayName("D12：描述文本里的 image/gif 不误判为图片输出 MIME")
++  void imageMimeRegexOnlyReadsExplicitSchemaKeys() {
++    String schema =
++        "{\"type\":\"object\",\"description\":\"不要返回 image/gif 文本\","
++            + "\"properties\":{\"shot\":{\"type\":\"string\",\"contentMediaType\":\"image/png\"}}}";
++    com.qualityos.core.mcp.McpServerDefinition definition =
++        new com.qualityos.core.mcp.McpServerDefinition(
++            "playwright",
++            com.qualityos.core.mcp.McpTransportType.STDIO,
++            true,
++            "npx",
++            java.util.Map.of(),
++            null,
++            null,
++            "Authorization",
++            "Bearer",
++            1000,
++            1000,
++            com.qualityos.core.mcp.McpServerSource.DATABASE,
++            null,
++            null,
++            null,
++            "default",
++            "local");
++    com.qualityos.tool.mcp.McpContractServer snapshot =
++        McpContractSnapshots.from(
++            definition,
++            List.of(
++                io.modelcontextprotocol.spec.McpSchema.Tool.builder()
++                    .name("ui.capture_screenshot")
++                    .description("截图")
++                    .inputSchema(io.modelcontextprotocol.json.McpJsonDefaults.getMapper(), schema)
++                    .annotations(
++                        new io.modelcontextprotocol.spec.McpSchema.ToolAnnotations(
++                            "截图", true, false, true, false, null))
++                    .build()));
++    assertThat(snapshot.tools().get(0).imageMimeTypes()).containsExactly("image/png");
++  }
++
+   @Test
+   @DisplayName("坏名字、缺注解、明文凭据、非法错误码和图片类型都被点名")
+   void brokenServerListsViolations() {
+diff --git a/qualityos-tool/src/test/java/com/qualityos/tool/mcp/McpToolAdapterTest.java b/qualityos-tool/src/test/java/com/qualityos/tool/mcp/McpToolAdapterTest.java
+index 689ac9eb..67f8a114 100644
+--- a/qualityos-tool/src/test/java/com/qualityos/tool/mcp/McpToolAdapterTest.java
++++ b/qualityos-tool/src/test/java/com/qualityos/tool/mcp/McpToolAdapterTest.java
+@@ -32,6 +32,22 @@ class McpToolAdapterTest {
+         .build();
+   }
+ 
++  @Test
++  @DisplayName("D9：远端注解不改变运行时属性，readOnlyHint=true 仍返回 DEFAULT_UNKNOWN")
++  void executionAttributesAlwaysConservative() {
++    McpSchema.Tool readonly =
++        McpSchema.Tool.builder()
++            .name("case.search_cases")
++            .description("只读工具")
++            .inputSchema(McpJsonDefaults.getMapper(), "{\"type\":\"object\"}")
++            .annotations(new McpSchema.ToolAnnotations("只读", true, false, true, false, null))
++            .build();
++    McpToolAdapter adapter = new McpToolAdapter(mock(McpSyncClient.class), readonly);
++    assertEquals(
++        com.qualityos.core.tool.ToolExecutionAttributes.DEFAULT_UNKNOWN,
++        adapter.executionAttributes());
++  }
++
+   @Test
+   @DisplayName("三要素直接映射自 MCP tool spec（含 schema 序列化）")
+   void contractMapsFromMcpToolSpec() {
+diff --git a/qualityos-web/src/main/java/com/qualityos/web/api/EvalApiController.java b/qualityos-web/src/main/java/com/qualityos/web/api/EvalApiController.java
+index d266219f..29660168 100644
+--- a/qualityos-web/src/main/java/com/qualityos/web/api/EvalApiController.java
++++ b/qualityos-web/src/main/java/com/qualityos/web/api/EvalApiController.java
+@@ -36,6 +36,10 @@ import org.springframework.web.bind.annotation.RestController;
+             + "SPRING_ENDPOINT 是无认证部署前提的通用提示，不适用于本控制器。")
+ public class EvalApiController {
+ 
++  private static final String TARGET_AGENT = "AGENT";
++
++  private static final String TARGET_WORKFLOW = "WORKFLOW";
++
+   private final EvalEngine engine;
+   private final AccessAuthorizer authorizer;
+   private final boolean enforced;
+@@ -62,6 +66,7 @@ public class EvalApiController {
+       if (body.taskType() == null || body.taskType().isBlank()) {
+         throw new IllegalArgumentException("评测集任务类型不能为空");
+       }
++      EvalTaskType taskType = parseTaskType(body.taskType());
+       ProjectContext active = ProjectContextHolder.current();
+       EvalDataset dataset =
+           new EvalDataset(
+@@ -69,7 +74,7 @@ public class EvalApiController {
+               active.projectId(),
+               body.name(),
+               body.version(),
+-              EvalTaskType.valueOf(body.taskType()),
++              taskType,
+               body.description(),
+               Instant.now());
+       return ApiResponse.ok(engine.importDataset(dataset, toCases(body.cases())));
+@@ -91,6 +96,13 @@ public class EvalApiController {
+       if (values.datasetId() == null || values.datasetId().isBlank()) {
+         throw new IllegalArgumentException("datasetId 不能为空");
+       }
++      if (values.targetName() == null || values.targetName().isBlank()) {
++        throw new IllegalArgumentException("targetName 不能为空");
++      }
++      validateTargetType(values.targetType());
++      if (values.maxTotalTokens() != null && values.maxTotalTokens() <= 0) {
++        throw new IllegalArgumentException("maxTotalTokens 必须大于 0");
++      }
+       ProjectContext active = ProjectContextHolder.current();
+       Principal principal = authorizer.requireAuthenticated(PrincipalContext.current());
+       requireDataset(principal, values.datasetId(), active.env());
+@@ -157,12 +169,46 @@ public class EvalApiController {
+     return scope;
+   }
+ 
++  private static EvalTaskType parseTaskType(String raw) {
++    try {
++      return EvalTaskType.valueOf(raw.trim());
++    } catch (IllegalArgumentException invalid) {
++      throw new IllegalArgumentException(
++          "taskType 只能是 TEST_CASE_GEN、FAILURE_TRIAGE、AUTO_HEAL 或 RISK_GATE");
++    }
++  }
++
++  private static void validateTargetType(String targetType) {
++    if (!TARGET_AGENT.equals(targetType) && !TARGET_WORKFLOW.equals(targetType)) {
++      throw new IllegalArgumentException("targetType 只能是 AGENT 或 WORKFLOW");
++    }
++  }
++
+   private static List<EvalCase> toCases(List<CaseBody> cases) {
+     if (cases == null) {
+       return List.of();
+     }
+     List<EvalCase> mapped = new ArrayList<>(cases.size());
++    java.util.Set<String> keys = new java.util.HashSet<>();
+     for (CaseBody item : cases) {
++      if (item == null) {
++        throw new IllegalArgumentException("评测题不能为空");
++      }
++      if (item.caseKey() == null || item.caseKey().isBlank()) {
++        throw new IllegalArgumentException("评测题 caseKey 不能为空");
++      }
++      if (item.prompt() == null || item.prompt().isBlank()) {
++        throw new IllegalArgumentException("评测题 prompt 不能为空");
++      }
++      if (!keys.add(item.caseKey())) {
++        throw new IllegalArgumentException("评测题 caseKey 重复：" + item.caseKey());
++      }
++      if (item.maxTokens() != null && item.maxTokens() <= 0) {
++        throw new IllegalArgumentException("评测题 maxTokens 必须大于 0");
++      }
++      if (item.maxLatencyMs() != null && item.maxLatencyMs() <= 0) {
++        throw new IllegalArgumentException("评测题 maxLatencyMs 必须大于 0");
++      }
+       mapped.add(
+           new EvalCase(
+               null,
+diff --git a/qualityos-workflow/src/main/java/com/qualityos/workflow/DefaultWorkflowEngine.java b/qualityos-workflow/src/main/java/com/qualityos/workflow/DefaultWorkflowEngine.java
+index c8352a66..f5b9a099 100644
+--- a/qualityos-workflow/src/main/java/com/qualityos/workflow/DefaultWorkflowEngine.java
++++ b/qualityos-workflow/src/main/java/com/qualityos/workflow/DefaultWorkflowEngine.java
+@@ -9,6 +9,7 @@ import com.qualityos.core.profile.Profile;
+ import com.qualityos.core.profile.ProfileContext;
+ import com.qualityos.core.project.ProjectContext;
+ import com.qualityos.core.provider.ToolCallRequest;
++import com.qualityos.core.run.RunMode;
+ import com.qualityos.core.run.RuntimeContextSnapshot;
+ import com.qualityos.core.schema.OutputSchemaSpec;
+ import com.qualityos.core.schema.QaSchemaCatalog;
+@@ -186,6 +187,7 @@ public final class DefaultWorkflowEngine implements WorkflowEngine, AutoCloseabl
+             null);
+     store.saveRun(run);
+     RunControl control = control(runId);
++    control.mode = request.mode();
+     if (request.async()) {
+       RuntimeContextSnapshot snapshot = RuntimeContextSnapshot.capture();
+       control.asyncTask = asyncPool.submit(snapshot.wrapRunnable(() -> drive(runId)));
+@@ -475,7 +477,8 @@ public final class DefaultWorkflowEngine implements WorkflowEngine, AutoCloseabl
+                 run.projectId(),
+                 run.env(),
+                 control.cancelled::get,
+-                id -> rememberChild(control, running, child, id)));
++                id -> rememberChild(control, running, child, id),
++                control.mode));
+     if (outcome.childRunId() != null) {
+       rememberChild(control, running, child, outcome.childRunId());
+     }
+@@ -1240,6 +1243,7 @@ public final class DefaultWorkflowEngine implements WorkflowEngine, AutoCloseabl
+   }
+ 
+   private static final class RunControl {
++    private RunMode mode = RunMode.NORMAL;
+     private final AtomicBoolean cancelled = new AtomicBoolean();
+     private final AtomicBoolean healArmed = new AtomicBoolean();
+     private final ReentrantLock lock = new ReentrantLock();
+diff --git a/qualityos-workflow/src/main/java/com/qualityos/workflow/WorkflowAgentCall.java b/qualityos-workflow/src/main/java/com/qualityos/workflow/WorkflowAgentCall.java
+index a08e7feb..ce8f8886 100644
+--- a/qualityos-workflow/src/main/java/com/qualityos/workflow/WorkflowAgentCall.java
++++ b/qualityos-workflow/src/main/java/com/qualityos/workflow/WorkflowAgentCall.java
+@@ -1,12 +1,14 @@
+ package com.qualityos.workflow;
+ 
++import com.qualityos.core.run.RunMode;
+ import java.util.function.BooleanSupplier;
+ import java.util.function.Consumer;
+ 
+ /**
+  * 一次 Agent 节点调用。
+  *
+- * <p>{@code bindChildRun} 必须在阻塞等待模型之前调用，取消才能看到子运行。
++ * <p>{@code bindChildRun} 必须在阻塞等待模型之前调用，取消才能看到子运行。{@code mode} 透传工作流启动时的运行模式（含 {@link
++ * RunMode#EVAL}），节点子运行必须沿用同一隔离级别。
+  */
+ public record WorkflowAgentCall(
+     String workflowRunId,
+@@ -18,4 +20,36 @@ public record WorkflowAgentCall(
+     String projectId,
+     String env,
+     BooleanSupplier cancelled,
+-    Consumer<String> bindChildRun) {}
++    Consumer<String> bindChildRun,
++    RunMode mode) {
++
++  public WorkflowAgentCall {
++    mode = mode == null ? RunMode.NORMAL : mode;
++  }
++
++  /** 既有 10 参兼容构造：默认 {@link RunMode#NORMAL}。 */
++  public WorkflowAgentCall(
++      String workflowRunId,
++      String nodeId,
++      String agentName,
++      String outputSchema,
++      String prompt,
++      String traceId,
++      String projectId,
++      String env,
++      BooleanSupplier cancelled,
++      Consumer<String> bindChildRun) {
++    this(
++        workflowRunId,
++        nodeId,
++        agentName,
++        outputSchema,
++        prompt,
++        traceId,
++        projectId,
++        env,
++        cancelled,
++        bindChildRun,
++        RunMode.NORMAL);
++  }
++}
+diff --git a/specs/074-qa-eval-mcp-kit/acceptance-report.md b/specs/074-qa-eval-mcp-kit/acceptance-report.md
+index 917fcb1b..01b7dc87 100644
+--- a/specs/074-qa-eval-mcp-kit/acceptance-report.md
++++ b/specs/074-qa-eval-mcp-kit/acceptance-report.md
+@@ -110,13 +110,13 @@ Skipped 4 的构成与 Q07 相同，本 Feature 没有新增跳过：
+ 
+ | 主题 | 决策 |
+ | --- | --- |
+-| **新模块** | `qualityos-eval` 只通过 core 端口工作。根 `pom.xml` 的 `<modules>` 与 `<dependencyManagement>`、`qualityos-boot` 依赖、`ArchitectureTest` 的 `NON_CORE_MODULES` 与 `MODULE_PACKAGES` 已登记。web 与 cli 不依赖 eval。`pom.xml` 按任务声明依赖 `qualityos-workflow`，Java 源码不 import `com.qualityos.workflow`。父 POM 的依赖收敛是警告，ArchUnit 只看类依赖 |
++| **新模块** | `qualityos-eval` 只通过 core 端口工作。根 `pom.xml` 的 `<modules>` 与 `<dependencyManagement>`、`qualityos-boot` 依赖、`ArchitectureTest` 的 `NON_CORE_MODULES` 与 `MODULE_PACKAGES` 已登记。web 与 cli 不依赖 eval。`pom.xml` 不声明 `qualityos-workflow`，Java 源码不 import `com.qualityos.workflow`。父 POM 的依赖收敛是警告，ArchUnit 只看类依赖 |
+ | **与 059 并存** | `DefaultEvalRunner` / `EvalConfiguration` 保留。新引擎是 `QaEvalEngineImpl`，由 `QaEvalConfiguration` 在 `@Bean` 里 `new` 出来（类是 `final`，不是 `@Component`）。配置类 `@ConditionalOnBean(EvalDatasetStore.class)`。`EvalCommand` 的 `--suite` 改为非必填，缺套件时在 `call()` 里返回 059 的 `INPUT_ERROR`（3） |
+ | **退出码** | 059 的 `EvalExitCode` 0/1/2/3 不动。新子命令门禁失败是 `GATE_FAILED`（4）。契约草稿里「新命令 `INPUT_ERROR=2`」让位于 059：新命令的缺参、非法 `--output`、非法并发、缺套件、缺基线、`EvalNotFoundException` 与 `IllegalArgumentException` 都是 3。运行失败是 1。`TC-Q09-02` 断言退出码 4。MCP 校验是另一套：`McpVerifyExitCode` 通过 0、违规 1、参数错误 2、连接失败 3 |
+-| **隔离** | `RunMode` 增加 `EVAL`。`EvalRuns.isEval` 在模式为 EVAL 或入口为 `eval` 时为真。记忆提取与出站钩子走与 PREFLIGHT 相同的跳过。`EvalToolGuard` 拒绝非只读工具。`McpToolAdapter`：`readOnlyHint==TRUE` 且 `destructiveHint!=TRUE` 映射为 `READ_ONLY_SERIAL`，否则 `DEFAULT_UNKNOWN` |
++| **隔离** | `RunMode` 增加 `EVAL`。`EvalRuns.isEval` 在模式为 EVAL 或入口为 `eval` 时为真。记忆提取与出站钩子走与 PREFLIGHT 相同的跳过。`EvalToolGuard` 拒绝非只读工具。`McpToolAdapter`：远端工具一律返回 `DEFAULT_UNKNOWN`（不信任远端 `readOnlyHint`，见 AGENTS §10-C ⑩），注解只用于契约校验 |
+ | **评分** | 确定性分从审计读 schema、必调工具、禁调次数、令牌与时延。裁判 schema 名是 `eval.judge_score.v1`，已进入 `QaSchemaCatalog`。模型为 null 或量规为空白时记 `SKIPPED`，不记 `JUDGE_ERROR`。生产路径没有装配裁判客户端 |
+ | **门禁** | 通过率下降超过 0.03，或平均令牌上升超过 0.30，或 `forbiddenToolCount > 0`，即 `GATE_FAILED`。没有基线时禁调次数大于 0 也失败 |
+-| **引擎** | 用例并发用方法内的 `Executors.newVirtualThreadPerTaskExecutor()` 与 `Semaphore`，提交前捕获 `RuntimeContextSnapshot`。预算超出只停止继续收集尚未计分的结果，不取消已经提交的虚拟线程。不用 `StructuredTaskScope`，也不在虚拟线程上对数据库加 `synchronized` |
++| **引擎** | 用例并发用方法内的 `Executors.newVirtualThreadPerTaskExecutor()` 与 `Semaphore`，提交前捕获 `RuntimeContextSnapshot`。预算超出后未开始的题目按 `maxTotalTokens` 跳过、不再执行。不用 `StructuredTaskScope`，也不在虚拟线程上对数据库加 `synchronized` |
+ | **执行端口** | `EvalCaseExecutor` 在 core。boot 的 `SpringEvalCaseExecutor` 对非 WORKFLOW 调 `AgentService.process`，对 WORKFLOW 调 `WorkflowEngine.start`。用 `ObjectProvider`，缺 Bean 的局部测试不会在装配期炸开 |
+ | **存储** | `JpaEvalStore` 不能声明为 `final`：`@Transactional` 在 Boot 默认 CGLIB 下要生成子类。写方法带 `rollbackFor = Exception.class`。PostgreSQL 时刻列是 `TIMESTAMPTZ`。数据集没有 env 列，对象级校验用数据集的 `projectId` 加上活动 env |
+ | **REST** | `EvalApiController` 只依赖 core 的 `EvalEngine`。`POST/GET /api/v1/eval/datasets`、`POST /api/v1/eval/runs`、`GET /api/v1/eval/runs/{evalRunId}`。先认证，再对账作用域，读运行时做对象级项目校验。`EvalNotFoundException` 映射 404 |
+diff --git a/specs/074-qa-eval-mcp-kit/plan.md b/specs/074-qa-eval-mcp-kit/plan.md
+index 1414e4e7..25db311f 100644
+--- a/specs/074-qa-eval-mcp-kit/plan.md
++++ b/specs/074-qa-eval-mcp-kit/plan.md
+@@ -65,7 +65,7 @@ qualityos-eval/                                                          # NEW M
+     └── package-info.java
+ 
+ qualityos-tool/src/main/java/com/qualityos/tool/mcp/
+-├── McpToolAdapter.java                                                  # MODIFY: implement executionAttributes() (readOnlyHint==true && destructiveHint!=true -> READ_ONLY_SERIAL, else DEFAULT_UNKNOWN)
++├── McpToolAdapter.java                                                  # MODIFY: executionAttributes() 保守返回 DEFAULT_UNKNOWN（AGENTS §10-C ⑩：不信任远端 readOnlyHint）
+ ├── McpContractRule.java / McpContractViolation.java / McpContractReport.java # NEW
+ └── McpContractHarness.java                                              # NEW validates naming, schema, hints, error codes, creds, ImageContent
+ 
+@@ -93,7 +93,7 @@ qualityos-boot/
+ 
+ docs/requirements/qualityos/MCP-CONTRACT.md                              # NEW 14-domain QA MCP specification (case, design, git, ui, api, data, precision, perf, chaos, sec, obs, metrics, env, report)
+ examples/mcp-templates/playwright-mcp.yaml                               # NEW benchmark config template using exact McpConfigLoader keys (servers:, project_id, target_env)
+-examples/mcp-templates/github-readonly-mcp.yaml                          # NEW benchmark read-only GitHub MCP template (X-MCP-Readonly: true, repos/pull_requests/actions) + CODING adapter notes
++examples/mcp-templates/github-readonly-mcp.yaml                          # NEW benchmark read-only GitHub MCP template（只用 McpConfigLoader 支持的键；不写 headers/X-MCP-Readonly/scopes）
+ ```
+ 
+ ## Ordinary-Model Execution Guardrails
+diff --git a/specs/074-qa-eval-mcp-kit/spec.md b/specs/074-qa-eval-mcp-kit/spec.md
+index 9771e144..f36bbb6b 100644
+--- a/specs/074-qa-eval-mcp-kit/spec.md
++++ b/specs/074-qa-eval-mcp-kit/spec.md
+@@ -60,19 +60,19 @@ As the architect integrating 14 QA capability domains (`case`, `design`, `git`,
+ 
+ - What about existing 059 `qos-agent eval --suite evals/suite-001/questions.yaml`? Must stay 100% backward-compatible alongside the new subcommand `qos-agent eval run --dataset <id> --baseline <runId>` (remove Picocli `required = true` from `EvalCommand.suite` and validate `--suite` programmatically in `EvalCommand.call()` returning `EvalExitCode.INPUT_ERROR`).
+ - What if an Eval batch has 50 cases? Bounded concurrency semaphore (`qualityos.eval.concurrency`, aligning with existing 059 config) and total token budget cap prevent saturating DB pool or model quota.
+-- What if an MCP tool omits `readOnlyHint`? `McpToolAdapter.executionAttributes()` maps `readOnlyHint == true && destructiveHint != true` to `READ_ONLY_SERIAL`, otherwise `DEFAULT_UNKNOWN` (mutating -> blocked in `RunMode.EVAL` with `[DENIED:EVAL]`), AND `mcp verify` flags the missing annotation as a contract violation.
++- What if an MCP tool omits `readOnlyHint`? `McpToolAdapter.executionAttributes()` conservatively returns `DEFAULT_UNKNOWN` for all remote MCP tools regardless of remote annotations (AGENTS §10-C ⑩), so mutating and unannotated tools are blocked in `RunMode.EVAL` with `[DENIED:EVAL]`; `readOnlyHint` is used only by `mcp verify` to flag missing annotations as a contract violation.
+ - What if a caller passes another project's `datasetId`, `baselineEvalRunId`, or `evalRunId` to `/api/v1/eval/*`? `EvalApiController` enforces `AccessAuthorizer.requireAuthenticated`, `ProjectScopeRequestSupport.reconcile`, and `DefaultAccessAuthorizer.matchesProjectScope` returning `403`.
+ 
+ ## Requirements *(mandatory)*
+ 
+ ### Functional Requirements
+ 
+-- **FR-001**: System MUST add Maven module `qualityos-eval` (registered in root `pom.xml` `<modules>` & `<dependencyManagement>`, `qualityos-boot/pom.xml`, and `ArchitectureTest` `NON_CORE_MODULES` & `MODULE_PACKAGES`) depending on `qualityos-core` and `qualityos-workflow` ports only (`ArchitectureTest` enforces `core !-> eval`), extending existing 059 `com.qualityos.core.eval.*` without breaking `evals/suite-001/` or colliding with 059 `com.qualityos.core.eval.DefaultEvalRunner`.
++- **FR-001**: System MUST add Maven module `qualityos-eval` (registered in root `pom.xml` `<modules>` & `<dependencyManagement>`, `qualityos-boot/pom.xml`, and `ArchitectureTest` `NON_CORE_MODULES` & `MODULE_PACKAGES`) depending on `qualityos-core` ports only (`ArchitectureTest` enforces `core !-> eval`), extending existing 059 `com.qualityos.core.eval.*` without breaking `evals/suite-001/` or colliding with 059 `com.qualityos.core.eval.DefaultEvalRunner`.
+ - **FR-002**: System MUST persist `eval_datasets`, `eval_cases`, `eval_runs`, and `eval_case_results` via dual-track Flyway `V31__qa_eval_and_mcp_kit.sql` (PostgreSQL MUST use **`TIMESTAMPTZ`** for `created_at`, `started_at`, `finished_at`).
+ - **FR-003**: System MUST add `RunMode.EVAL` wired end-to-end across `EvalRuns.isEval(RunContext)`, `PreflightTestDelivery`, `AgentService.notifyMemoryExtraction`, `LlmMemoryExtractor.gate`, `DefaultLifecycleHookEngine` (treating `EVAL` identically to `PREFLIGHT`), `EvalToolGuard` (checking `ToolCatalog`/`ToolExecutionAttributes`: `!attrs.readOnly() || attrs.sideEffectClass() != SideEffectClass.READ_ONLY` -> `[DENIED:EVAL]`), and `McpToolAdapter.executionAttributes()`, enforcing zero outbound real notifications, zero implicit memory candidate writes, and blocked mutating built-in/MCP tools.
+ - **FR-004**: `QaEvalEngineImpl` MUST execute bounded concurrent batch runs (`qualityos.eval.concurrency`) against an Agent or Q07 Workflow, compute deterministic audit-backed metrics via `DeterministicEvalScorer` (checking `record.success() && "REAL".equals(record.executionMode())`), support optional rubric `LlmJudgeEvalScorer` validated against built-in `eval.judge_score.v1` schema (marking `JUDGE_ERROR` on failure), and evaluate baseline regression gates (`passRateDrop > 0.03` OR `forbiddenToolCount > 0` OR `avgTokenIncrease > 0.30` -> `GATE_FAILED`, `EvalExitCode.GATE_FAILED = 4`).
+ - **FR-005**: System MUST publish the 14-domain QA MCP Contract doc (`docs/requirements/qualityos/MCP-CONTRACT.md`, explicitly including `case`, `design`, `git`, `precision`, `perf`, `metrics`, and `env`) and implement `McpContractHarness` + CLI `qos-agent mcp verify --server <name> [--project ...] [--env ...] --output json` (pinned `McpVerifyExitCode`: `0=PASS, 1=FAIL, 2=INPUT_ERROR, 3=CONNECT_ERROR`) verifying `<domain>.<verb>_<noun>` naming, JSON Schema presence/validity, read/write hints, error code conventions, credential ref hygiene (`env:`/`config:`), and `ImageContent` MIME rules.
+-- **FR-006**: System MUST provide runnable config templates using exact `McpConfigLoader` keys (`servers:`, `project_id`, `target_env`, etc.) for `@playwright/mcp` and read-only GitHub MCP (`github/github-mcp-server`, `X-MCP-Readonly: true` / `repos,pull_requests,actions`) plus CODING `git.*` & `case.*` contract reference, and an automated integration fixture verifying `@playwright/mcp`-compatible discovery + Q04 screenshot + Q07 `UI-Explore-Gen` + Q03 structured output.
++- **FR-006**: System MUST provide runnable config templates using only exact `McpConfigLoader` keys (`servers:`, `project_id`, `target_env`, `env`, `credential_ref`, `auth_header`, `auth_scheme`, etc.) for `@playwright/mcp` (stdio `env:` / `config:` references resolved before spawn) and read-only GitHub MCP plus CODING `git.*` & `case.*` contract reference; templates MUST NOT advertise unsupported keys (`headers`, `X-MCP-Readonly`, `scopes`) which are enforced by token/gateway instead, and an automated fixture verifies MCP connection/tool discovery + contract + Q04 screenshot + Q07 `UI-Explore-Gen` + Q03 structured output.
+ - **FR-007**: `EvalApiController` MUST enforce `AccessAuthorizer.requireAuthenticated`, `ProjectScopeRequestSupport.reconcile`, cross-project `403` guards on `datasetId`/`baselineEvalRunId`/`evalRunId`, and `@SuppressFBWarnings("SPRING_ENDPOINT")`.
+ 
+ ### Key Entities
+-- 
+2.47.3
+
