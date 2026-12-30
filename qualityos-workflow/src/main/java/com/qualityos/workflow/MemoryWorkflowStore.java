@@ -87,6 +87,18 @@ public final class MemoryWorkflowStore implements WorkflowStore {
   }
 
   @Override
+  public List<WorkflowRun> listNonTerminalRuns() {
+    List<WorkflowRun> active = new ArrayList<>();
+    for (WorkflowRun run : runs.values()) {
+      if (!run.status().terminal()) {
+        active.add(run);
+      }
+    }
+    active.sort(Comparator.comparing(WorkflowRun::startedAt));
+    return List.copyOf(active);
+  }
+
+  @Override
   public void saveNodeExecution(WorkflowNodeExecution execution) {
     executions.put(execution.executionId(), execution);
   }

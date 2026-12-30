@@ -20,13 +20,28 @@ public final class SqlDdlParser {
   private static final String FOREIGN = "FOREIGN";
   private static final String KEY = "KEY";
   private static final String REFERENCES = "REFERENCES";
+  private static final String CONSTRAINT = "CONSTRAINT";
+  private static final String CLUSTERED = "CLUSTERED";
+  private static final String NONCLUSTERED = "NONCLUSTERED";
+  private static final String ASC = "ASC";
+  private static final String DESC = "DESC";
+  private static final String NULLS = "NULLS";
+  private static final String FIRST = "FIRST";
+  private static final String LAST = "LAST";
   private static final String OPEN = "(";
   private static final String CLOSE = ")";
   private static final String COMMA = ",";
+  private static final String DOT = ".";
   private static final int MIN_CREATE_WORDS = 3;
   private static final int TABLE_NAME_INDEX = 2;
+
+  /** {@code name . name} 三元组里从首段走到末段的偏移。 */
+  private static final int SCHEMA_STEP = 2;
+
   private static final int MIN_QUOTED_LENGTH = 2;
   private static final char NEWLINE = '\n';
+  private static final char BRACKET_OPEN = '[';
+  private static final char BRACKET_CLOSE = ']';
 
   public List<QaPreparedChunk> parse(String content) {
     if (content == null || content.isBlank()) {
@@ -85,7 +100,14 @@ public final class SqlDdlParser {
     if (index >= words.size()) {
       throw new KnowledgeException(KnowledgeErrorCode.INVALID_REQUEST, "CREATE TABLE 缺少表名");
     }
-    return unquote(words.get(index));
+    String name = unquote(words.get(index));
+    // 引号/方括号/反引号包住的 schema 前缀会被切成 name、"."、table 三段，这里补走最后一段。
+    if (DOT.equals(token(words, index + 1))
+        && !DOT.equals(token(words, index + SCHEMA_STEP))
+        && !token(words, index + SCHEMA_STEP).isEmpty()) {
+      name = unquote(token(words, index + SCHEMA_STEP));
+    }
+    return name;
   }
 
   private static List<String> primaryKeys(List<String> words) {
@@ -94,8 +116,12 @@ public final class SqlDdlParser {
       if (!keyword(words, index, PRIMARY) || !keyword(words, index + 1, KEY)) {
         continue;
       }
-      if (OPEN.equals(token(words, index + 2))) {
-        names.addAll(namesUntilClose(words, index + MIN_CREATE_WORDS));
+      int open = index + 2;
+      if (keyword(words, open, CLUSTERED) || keyword(words, open, NONCLUSTERED)) {
+        open++;
+      }
+      if (OPEN.equals(token(words, open))) {
+        names.addAll(namesUntilClose(words, open + 1));
       } else {
         addColumnKey(names, words, index);
       }
@@ -139,7 +165,24 @@ public final class SqlDdlParser {
   }
 
   private static boolean isColumnName(String name) {
-    return !name.isEmpty() && !OPEN.equals(name) && !CLOSE.equals(name) && !COMMA.equals(name);
+    return !name.isEmpty()
+        && !OPEN.equals(name)
+        && !CLOSE.equals(name)
+        && !COMMA.equals(name)
+        && !isKeyword(name)
+        && !isClauseWord(name);
+  }
+
+  /** 列级回退时这些词不是列名：约束名、索引修饰词和排序方向。 */
+  private static boolean isClauseWord(String name) {
+    return AsciiCase.same(name, CONSTRAINT)
+        || AsciiCase.same(name, CLUSTERED)
+        || AsciiCase.same(name, NONCLUSTERED)
+        || AsciiCase.same(name, ASC)
+        || AsciiCase.same(name, DESC)
+        || AsciiCase.same(name, NULLS)
+        || AsciiCase.same(name, FIRST)
+        || AsciiCase.same(name, LAST);
   }
 
   private static List<Map<String, Object>> foreignKeys(List<String> words) {
@@ -155,7 +198,7 @@ public final class SqlDdlParser {
       Map<String, Object> key = new LinkedHashMap<>();
       key.put("columns", namesUntilClose(words, index + MIN_CREATE_WORDS));
       if (keyword(words, close + 1, REFERENCES)) {
-        key.put("references", unquote(token(words, close + 2)));
+        key.put("references", referenceName(words, close + 2));
       }
       keys.add(key);
     }
@@ -169,12 +212,21 @@ public final class SqlDdlParser {
       if (CLOSE.equals(token)) {
         break;
       }
-      if (OPEN.equals(token) || COMMA.equals(token) || isKeyword(token)) {
+      if (OPEN.equals(token) || COMMA.equals(token) || isKeyword(token) || isClauseWord(token)) {
         continue;
       }
       names.add(unquote(token));
     }
     return names;
+  }
+
+  /** 外键引用表名：兼容 {@code "public"."orders"} / {@code [dbo].[orders]} 的引号 schema 前缀。 */
+  private static String referenceName(List<String> words, int index) {
+    String name = unquote(token(words, index));
+    if (DOT.equals(token(words, index + 1)) && !token(words, index + SCHEMA_STEP).isEmpty()) {
+      name = unquote(token(words, index + SCHEMA_STEP));
+    }
+    return name;
   }
 
   private static int indexOfClose(List<String> words, int openIndex) {
@@ -246,6 +298,10 @@ public final class SqlDdlParser {
         index = appendUntil(content, current, index, quotedEnd(content, index, currentChar));
         continue;
       }
+      if (currentChar == BRACKET_OPEN) {
+        index = appendUntil(content, current, index, bracketedEnd(content, index));
+        continue;
+      }
       if (currentChar == '(') {
         depth++;
       }
@@ -288,6 +344,12 @@ public final class SqlDdlParser {
         index = end;
         continue;
       }
+      if (current == BRACKET_OPEN) {
+        int end = bracketedEnd(sql, index);
+        words.add(sql.substring(index, end));
+        index = end;
+        continue;
+      }
       if (current == '(' || current == ')' || current == ',' || current == ';') {
         words.add(String.valueOf(current));
         index++;
@@ -314,6 +376,9 @@ public final class SqlDdlParser {
   }
 
   private static boolean quoted(String token) {
+    if (token.charAt(0) == BRACKET_OPEN) {
+      return token.charAt(token.length() - 1) == BRACKET_CLOSE;
+    }
     char quote = token.charAt(0);
     if (quote != token.charAt(token.length() - 1)) {
       return false;
@@ -346,6 +411,22 @@ public final class SqlDdlParser {
     while (index + 1 < text.length()) {
       if (text.charAt(index) == '*' && text.charAt(index + 1) == '/') {
         return index + 2;
+      }
+      index++;
+    }
+    return text.length();
+  }
+
+  /** SQL Server 方括号标识符：{@code [orders]}，转义写法是 {@code [ord]]ers]}。 */
+  private static int bracketedEnd(String text, int start) {
+    int index = start + 1;
+    while (index < text.length()) {
+      if (text.charAt(index) == BRACKET_CLOSE) {
+        if (index + 1 < text.length() && text.charAt(index + 1) == BRACKET_CLOSE) {
+          index += 2;
+          continue;
+        }
+        return index + 1;
       }
       index++;
     }

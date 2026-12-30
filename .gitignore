@@ -6,7 +6,8 @@ target/
 *.iml
 .vscode/
 
-# 运行时工作区
+# 运行时工作区（Q01 起默认 .qualityos/；.sableos/ 是更名前的工作区，保留以免旧目录被误提交）
+.qualityos/
 .sableos/
 
 # 本地工具目录

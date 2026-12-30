@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.qualityos.cli.QualityOsRuntime;
 import com.qualityos.core.project.ProjectContext;
+import com.qualityos.core.project.ProjectContextHolder;
 import com.qualityos.core.run.SingleRunError;
 import com.qualityos.core.workflow.WorkflowEngine;
 import com.qualityos.core.workflow.WorkflowNodeExecution;
@@ -161,7 +162,7 @@ public class WorkflowCommand implements Runnable {
           new WorkflowStartRequest(
               scope.projectId(), scope.env(), name.trim(), varsJson, null, null, null, false, null);
       WorkflowRunDetail detail;
-      try {
+      try (ProjectContextHolder.Scope ignored = ProjectContextHolder.open(scope)) {
         detail = runner.start(request);
       } catch (WorkflowNotFoundException ex) {
         return reject(ex.getMessage());

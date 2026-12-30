@@ -38,7 +38,23 @@ public final class DeterministicEvalScorer implements EvalScorer {
 
   public EvalCaseScore score(
       EvalCase evalCase, String childRunId, String outputJson, long durationMs) {
-    RunAuditSnapshot snapshot = read(childRunId);
+    return score(evalCase, List.of(), childRunId, outputJson, durationMs);
+  }
+
+  /**
+   * 按多份审计轨迹打分。
+   *
+   * <p>工作流目标的模型调用与工具调用落在各 Agent 节点子运行上，{@code childRunId} 只对应评测为这道题生成的标识， 只查它永远读到空轨迹：token 恒 0（平均
+   * token 门禁失效）、必调工具恒未命中、<b>禁调工具违规恒 0</b>。 这里把每份轨迹的令牌求和、工具行拼接后按同一套规则判定，结果与轨迹顺序无关。
+   */
+  @Override
+  public EvalCaseScore score(
+      EvalCase evalCase,
+      List<String> auditRunIds,
+      String childRunId,
+      String outputJson,
+      long durationMs) {
+    RunAuditSnapshot snapshot = readAll(auditRunIds, childRunId);
     List<String> reasons = new ArrayList<>();
     boolean schemaValid = schemaValid(evalCase, outputJson, reasons);
     int tokens = totalTokens(snapshot);
@@ -59,6 +75,35 @@ public final class DeterministicEvalScorer implements EvalScorer {
     double score = passed ? PASS_SCORE : FAIL_SCORE;
     return new EvalCaseScore(
         passed, score, schemaValid, requiredHit, forbidden, tokens, durationMs, reasons);
+  }
+
+  private RunAuditSnapshot readAll(List<String> auditRunIds, String childRunId) {
+    List<String> ids = new ArrayList<>();
+    if (childRunId != null && !childRunId.isBlank()) {
+      ids.add(childRunId);
+    }
+    if (auditRunIds != null) {
+      for (String id : auditRunIds) {
+        if (id != null && !id.isBlank() && !ids.contains(id)) {
+          ids.add(id);
+        }
+      }
+    }
+    if (ids.size() <= 1) {
+      return read(childRunId);
+    }
+    List<LlmCallAuditRecord> calls = new ArrayList<>();
+    List<ToolInvocationAuditRecord> tools = new ArrayList<>();
+    for (String id : ids) {
+      RunAuditSnapshot part = read(id);
+      if (part.llmCalls() != null) {
+        calls.addAll(part.llmCalls());
+      }
+      if (part.toolInvocations() != null) {
+        tools.addAll(part.toolInvocations());
+      }
+    }
+    return new RunAuditSnapshot(childRunId, calls, tools);
   }
 
   private RunAuditSnapshot read(String childRunId) {

@@ -32,7 +32,8 @@ import org.springframework.web.bind.annotation.RestController;
 @SuppressFBWarnings(
     value = "SPRING_ENDPOINT",
     justification =
-        "本组端点先过 AccessAuthorizer.requireAuthenticated，再按主体 permitsProject 与对象级项目范围拒绝越权；"
+        "本组端点先过 AccessAuthorizer（注册要求 requireAdmin，其余 requireAuthenticated），"
+            + "再按主体 permitsProject 与对象级项目范围拒绝越权；"
             + "SPRING_ENDPOINT 是无认证部署前提的通用提示，不适用于本控制器。")
 public class WorkflowApiController {
 
@@ -57,7 +58,7 @@ public class WorkflowApiController {
   @PostMapping("/api/v1/workflows")
   public ApiResponse<WorkflowDefinition> register(
       HttpServletRequest request, @RequestBody(required = false) WorkflowDocumentBody body) {
-    try (ProjectContextHolder.Scope ignored = authorize(request, body)) {
+    try (ProjectContextHolder.Scope ignored = authorize(request, body, true)) {
       if (body == null || body.document() == null || body.document().isBlank()) {
         throw new WorkflowValidationException("工作流定义不能为空");
       }
@@ -132,14 +133,30 @@ public class WorkflowApiController {
   @PostMapping("/api/v1/workflow-runs/{workflowRunId}/resume")
   public ApiResponse<WorkflowRunDetail> resume(
       HttpServletRequest request, @PathVariable String workflowRunId) {
-    try (ProjectContextHolder.Scope ignored = authorize(request, null)) {
-      requireVisible(engine.getRun(workflowRunId));
+    Principal principal = authorizer.requireAuthenticated(PrincipalContext.current());
+    WorkflowRunDetail current = engine.getRun(workflowRunId);
+    WorkflowRun run = current.run();
+    ProjectContext saved = ProjectContext.ofOrDefault(run.projectId(), run.env());
+    // 恢复必须以 Run 落库的作用域为准，不能沿用请求头或线程默认作用域，否则子运行与工具审计会落到错误项目。
+    try (ProjectContextHolder.Scope ignored = ProjectContextHolder.open(saved)) {
+      if (!principal.permitsProject(saved.projectId(), saved.env())) {
+        throw new ForbiddenException("无权访问项目 " + saved.projectId());
+      }
+      requireVisible(current);
       return ApiResponse.ok(visible(engine.resume(workflowRunId)));
     }
   }
 
   private ProjectContextHolder.Scope authorize(HttpServletRequest request, Scoped body) {
-    Principal principal = authorizer.requireAuthenticated(PrincipalContext.current());
+    return authorize(request, body, false);
+  }
+
+  private ProjectContextHolder.Scope authorize(
+      HttpServletRequest request, Scoped body, boolean requireAdmin) {
+    Principal principal =
+        requireAdmin
+            ? authorizer.requireAdmin(PrincipalContext.current())
+            : authorizer.requireAuthenticated(PrincipalContext.current());
     String projectId = body == null ? null : body.projectId();
     String env = body == null ? null : body.env();
     ProjectContextHolder.Scope scope =

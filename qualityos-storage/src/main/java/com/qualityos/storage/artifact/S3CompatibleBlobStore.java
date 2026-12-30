@@ -85,6 +85,9 @@ public final class S3CompatibleBlobStore implements ArtifactBlobStore {
 
   private static final char[] HEX = "0123456789abcdef".toCharArray();
 
+  /** query 分量的百分号编码要求大写十六进制（SigV4 UriEncode 明文规定）。 */
+  private static final char[] UPPER_HEX = "0123456789ABCDEF".toCharArray();
+
   private final String endpoint;
   private final String region;
   private final String bucket;
@@ -362,7 +365,14 @@ public final class S3CompatibleBlobStore implements ArtifactBlobStore {
     return encoded.toString();
   }
 
-  /** 查询串：按名再按值字典序，键值都做百分号编码。 */
+  /**
+   * 查询串：按名再按值字典序，键值都做百分号编码。
+   *
+   * <p><b>query 分量必须用 {@link #encodeQueryComponent} 而不是 {@link #encodePath}</b>：SigV4 的 {@code
+   * UriEncode} 规定「除 object key 之外，{@code /} 一律编码成 {@code %2F}」。{@code X-Amz-Credential} 的值是 {@code
+   * <accessKey>/<date>/<region>/s3/aws4_request}，属于 query 值而不是 object key——保留裸斜杠会让服务端复算的 canonical
+   * query 与客户端签名串不一致，真 S3 / MinIO 只回 {@code SignatureDoesNotMatch}（预签名下载链接永久 403）。
+   */
   static String canonicalQuery(Map<String, String> query) {
     if (query == null || query.isEmpty()) {
       return "";
@@ -375,9 +385,48 @@ public final class S3CompatibleBlobStore implements ArtifactBlobStore {
       if (built.length() > 0) {
         built.append('&');
       }
-      built.append(encodePath(entry.getKey())).append('=').append(encodePath(entry.getValue()));
+      built
+          .append(encodeQueryComponent(entry.getKey()))
+          .append('=')
+          .append(encodeQueryComponent(entry.getValue()));
     }
     return built.toString();
+  }
+
+  /**
+   * query 分量的 SigV4 {@code UriEncode}：与 {@link #encodePath} 的差别有两条——{@code /} 也要编码，十六进制用大写。
+   *
+   * <p>为什么不能复用 {@link #encodePath}：服务端（S3 / MinIO）会把收到的 query 解析成键值对再<b>重新编码</b>成 canonical
+   * query，因此 {@code X-Amz-Credential} 里的 {@code <accessKey>/<date>/<region>/s3/aws4_request}
+   * 在服务端一定是 {@code %2F} 形态。客户端若按裸斜杠签名，两边 canonical query 不同，只会回 {@code
+   * SignatureDoesNotMatch}。规范同时要求 编码后的十六进制大写（{@code "%1A"}），空格用 {@code %20} 而不是 {@code +}。
+   *
+   * @param value 待编码的 query 名或值
+   * @return 百分号编码后的串
+   */
+  static String encodeQueryComponent(String value) {
+    String raw = value == null ? "" : value;
+    StringBuilder encoded = new StringBuilder(raw.length() + 16);
+    for (byte rawByte : raw.getBytes(StandardCharsets.UTF_8)) {
+      int current = rawByte & 0xFF;
+      char ch = (char) current;
+      boolean unreserved =
+          (ch >= 'A' && ch <= 'Z')
+              || (ch >= 'a' && ch <= 'z')
+              || (ch >= '0' && ch <= '9')
+              || ch == '-'
+              || ch == '_'
+              || ch == '.'
+              || ch == '~';
+      if (unreserved) {
+        encoded.append(ch);
+      } else {
+        encoded.append('%');
+        encoded.append(UPPER_HEX[(current >> 4) & 0xF]);
+        encoded.append(UPPER_HEX[current & 0xF]);
+      }
+    }
+    return encoded.toString();
   }
 
   private static String canonicalHeaders(Map<String, String> headers) {

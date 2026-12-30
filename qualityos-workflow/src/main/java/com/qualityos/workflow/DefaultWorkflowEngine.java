@@ -10,6 +10,9 @@ import com.qualityos.core.profile.ProfileContext;
 import com.qualityos.core.project.ProjectContext;
 import com.qualityos.core.project.ProjectContextHolder;
 import com.qualityos.core.provider.ToolCallRequest;
+import com.qualityos.core.run.CancellationToken;
+import com.qualityos.core.run.RunContext;
+import com.qualityos.core.run.RunMode;
 import com.qualityos.core.run.RuntimeContextSnapshot;
 import com.qualityos.core.schema.OutputSchemaSpec;
 import com.qualityos.core.schema.QaSchemaCatalog;
@@ -18,6 +21,7 @@ import com.qualityos.core.schema.StructuredOutputValidator;
 import com.qualityos.core.security.Principal;
 import com.qualityos.core.security.PrincipalContext;
 import com.qualityos.core.tool.ToolExecutor;
+import com.qualityos.core.tool.ToolGrant;
 import com.qualityos.core.tool.ToolResult;
 import com.qualityos.core.trace.TraceContext;
 import com.qualityos.core.webhook.WebhookDelivery;
@@ -52,11 +56,16 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.FutureTask;
 import java.util.concurrent.Semaphore;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.locks.ReentrantLock;
@@ -69,6 +78,7 @@ public final class DefaultWorkflowEngine implements WorkflowEngine, AutoCloseabl
   private static final Logger LOG = LoggerFactory.getLogger(DefaultWorkflowEngine.class);
   private static final int MAX_WEBHOOK_ATTEMPTS = 5;
   private static final int DEFAULT_LIST_LIMIT = 50;
+  private static final long POLL_MS = 25L;
 
   private final WorkflowStore store;
   private final WorkflowDocuments documents;
@@ -86,6 +96,8 @@ public final class DefaultWorkflowEngine implements WorkflowEngine, AutoCloseabl
   private final ObjectMapper mapper = new ObjectMapper();
   private final QaSchemaCatalog schemas = QaSchemaCatalog.shared();
   private final ConcurrentHashMap<String, RunControl> controls = new ConcurrentHashMap<>();
+  private final Thread watchdog;
+  private volatile boolean open = true;
 
   @SuppressFBWarnings(
       value = "EI_EXPOSE_REP2",
@@ -112,20 +124,99 @@ public final class DefaultWorkflowEngine implements WorkflowEngine, AutoCloseabl
     this.webhookValidator = webhookValidator;
     this.clock = clock == null ? Clock.systemUTC() : clock;
     this.asyncPool = newVirtualPool();
+    reconcileOnStartup();
+    this.watchdog =
+        Thread.ofVirtual().name("qualityos-workflow-watchdog").start(this::watchdogLoop);
   }
 
   @Override
   public void close() {
+    open = false;
+    if (watchdog != null) {
+      watchdog.interrupt();
+    }
     for (RunControl control : controls.values()) {
+      control.stopped.set(true);
+      control.interruptWorkers();
       Future<?> task = control.asyncTask;
-      if (task != null) {
-        boolean cancelled = task.cancel(true);
-        if (cancelled) {
-          LOG.debug("workflow async task cancelled");
-        }
+      if (task != null && task.cancel(true)) {
+        LOG.debug("workflow async task cancelled");
       }
     }
     asyncPool.close();
+  }
+
+  /** 启动对账：把上次进程遗留的 PENDING/RUNNING 运行收敛为失败，允许后续 resume 续跑。 */
+  public int reconcileOnStartup() {
+    List<WorkflowRun> stale;
+    try {
+      stale = store.listNonTerminalRuns();
+    } catch (RuntimeException failure) {
+      LOG.warn("workflow startup reconcile scan failed: {}", safe(failure.getMessage()));
+      return 0;
+    }
+    int reconciled = 0;
+    for (WorkflowRun run : stale) {
+      if (run == null || run.status().terminal()) {
+        continue;
+      }
+      RunControl control = new RunControl();
+      control.stopped.set(true);
+      WorkflowRun done =
+          terminateRun(
+              run.workflowRunId(),
+              WorkflowStatus.FAILED,
+              "RESTART_INTERRUPTED",
+              run.outputJson(),
+              control,
+              WorkflowNodeStatus.FAILED,
+              "RESTART_INTERRUPTED",
+              false);
+      if (done != null && done.status() == WorkflowStatus.FAILED) {
+        reconciled = reconciled + 1;
+      }
+    }
+    if (reconciled > 0) {
+      LOG.info("workflow startup reconciled orphaned runs: count={}", reconciled);
+    }
+    return reconciled;
+  }
+
+  private void watchdogLoop() {
+    while (open) {
+      try {
+        Thread.sleep(POLL_MS);
+        sweepTimedOutRuns();
+      } catch (InterruptedException interrupted) {
+        Thread.currentThread().interrupt();
+        return;
+      } catch (RuntimeException failure) {
+        LOG.warn(
+            "workflow watchdog scan failed (continue next round): {}", safe(failure.getMessage()));
+      }
+    }
+  }
+
+  private void sweepTimedOutRuns() {
+    for (RunControl control : controls.values()) {
+      if (control.stopped.get()) {
+        continue;
+      }
+      WorkflowRun run;
+      try {
+        run = store.findRun(control.runId).orElse(null);
+      } catch (RuntimeException failure) {
+        LOG.debug("workflow watchdog run lookup failed: {}", safe(failure.getMessage()));
+        continue;
+      }
+      if (run == null || run.status().terminal()) {
+        control.stopped.set(true);
+        continue;
+      }
+      if (timedOut(run)) {
+        stopForTimeout(run.workflowRunId(), control);
+      }
+    }
   }
 
   @Override
@@ -186,7 +277,7 @@ public final class DefaultWorkflowEngine implements WorkflowEngine, AutoCloseabl
             now,
             null);
     store.saveRun(run);
-    RunControl control = control(runId);
+    RunControl control = freshControl(runId);
     if (request.async()) {
       RuntimeContextSnapshot snapshot = RuntimeContextSnapshot.capture();
       control.asyncTask = asyncPool.submit(snapshot.wrapRunnable(() -> drive(runId)));
@@ -218,17 +309,7 @@ public final class DefaultWorkflowEngine implements WorkflowEngine, AutoCloseabl
       return detail(workflowRunId);
     }
     RunControl control = control(workflowRunId);
-    control.cancelled.set(true);
-    List<String> children;
-    control.lock.lock();
-    try {
-      children = List.copyOf(control.active);
-    } finally {
-      control.lock.unlock();
-    }
-    for (String child : children) {
-      cancelChild(child);
-    }
+    stopForCancel(workflowRunId, control);
     return detail(workflowRunId);
   }
 
@@ -241,38 +322,48 @@ public final class DefaultWorkflowEngine implements WorkflowEngine, AutoCloseabl
     if (!run.status().terminal()) {
       throw new WorkflowValidationException("运行尚未结束，不能续跑");
     }
-    RunControl control = control(workflowRunId);
-    control.lock.lock();
-    try {
-      control.cancelled.set(false);
-      control.healArmed.set(false);
-      control.healIds.clear();
-      control.active.clear();
-    } finally {
-      control.lock.unlock();
+    RunControl previous = controls.remove(workflowRunId);
+    if (previous != null) {
+      previous.stopped.set(true);
+      previous.token.cancel(CancellationToken.Cause.USER_CANCELLED);
+      previous.interruptWorkers();
     }
-    int nextCount = run.resumeCount() + 1;
-    store.saveRun(
-        new WorkflowRun(
-            run.workflowRunId(),
-            run.workflowName(),
-            run.workflowVersion(),
-            run.projectId(),
-            run.env(),
-            run.traceId(),
-            WorkflowStatus.RUNNING,
-            null,
-            WorkflowVars.withResumeCount(run.varsJson(), nextCount),
-            run.outputJson(),
-            run.callbackUrl(),
-            run.maxTotalTokens(),
-            run.maxTimeoutSeconds(),
-            run.promptTokens(),
-            run.completionTokens(),
-            run.cacheReadTokens(),
-            nextCount,
-            run.startedAt(),
-            null));
+    boolean saved = false;
+    RunControl control = freshControl(workflowRunId);
+    control.stateLock.lock();
+    try {
+      WorkflowRun current = store.findRun(workflowRunId).orElse(run);
+      if (current.status().terminal()) {
+        int nextCount = current.resumeCount() + 1;
+        store.saveRun(
+            new WorkflowRun(
+                current.workflowRunId(),
+                current.workflowName(),
+                current.workflowVersion(),
+                current.projectId(),
+                current.env(),
+                current.traceId(),
+                WorkflowStatus.RUNNING,
+                null,
+                WorkflowVars.withResumeCount(current.varsJson(), nextCount),
+                current.outputJson(),
+                current.callbackUrl(),
+                current.maxTotalTokens(),
+                current.maxTimeoutSeconds(),
+                current.promptTokens(),
+                current.completionTokens(),
+                current.cacheReadTokens(),
+                nextCount,
+                current.startedAt(),
+                null));
+        saved = true;
+      }
+    } finally {
+      control.stateLock.unlock();
+    }
+    if (!saved) {
+      return detail(workflowRunId);
+    }
     drive(workflowRunId);
     return detail(workflowRunId);
   }
@@ -286,7 +377,12 @@ public final class DefaultWorkflowEngine implements WorkflowEngine, AutoCloseabl
    */
   private void drive(String runId) {
     RunControl control = control(runId);
+    if (control.stopped.get()) {
+      return;
+    }
+    control.attach(Thread.currentThread());
     try {
+      // PRD-Q02：作用域取自运行行；运行行缺失时保持未显式绑定（null），不伪造 default/local。
       WorkflowRun current = store.findRun(runId).orElse(null);
       try (ProjectContextHolder.Scope ignored =
           ProjectContextHolder.open(
@@ -296,11 +392,17 @@ public final class DefaultWorkflowEngine implements WorkflowEngine, AutoCloseabl
         walk(runId, control);
       }
     } catch (RuntimeException failure) {
+      if (control.stopped.get()) {
+        return;
+      }
       LOG.debug("workflow drive failed: {}", safe(failure.getMessage()));
       WorkflowRun run = store.findRun(runId).orElse(null);
       if (run != null && !run.status().terminal()) {
         finish(run, WorkflowStatus.FAILED, "运行失败", run.outputJson());
       }
+    } finally {
+      control.detach(Thread.currentThread());
+      Thread.interrupted();
     }
   }
 
@@ -314,14 +416,15 @@ public final class DefaultWorkflowEngine implements WorkflowEngine, AutoCloseabl
     String lastOutput = run.outputJson();
     while (cursor != null) {
       run = requireRun(runId);
+      if (control.stopped.get()) {
+        return;
+      }
       if (control.cancelled.get()) {
-        finish(run, WorkflowStatus.CANCELLED, "cancelled", lastOutput);
-        skipRemaining(definition, runId);
+        stopForCancel(runId, control);
         return;
       }
       if (timedOut(run)) {
-        finish(run, WorkflowStatus.TIMED_OUT, "timed out", lastOutput);
-        skipRemaining(definition, runId);
+        stopForTimeout(runId, control);
         return;
       }
       if (overBudget(run)) {
@@ -342,13 +445,16 @@ public final class DefaultWorkflowEngine implements WorkflowEngine, AutoCloseabl
       }
       WorkflowNodeSpec node = definition.node(cursor);
       Step step = execute(run, definition, node, outputs, control, skip);
+      if (control.stopped.get()) {
+        return;
+      }
       run = addTokens(requireRun(runId), step);
       if (step.outputJson() != null) {
         lastOutput = step.outputJson();
         outputs.put(node.id(), readTree(step.outputJson()));
       }
       run = withOutput(run, lastOutput);
-      store.saveRun(run);
+      persistRun(control, run);
       if (step.status() != WorkflowNodeStatus.SUCCEEDED) {
         finish(run, statusOf(step.status()), step.error(), lastOutput);
         skipRemaining(definition, runId);
@@ -386,15 +492,69 @@ public final class DefaultWorkflowEngine implements WorkflowEngine, AutoCloseabl
     if (skip.contains(node.id())) {
       return succeededReplay(node.id(), outputs);
     }
-    int attempt = attemptOf(run.workflowRunId(), node.id());
-    Instant started = clock.instant();
-    String executionId = ident("wfx");
+    WorkflowNodeExecution running = beginNode(control, run, node);
+    if (running == null) {
+      return new Step(WorkflowNodeStatus.CANCELLED, null, "cancelled", 0, 0, 0);
+    }
+    Instant started = running.startedAt();
+    try {
+      if (control.token.isCancelled()) {
+        return complete(
+            control,
+            running,
+            WorkflowNodeStatus.CANCELLED,
+            null,
+            cancelledReason(control),
+            0,
+            0,
+            0,
+            started);
+      }
+      if (node.type() == WorkflowNodeType.PARALLEL_BRANCH_NODE) {
+        return runParallel(run, definition, node, outputs, control, running, started, skip);
+      }
+      if (node.type() == WorkflowNodeType.CONDITION_GATE_NODE) {
+        JsonNode incoming = incoming(definition, node, outputs);
+        String json = writeJson(incoming);
+        return complete(
+            control, running, WorkflowNodeStatus.SUCCEEDED, json, null, 0, 0, 0, started);
+      }
+      if (node.type() == WorkflowNodeType.DETERMINISTIC_TOOL_NODE) {
+        return runTool(run, node, outputs, control, running, started);
+      }
+      return runAgent(run, node, outputs, control, running, started);
+    } catch (RuntimeException failure) {
+      if (control.stopped.get()) {
+        return new Step(WorkflowNodeStatus.CANCELLED, null, cancelledReason(control), 0, 0, 0);
+      }
+      LOG.debug("workflow node failed: {}", safe(failure.getMessage()));
+      return complete(
+          control,
+          running,
+          WorkflowNodeStatus.FAILED,
+          null,
+          safe(failure.getMessage()),
+          0,
+          0,
+          0,
+          started);
+    }
+  }
+
+  /**
+   * 落一条 {@code RUNNING} 行作为本次尝试的起点。
+   *
+   * <p>句柄已停止（取消 / 超时 / 已释放）时不再写行，返回 {@code null}，由调用方直接收敛为 {@code CANCELLED} ——避免为一次根本不会执行的尝试留下孤儿
+   * {@code RUNNING}。
+   */
+  private WorkflowNodeExecution beginNode(
+      RunControl control, WorkflowRun run, WorkflowNodeSpec node) {
     WorkflowNodeExecution running =
         execution(
-            executionId,
+            ident("wfx"),
             run,
             node,
-            attempt,
+            attemptOf(run.workflowRunId(), node.id()),
             WorkflowNodeStatus.RUNNING,
             null,
             null,
@@ -403,29 +563,17 @@ public final class DefaultWorkflowEngine implements WorkflowEngine, AutoCloseabl
             0,
             0,
             0,
-            started,
+            clock.instant(),
             null);
-    store.saveNodeExecution(running);
+    control.stateLock.lock();
     try {
-      if (control.cancelled.get()) {
-        return complete(running, WorkflowNodeStatus.CANCELLED, null, "cancelled", 0, 0, 0, started);
+      if (control.stopped.get()) {
+        return null;
       }
-      if (node.type() == WorkflowNodeType.PARALLEL_BRANCH_NODE) {
-        return runParallel(run, definition, node, outputs, control, running, started, skip);
-      }
-      if (node.type() == WorkflowNodeType.CONDITION_GATE_NODE) {
-        JsonNode incoming = incoming(definition, node, outputs);
-        String json = writeJson(incoming);
-        return complete(running, WorkflowNodeStatus.SUCCEEDED, json, null, 0, 0, 0, started);
-      }
-      if (node.type() == WorkflowNodeType.DETERMINISTIC_TOOL_NODE) {
-        return runTool(run, node, outputs, running, started);
-      }
-      return runAgent(run, node, outputs, control, running, started);
-    } catch (RuntimeException failure) {
-      LOG.debug("workflow node failed: {}", safe(failure.getMessage()));
-      return complete(
-          running, WorkflowNodeStatus.FAILED, null, safe(failure.getMessage()), 0, 0, 0, started);
+      store.saveNodeExecution(running);
+      return running;
+    } finally {
+      control.stateLock.unlock();
     }
   }
 
@@ -433,26 +581,82 @@ public final class DefaultWorkflowEngine implements WorkflowEngine, AutoCloseabl
       WorkflowRun run,
       WorkflowNodeSpec node,
       Map<String, JsonNode> outputs,
+      RunControl control,
       WorkflowNodeExecution running,
       Instant started) {
     if (toolExecutor == null) {
-      return complete(running, WorkflowNodeStatus.FAILED, null, "未装配工具执行器", 0, 0, 0, started);
+      return complete(
+          control, running, WorkflowNodeStatus.FAILED, null, "未装配工具执行器", 0, 0, 0, started);
+    }
+    if (node.toolName() == null || node.toolName().isBlank()) {
+      return complete(
+          control, running, WorkflowNodeStatus.FAILED, null, "工具节点缺少 toolName", 0, 0, 0, started);
+    }
+    if (control.token.isCancelled()) {
+      return stoppedStep(control, running);
     }
     JsonNode vars = readTree(WorkflowVars.userVars(run.varsJson()));
     String args = node.toolArgsJson() == null ? "{}" : node.toolArgsJson();
     String substituted = substitutor.applyText(args, outputs, vars);
+    ToolGrant grant = new ToolGrant(Set.of(node.toolName()), Set.of(), Set.of(), Set.of());
+    RunContext workflowContext = toolRunContext(run, control, grant);
+    Bounded<ToolResult> bounded =
+        callWithBounds(
+            run,
+            control,
+            "wf-tool-" + run.workflowRunId(),
+            () -> invokeTool(workflowContext, running, node, substituted, grant));
+    if (bounded.stopped() || control.stopped.get()) {
+      return stoppedStep(control, running);
+    }
+    return toolResultStep(control, node, running, bounded.value(), started);
+  }
+
+  private RunContext toolRunContext(WorkflowRun run, RunControl control, ToolGrant grant) {
+    RunContext workflowContext =
+        new RunContext(
+            run.workflowRunId(),
+            null,
+            "wf:" + run.workflowRunId(),
+            "workflow",
+            RunMode.NORMAL,
+            deadlineOf(run),
+            control.token,
+            null);
+    workflowContext.toolGrant(grant);
+    Principal principal = PrincipalContext.currentOrNull();
+    if (principal != null && principal.id() != null) {
+      workflowContext.ownerPrincipalId(principal.id());
+    }
+    return workflowContext;
+  }
+
+  private ToolResult invokeTool(
+      RunContext workflowContext,
+      WorkflowNodeExecution running,
+      WorkflowNodeSpec node,
+      String substituted,
+      ToolGrant grant) {
     Profile previous = ProfileContext.replace(null);
-    ToolResult result;
-    try {
-      result =
-          toolExecutor.execute(
-              "wf:" + run.workflowRunId(),
-              new ToolCallRequest(running.executionId(), node.toolName(), substituted));
+    try (RunContext.Scope ignored = RunContext.open(workflowContext)) {
+      return toolExecutor.execute(
+          "wf:" + workflowContext.runId(),
+          new ToolCallRequest(running.executionId(), node.toolName(), substituted),
+          grant);
     } finally {
       ProfileContext.restore(previous);
     }
+  }
+
+  private Step toolResultStep(
+      RunControl control,
+      WorkflowNodeSpec node,
+      WorkflowNodeExecution running,
+      ToolResult result,
+      Instant started) {
     if (result.success()) {
       return complete(
+          control,
           running,
           WorkflowNodeStatus.SUCCEEDED,
           writeJson(parseOrWrap(result.content())),
@@ -466,11 +670,19 @@ public final class DefaultWorkflowEngine implements WorkflowEngine, AutoCloseabl
       JsonNode captured = jsonAfterNewline(result.errorMessage());
       if (captured != null) {
         return complete(
-            running, WorkflowNodeStatus.SUCCEEDED, writeJson(captured), null, 0, 0, 0, started);
+            control,
+            running,
+            WorkflowNodeStatus.SUCCEEDED,
+            writeJson(captured),
+            null,
+            0,
+            0,
+            0,
+            started);
       }
     }
     return complete(
-        running, WorkflowNodeStatus.FAILED, null, result.errorMessage(), 0, 0, 0, started);
+        control, running, WorkflowNodeStatus.FAILED, null, result.errorMessage(), 0, 0, 0, started);
   }
 
   private Step runAgent(
@@ -481,32 +693,64 @@ public final class DefaultWorkflowEngine implements WorkflowEngine, AutoCloseabl
       WorkflowNodeExecution running,
       Instant started) {
     if (agents == null) {
-      return complete(running, WorkflowNodeStatus.FAILED, null, "未装配 Agent 调用器", 0, 0, 0, started);
+      return complete(
+          control, running, WorkflowNodeStatus.FAILED, null, "未装配 Agent 调用器", 0, 0, 0, started);
+    }
+    if (control.token.isCancelled()) {
+      return stoppedStep(control, running);
     }
     JsonNode vars = readTree(WorkflowVars.userVars(run.varsJson()));
     String template = node.promptTemplate() == null ? "" : node.promptTemplate();
     JsonNode rendered = substitutor.apply(TextNode.valueOf(template), outputs, vars);
     String prompt = rendered.isTextual() ? rendered.asText() : writeJson(rendered);
     AtomicReference<String> child = new AtomicReference<>();
-    WorkflowAgentOutcome outcome =
-        agents.invoke(
-            new WorkflowAgentCall(
-                run.workflowRunId(),
-                node.id(),
-                node.agentName(),
-                node.outputSchema(),
-                prompt,
-                run.traceId(),
-                run.projectId(),
-                run.env(),
-                control.cancelled::get,
-                id -> rememberChild(control, running, child, id)));
+    WorkflowAgentCall call = agentCall(run, node, prompt, control, running, child);
+    Bounded<WorkflowAgentOutcome> bounded =
+        callWithBounds(run, control, "wf-agent-" + run.workflowRunId(), () -> agents.invoke(call));
+    if (bounded.stopped() || control.stopped.get()) {
+      return stoppedStep(control, running);
+    }
+    return agentOutcomeStep(control, node, running, child, bounded.value(), started);
+  }
+
+  private WorkflowAgentCall agentCall(
+      WorkflowRun run,
+      WorkflowNodeSpec node,
+      String prompt,
+      RunControl control,
+      WorkflowNodeExecution running,
+      AtomicReference<String> child) {
+    return new WorkflowAgentCall(
+        run.workflowRunId(),
+        node.id(),
+        node.agentName(),
+        node.outputSchema(),
+        prompt,
+        run.traceId(),
+        run.projectId(),
+        run.env(),
+        control.token::isCancelled,
+        id -> rememberChild(control, running, child, id));
+  }
+
+  private Step agentOutcomeStep(
+      RunControl control,
+      WorkflowNodeSpec node,
+      WorkflowNodeExecution running,
+      AtomicReference<String> child,
+      WorkflowAgentOutcome outcome,
+      Instant started) {
     if (outcome.childRunId() != null) {
       rememberChild(control, running, child, outcome.childRunId());
     }
-    if (outcome.cancelled() || control.cancelled.get()) {
+    if (control.token.isCancelled()) {
+      return stoppedStep(control, running);
+    }
+    WorkflowNodeExecution bound = withChild(running, child.get());
+    if (outcome.cancelled()) {
       return complete(
-          withChild(running, child.get()),
+          control,
+          bound,
           WorkflowNodeStatus.CANCELLED,
           null,
           "cancelled",
@@ -517,7 +761,8 @@ public final class DefaultWorkflowEngine implements WorkflowEngine, AutoCloseabl
     }
     if (!outcome.success()) {
       return complete(
-          withChild(running, child.get()),
+          control,
+          bound,
           WorkflowNodeStatus.FAILED,
           null,
           outcome.errorMessage(),
@@ -530,7 +775,8 @@ public final class DefaultWorkflowEngine implements WorkflowEngine, AutoCloseabl
         validateOutput(node.outputSchema(), outcome.outputJson());
     if (!checked.valid()) {
       return complete(
-          withChild(running, child.get()),
+          control,
+          bound,
           WorkflowNodeStatus.FAILED,
           null,
           String.join("; ", checked.errors()),
@@ -540,7 +786,8 @@ public final class DefaultWorkflowEngine implements WorkflowEngine, AutoCloseabl
           started);
     }
     return complete(
-        withChild(running, child.get()),
+        control,
+        bound,
         WorkflowNodeStatus.SUCCEEDED,
         writeJson(checked.parsedJson()),
         null,
@@ -550,7 +797,6 @@ public final class DefaultWorkflowEngine implements WorkflowEngine, AutoCloseabl
         started);
   }
 
-  @SuppressWarnings("PMD.ThreadPoolCreationRule")
   private Step runParallel(
       WorkflowRun run,
       WorkflowDefinition definition,
@@ -559,6 +805,39 @@ public final class DefaultWorkflowEngine implements WorkflowEngine, AutoCloseabl
       RunControl control,
       WorkflowNodeExecution running,
       Instant started,
+      Set<String> skip) {
+    List<Step> steps;
+    try {
+      steps = executeBranches(run, definition, node, outputs, control, skip);
+    } catch (RuntimeException failure) {
+      if (control.stopped.get() || control.token.isCancelled()) {
+        return stoppedStep(control, running);
+      }
+      LOG.debug("parallel branch failed: {}", safe(failure.getMessage()));
+      return complete(
+          control,
+          running,
+          WorkflowNodeStatus.FAILED,
+          null,
+          safe(failure.getMessage()),
+          0,
+          0,
+          0,
+          started);
+    }
+    if (control.stopped.get() || control.token.isCancelled()) {
+      return stoppedStep(control, running);
+    }
+    return completeParallel(control, node, running, steps, started);
+  }
+
+  @SuppressWarnings("PMD.ThreadPoolCreationRule")
+  private List<Step> executeBranches(
+      WorkflowRun run,
+      WorkflowDefinition definition,
+      WorkflowNodeSpec node,
+      Map<String, JsonNode> outputs,
+      RunControl control,
       Set<String> skip) {
     int permits = node.maxParallelBranches();
     if (permits < 1) {
@@ -570,9 +849,8 @@ public final class DefaultWorkflowEngine implements WorkflowEngine, AutoCloseabl
     Semaphore semaphore = new Semaphore(permits);
     RuntimeContextSnapshot snapshot = RuntimeContextSnapshot.capture();
     ExecutorService pool = Executors.newVirtualThreadPerTaskExecutor();
-    List<Step> steps = new ArrayList<>();
+    List<Future<Step>> futures = new ArrayList<>();
     try {
-      List<Future<Step>> futures = new ArrayList<>();
       for (String branchId : node.branches()) {
         WorkflowNodeSpec branch = definition.node(branchId);
         futures.add(
@@ -580,28 +858,73 @@ public final class DefaultWorkflowEngine implements WorkflowEngine, AutoCloseabl
                 snapshot.wrapCallable(
                     () -> runBranch(run, definition, branch, outputs, control, skip, semaphore))));
       }
+      List<Step> steps = new ArrayList<>();
       for (Future<Step> future : futures) {
-        steps.add(future.get());
+        steps.add(awaitBranch(run, control, future));
+        if (control.stopped.get()) {
+          cancelFutures(futures);
+          return List.of();
+        }
       }
-    } catch (InterruptedException interrupted) {
-      Thread.currentThread().interrupt();
-      LOG.debug("parallel workflow interrupted");
-      return complete(running, WorkflowNodeStatus.CANCELLED, null, "cancelled", 0, 0, 0, started);
-    } catch (java.util.concurrent.ExecutionException failure) {
-      LOG.debug("parallel branch failed: {}", safe(failure.getMessage()));
-      return complete(
-          running, WorkflowNodeStatus.FAILED, null, safe(failure.getMessage()), 0, 0, 0, started);
+      return steps;
+    } catch (RuntimeException failure) {
+      cancelFutures(futures);
+      throw failure;
     } finally {
-      pool.close();
+      pool.shutdownNow();
     }
+  }
+
+  private Step runBranch(
+      WorkflowRun run,
+      WorkflowDefinition definition,
+      WorkflowNodeSpec branch,
+      Map<String, JsonNode> outputs,
+      RunControl control,
+      Set<String> skip,
+      Semaphore semaphore) {
+    control.attach(Thread.currentThread());
+    try {
+      if (skip.contains(branch.id())) {
+        return succeededReplay(branch.id(), outputs);
+      }
+      if (control.token.isCancelled()) {
+        return cancelledBranch(run, branch, control);
+      }
+      try {
+        semaphore.acquire();
+      } catch (InterruptedException interrupted) {
+        Thread.currentThread().interrupt();
+        return cancelledBranch(run, branch, control);
+      }
+      try {
+        if (control.token.isCancelled()) {
+          return cancelledBranch(run, branch, control);
+        }
+        return execute(run, definition, branch, outputs, control, skip);
+      } finally {
+        semaphore.release();
+      }
+    } finally {
+      control.detach(Thread.currentThread());
+    }
+  }
+
+  private Step succeededReplay(String nodeId, Map<String, JsonNode> outputs) {
+    return new Step(WorkflowNodeStatus.SUCCEEDED, writeJson(outputs.get(nodeId)), null, 0, 0, 0);
+  }
+
+  private Step completeParallel(
+      RunControl control,
+      WorkflowNodeSpec node,
+      WorkflowNodeExecution running,
+      List<Step> steps,
+      Instant started) {
     ObjectNode combined = mapper.createObjectNode();
     int prompt = 0;
     int completion = 0;
     int cache = 0;
     WorkflowNodeStatus status = WorkflowNodeStatus.SUCCEEDED;
-    if (control.cancelled.get()) {
-      status = WorkflowNodeStatus.CANCELLED;
-    }
     for (int index = 0; index < steps.size(); index++) {
       Step step = steps.get(index);
       combined.set(node.branches().get(index), readTree(step.outputJson()));
@@ -614,40 +937,134 @@ public final class DefaultWorkflowEngine implements WorkflowEngine, AutoCloseabl
     }
     String error = status == WorkflowNodeStatus.SUCCEEDED ? null : status.name();
     return complete(
-        running, status, writeJson(combined), error, prompt, completion, cache, started);
+        control, running, status, writeJson(combined), error, prompt, completion, cache, started);
   }
 
-  private Step runBranch(
-      WorkflowRun run,
-      WorkflowDefinition definition,
-      WorkflowNodeSpec branch,
-      Map<String, JsonNode> outputs,
-      RunControl control,
-      Set<String> skip,
-      Semaphore semaphore)
-      throws InterruptedException {
-    if (skip.contains(branch.id())) {
-      return succeededReplay(branch.id(), outputs);
-    }
-    if (control.cancelled.get()) {
-      return cancelledBranch(run, branch);
-    }
-    semaphore.acquire();
-    try {
-      if (control.cancelled.get()) {
-        return cancelledBranch(run, branch);
+  private Step awaitBranch(WorkflowRun run, RunControl control, Future<Step> future) {
+    while (true) {
+      if (control.stopped.get() || control.token.isCancelled()) {
+        future.cancel(true);
+        return stoppedStep(control, null);
       }
-      return execute(run, definition, branch, outputs, control, skip);
-    } finally {
-      semaphore.release();
+      if (timedOut(run)) {
+        stopForTimeout(run.workflowRunId(), control);
+        future.cancel(true);
+        return stoppedStep(control, null);
+      }
+      long remaining = remainingMillis(run);
+      long wait = remaining <= 0L ? 1L : Math.min(POLL_MS, remaining);
+      try {
+        return future.get(wait, TimeUnit.MILLISECONDS);
+      } catch (TimeoutException ignored) {
+        // 继续轮询取消与硬截止。
+      } catch (InterruptedException interrupted) {
+        Thread.currentThread().interrupt();
+        future.cancel(true);
+        return stoppedStep(control, null);
+      } catch (CancellationException cancelled) {
+        return stoppedStep(control, null);
+      } catch (ExecutionException failure) {
+        Throwable cause = failure.getCause();
+        if (cause instanceof RuntimeException runtime) {
+          throw runtime;
+        }
+        if (cause instanceof Error error) {
+          throw error;
+        }
+        throw new IllegalStateException("parallel branch failed", cause);
+      }
     }
   }
 
-  private Step succeededReplay(String nodeId, Map<String, JsonNode> outputs) {
-    return new Step(WorkflowNodeStatus.SUCCEEDED, writeJson(outputs.get(nodeId)), null, 0, 0, 0);
+  private static void cancelFutures(List<Future<Step>> futures) {
+    for (Future<Step> future : futures) {
+      future.cancel(true);
+    }
   }
 
-  private Step cancelledBranch(WorkflowRun run, WorkflowNodeSpec branch) {
+  private boolean timedOut(WorkflowRun run) {
+    Integer seconds = run.maxTimeoutSeconds();
+    if (seconds == null || seconds < 1) {
+      return false;
+    }
+    Instant deadline = run.startedAt().plusSeconds(seconds);
+    return clock.instant().isAfter(deadline);
+  }
+
+  private long remainingMillis(WorkflowRun run) {
+    Integer seconds = run.maxTimeoutSeconds();
+    if (seconds == null || seconds < 1) {
+      return Long.MAX_VALUE;
+    }
+    return java.time.Duration.between(clock.instant(), run.startedAt().plusSeconds(seconds))
+        .toMillis();
+  }
+
+  private Instant deadlineOf(WorkflowRun run) {
+    Integer seconds = run.maxTimeoutSeconds();
+    if (seconds == null || seconds < 1) {
+      return null;
+    }
+    return run.startedAt().plusSeconds(seconds);
+  }
+
+  private <T> Bounded<T> callWithBounds(
+      WorkflowRun run, RunControl control, String name, java.util.concurrent.Callable<T> body) {
+    RuntimeContextSnapshot snapshot = RuntimeContextSnapshot.capture();
+    FutureTask<T> task = new FutureTask<>(snapshot.wrapCallable(body));
+    Thread worker = Thread.ofVirtual().name(name).start(task);
+    control.attach(worker);
+    try {
+      while (true) {
+        if (control.stopped.get() || control.token.isCancelled()) {
+          task.cancel(true);
+          worker.interrupt();
+          return Bounded.stoppedResult();
+        }
+        if (timedOut(run)) {
+          stopForTimeout(run.workflowRunId(), control);
+          task.cancel(true);
+          worker.interrupt();
+          return Bounded.stoppedResult();
+        }
+        long remaining = remainingMillis(run);
+        long wait = remaining <= 0L ? 1L : Math.min(POLL_MS, remaining);
+        try {
+          return Bounded.done(task.get(wait, TimeUnit.MILLISECONDS));
+        } catch (TimeoutException ignored) {
+          // 继续轮询取消与硬截止。
+        } catch (InterruptedException interrupted) {
+          Thread.currentThread().interrupt();
+          task.cancel(true);
+          worker.interrupt();
+          return Bounded.stoppedResult();
+        } catch (CancellationException cancelled) {
+          return Bounded.stoppedResult();
+        } catch (ExecutionException failure) {
+          Throwable cause = failure.getCause();
+          if (cause instanceof RuntimeException runtime) {
+            throw runtime;
+          }
+          if (cause instanceof Error error) {
+            throw error;
+          }
+          throw new IllegalStateException("workflow node failed", cause);
+        }
+      }
+    } finally {
+      control.detach(worker);
+    }
+  }
+
+  private Step stoppedStep(RunControl control, WorkflowNodeExecution running) {
+    return new Step(WorkflowNodeStatus.CANCELLED, null, cancelledReason(control), 0, 0, 0);
+  }
+
+  private static String cancelledReason(RunControl control) {
+    return control.token.cause() == CancellationToken.Cause.TIMED_OUT ? "timed out" : "cancelled";
+  }
+
+  private Step cancelledBranch(WorkflowRun run, WorkflowNodeSpec branch, RunControl control) {
     Instant started = clock.instant();
     WorkflowNodeExecution row =
         execution(
@@ -659,14 +1076,24 @@ public final class DefaultWorkflowEngine implements WorkflowEngine, AutoCloseabl
             null,
             null,
             null,
-            "cancelled",
+            cancelledReason(control),
             0,
             0,
             0,
             started,
             clock.instant());
-    store.saveNodeExecution(row);
-    return new Step(WorkflowNodeStatus.CANCELLED, null, "cancelled", 0, 0, 0);
+    saveNode(control, row);
+    return new Step(WorkflowNodeStatus.CANCELLED, null, cancelledReason(control), 0, 0, 0);
+  }
+
+  private record Bounded<T>(T value, boolean stopped) {
+    private static <T> Bounded<T> done(T value) {
+      return new Bounded<>(value, false);
+    }
+
+    private static <T> Bounded<T> stoppedResult() {
+      return new Bounded<>(null, true);
+    }
   }
 
   private Route route(
@@ -785,36 +1212,217 @@ public final class DefaultWorkflowEngine implements WorkflowEngine, AutoCloseabl
       control.lock.unlock();
     }
     child.set(id);
-    store.saveNodeExecution(withChild(running, id));
+    if (control.stopped.get()) {
+      cancelChild(id);
+    }
+    saveNode(control, withChild(running, id));
   }
 
   private void finish(WorkflowRun run, WorkflowStatus status, String reason, String output) {
-    if (run.status().terminal()) {
+    RunControl control = control(run.workflowRunId());
+    // stopped 只在取消 / 超时 / 已释放句柄时置位；此时终态已由对应路径写过，不能再补一条。
+    if (control.stopped.get()) {
       return;
     }
-    WorkflowRun done =
-        new WorkflowRun(
-            run.workflowRunId(),
-            run.workflowName(),
-            run.workflowVersion(),
-            run.projectId(),
-            run.env(),
-            run.traceId(),
-            status,
-            clip(reason),
-            run.varsJson(),
-            output,
-            run.callbackUrl(),
-            run.maxTotalTokens(),
-            run.maxTimeoutSeconds(),
-            run.promptTokens(),
-            run.completionTokens(),
-            run.cacheReadTokens(),
-            run.resumeCount(),
-            run.startedAt(),
-            clock.instant());
-    store.saveRun(done);
+    WorkflowRun done;
+    control.stateLock.lock();
+    try {
+      if (control.stopped.get()) {
+        return;
+      }
+      WorkflowRun current = store.findRun(run.workflowRunId()).orElse(run);
+      // 存储已是终态说明别的路径先赢了（取消 / 超时 / 并发完成），本次零写入、零投递。
+      if (current.status().terminal()) {
+        return;
+      }
+      done = terminal(current, status, reason, output);
+      store.saveRun(done);
+    } finally {
+      control.stateLock.unlock();
+    }
+    releaseControl(control);
     enqueue(done);
+  }
+
+  private WorkflowRun terminal(
+      WorkflowRun run, WorkflowStatus status, String reason, String output) {
+    return new WorkflowRun(
+        run.workflowRunId(),
+        run.workflowName(),
+        run.workflowVersion(),
+        run.projectId(),
+        run.env(),
+        run.traceId(),
+        status,
+        clip(reason),
+        run.varsJson(),
+        output,
+        run.callbackUrl(),
+        run.maxTotalTokens(),
+        run.maxTimeoutSeconds(),
+        run.promptTokens(),
+        run.completionTokens(),
+        run.cacheReadTokens(),
+        run.resumeCount(),
+        run.startedAt(),
+        clock.instant());
+  }
+
+  private void persistRun(RunControl control, WorkflowRun run) {
+    control.stateLock.lock();
+    try {
+      if (control.stopped.get()) {
+        return;
+      }
+      WorkflowRun current = store.findRun(run.workflowRunId()).orElse(null);
+      if (current != null && current.status().terminal()) {
+        return;
+      }
+      store.saveRun(run);
+    } finally {
+      control.stateLock.unlock();
+    }
+  }
+
+  private void saveNode(RunControl control, WorkflowNodeExecution execution) {
+    control.stateLock.lock();
+    try {
+      if (control.stopped.get()) {
+        return;
+      }
+      store.saveNodeExecution(execution);
+    } finally {
+      control.stateLock.unlock();
+    }
+  }
+
+  private void stopForCancel(String runId, RunControl control) {
+    control.cancelled.set(true);
+    boolean first = !control.stopped.getAndSet(true);
+    if (first) {
+      control.token.cancel(CancellationToken.Cause.USER_CANCELLED);
+    }
+    control.interruptWorkers();
+    control.cancelAsync();
+    cancelActiveChildren(control);
+    terminateRun(
+        runId,
+        WorkflowStatus.CANCELLED,
+        "cancelled",
+        null,
+        control,
+        WorkflowNodeStatus.CANCELLED,
+        "cancelled",
+        true);
+  }
+
+  private void stopForTimeout(String runId, RunControl control) {
+    boolean first = !control.stopped.getAndSet(true);
+    if (first) {
+      control.token.cancel(CancellationToken.Cause.TIMED_OUT);
+    }
+    control.interruptWorkers();
+    control.cancelAsync();
+    cancelActiveChildren(control);
+    terminateRun(
+        runId,
+        WorkflowStatus.TIMED_OUT,
+        "timed out",
+        null,
+        control,
+        WorkflowNodeStatus.FAILED,
+        "timed out",
+        true);
+  }
+
+  private void cancelActiveChildren(RunControl control) {
+    List<String> children;
+    control.lock.lock();
+    try {
+      children = List.copyOf(control.active);
+    } finally {
+      control.lock.unlock();
+    }
+    for (String child : children) {
+      cancelChild(child);
+    }
+  }
+
+  private WorkflowRun terminateRun(
+      String runId,
+      WorkflowStatus status,
+      String reason,
+      String output,
+      RunControl control,
+      WorkflowNodeStatus nodeStatus,
+      String nodeError,
+      boolean skipRest) {
+    WorkflowRun done = null;
+    boolean terminal = false;
+    control.stateLock.lock();
+    try {
+      WorkflowRun current = store.findRun(runId).orElse(null);
+      if (current == null) {
+        // 没有运行行可收敛（存储异常 / 已被删除）：保持原语义，什么都不写。
+        return null;
+      }
+      markRunningNodes(runId, nodeStatus, nodeError);
+      terminal = current.status().terminal();
+      if (!terminal) {
+        done = terminal(current, status, reason, output == null ? current.outputJson() : output);
+        store.saveRun(done);
+      }
+    } finally {
+      control.stateLock.unlock();
+    }
+    // 句柄无论本次是否由我写入终态都要摘除：它已不再代表一个需要巡检的运行。
+    releaseControl(control);
+    if (done == null) {
+      // 已有别的路径写过终态：不得重复投递回调（H4 要求终态只回调一次）。
+      return terminal ? store.findRun(runId).orElse(null) : null;
+    }
+    if (skipRest) {
+      try {
+        skipRemaining(loadDefinition(done), runId);
+      } catch (RuntimeException failure) {
+        LOG.debug("workflow skip remaining failed: {}", safe(failure.getMessage()));
+      }
+    }
+    enqueue(done);
+    return done;
+  }
+
+  private void markRunningNodes(String runId, WorkflowNodeStatus status, String error) {
+    Instant now = clock.instant();
+    for (WorkflowNodeExecution execution : store.listNodeExecutions(runId)) {
+      if (execution.status() != WorkflowNodeStatus.RUNNING) {
+        continue;
+      }
+      long duration =
+          Math.max(
+              0L,
+              execution.startedAt() == null
+                  ? 0L
+                  : java.time.Duration.between(execution.startedAt(), now).toMillis());
+      store.saveNodeExecution(
+          new WorkflowNodeExecution(
+              execution.executionId(),
+              execution.workflowRunId(),
+              execution.nodeId(),
+              execution.nodeType(),
+              execution.attempt(),
+              status,
+              execution.childRunId(),
+              execution.inputJson(),
+              execution.outputJson(),
+              error,
+              execution.promptTokens(),
+              execution.completionTokens(),
+              execution.cacheReadTokens(),
+              duration,
+              execution.startedAt(),
+              now));
+    }
   }
 
   private void enqueue(WorkflowRun run) {
@@ -918,6 +1526,7 @@ public final class DefaultWorkflowEngine implements WorkflowEngine, AutoCloseabl
   }
 
   private Step complete(
+      RunControl control,
       WorkflowNodeExecution running,
       WorkflowNodeStatus status,
       String output,
@@ -928,24 +1537,38 @@ public final class DefaultWorkflowEngine implements WorkflowEngine, AutoCloseabl
       Instant started) {
     Instant finished = clock.instant();
     long duration = Math.max(0L, java.time.Duration.between(started, finished).toMillis());
-    store.saveNodeExecution(
-        execution(
-            running.executionId(),
-            running.workflowRunId(),
-            running.nodeId(),
-            running.nodeType(),
-            running.attempt(),
-            status,
-            running.childRunId(),
-            output,
-            error,
+    control.stateLock.lock();
+    try {
+      if (control.stopped.get()) {
+        return new Step(
+            WorkflowNodeStatus.CANCELLED,
+            null,
+            cancelledReason(control),
             prompt,
             completion,
-            cache,
-            duration,
-            started,
-            finished));
-    return new Step(status, output, error, prompt, completion, cache);
+            cache);
+      }
+      store.saveNodeExecution(
+          execution(
+              running.executionId(),
+              running.workflowRunId(),
+              running.nodeId(),
+              running.nodeType(),
+              running.attempt(),
+              status,
+              running.childRunId(),
+              output,
+              error,
+              prompt,
+              completion,
+              cache,
+              duration,
+              started,
+              finished));
+      return new Step(status, output, error, prompt, completion, cache);
+    } finally {
+      control.stateLock.unlock();
+    }
   }
 
   private WorkflowRun addTokens(WorkflowRun run, Step step) {
@@ -1091,15 +1714,6 @@ public final class DefaultWorkflowEngine implements WorkflowEngine, AutoCloseabl
     return count;
   }
 
-  private boolean timedOut(WorkflowRun run) {
-    Integer seconds = run.maxTimeoutSeconds();
-    if (seconds == null || seconds < 1) {
-      return false;
-    }
-    Instant deadline = run.startedAt().plusSeconds(seconds);
-    return clock.instant().isAfter(deadline);
-  }
-
   private boolean overBudget(WorkflowRun run) {
     Integer cap = run.maxTotalTokens();
     if (cap == null) {
@@ -1127,7 +1741,31 @@ public final class DefaultWorkflowEngine implements WorkflowEngine, AutoCloseabl
   }
 
   private RunControl control(String runId) {
-    return controls.computeIfAbsent(runId, key -> new RunControl());
+    return controls.computeIfAbsent(runId, RunControl::new);
+  }
+
+  private RunControl freshControl(String runId) {
+    RunControl control = new RunControl(runId);
+    controls.put(runId, control);
+    return control;
+  }
+
+  /**
+   * 终态运行不再需要内存控制句柄：从 {@code controls} 摘除，并停掉看门狗对它的巡检。
+   *
+   * <p>不摘除的话，每跑一次工作流就多留一个 {@link RunControl}，看门狗每 {@code POLL_MS} 还要为这些早已结束的运行回查一次存储
+   * ——内存与存储访问都随历史运行数无界增长（长跑进程的典型泄漏）。摘除只动「本进程这一份句柄」，不影响存储里的运行行： {@code cancel} / {@code resume}
+   * 之后按需重新创建，{@code resume} 也会显式换成新句柄。
+   *
+   * <p>只在确认运行已进入终态后调用，因此不会与仍在执行的驱动线程争用同一句柄；驱动线程后续的 {@code requireRun} / {@code store.saveRun}
+   * 都直接走存储，不再读内存句柄。
+   */
+  private void releaseControl(RunControl control) {
+    if (control == null || control.runId == null || control.runId.isBlank()) {
+      return;
+    }
+    control.stopped.set(true);
+    controls.remove(control.runId, control);
   }
 
   private void cancelChild(String child) {
@@ -1283,12 +1921,56 @@ public final class DefaultWorkflowEngine implements WorkflowEngine, AutoCloseabl
   }
 
   private static final class RunControl {
+    private final String runId;
     private final AtomicBoolean cancelled = new AtomicBoolean();
+    private final AtomicBoolean stopped = new AtomicBoolean();
     private final AtomicBoolean healArmed = new AtomicBoolean();
+    private final CancellationToken token = new CancellationToken();
     private final ReentrantLock lock = new ReentrantLock();
+    private final ReentrantLock stateLock = new ReentrantLock();
     private final List<String> active = new ArrayList<>();
     private final List<String> healIds = new ArrayList<>();
-    private Future<?> asyncTask;
+    private final Set<Thread> workers = ConcurrentHashMap.newKeySet();
+    private volatile Future<?> asyncTask;
+
+    private RunControl() {
+      this("");
+    }
+
+    private RunControl(String runId) {
+      this.runId = runId;
+    }
+
+    private void attach(Thread thread) {
+      if (thread != null) {
+        workers.add(thread);
+      }
+    }
+
+    private void detach(Thread thread) {
+      if (thread != null) {
+        workers.remove(thread);
+      }
+    }
+
+    private void interruptWorkers() {
+      Thread self = Thread.currentThread();
+      for (Thread worker : workers) {
+        if (worker != self) {
+          worker.interrupt();
+        }
+      }
+    }
+
+    private void cancelAsync() {
+      Future<?> task = asyncTask;
+      if (task != null) {
+        boolean cancelled = task.cancel(true);
+        if (cancelled) {
+          LOG.debug("workflow async task cancelled");
+        }
+      }
+    }
   }
 
   /** 续跑跳过已成功节点后的落点。{@code looped} 表示只剩重试环，不能把它收成成功。 */

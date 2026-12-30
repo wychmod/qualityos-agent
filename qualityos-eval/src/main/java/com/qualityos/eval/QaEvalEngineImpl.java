@@ -257,7 +257,9 @@ public final class QaEvalEngineImpl implements EvalEngine {
                   evalRunId));
       String output = execution == null ? "" : execution.outputJson();
       long duration = execution == null ? 0L : execution.durationMs();
-      EvalCaseScore score = scorer.score(evalCase, childRunId, output, duration);
+      // 工作流目标把模型调用落在各节点子运行上，必须把那份 runId 集合一并交给评分器。
+      List<String> auditRunIds = execution == null ? List.of() : execution.auditRunIds();
+      EvalCaseScore score = scorer.score(evalCase, auditRunIds, childRunId, output, duration);
       JudgeOutcome judged = judge == null ? JudgeOutcome.skipped() : judge.judge(evalCase, output);
       return toResult(evalRunId, evalCase, childRunId, score, judged);
     } catch (RuntimeException failure) {
