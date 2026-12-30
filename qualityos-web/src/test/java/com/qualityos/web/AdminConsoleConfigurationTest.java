@@ -63,6 +63,20 @@ class AdminConsoleConfigurationTest {
     mvc.perform(get("/admin/assets/missing-0000.js")).andExpect(status().isNotFound());
   }
 
+  @Test
+  @DisplayName("Q01：入库的 favicon 已更名，不再残留旧品牌 SableOS")
+  void faviconCarriesQualityOsBrand() throws Exception {
+    // 控制台静态产物是入库的快照，Q01 只重建了 bundle 却没改 public/favicon.svg；
+    // 浏览器标签页图标里的 <title> 仍是旧品牌，且源码与产物两份都会带出去。
+    mvc.perform(get("/admin/favicon.svg"))
+        .andExpect(status().isOk())
+        .andExpect(content().string(org.hamcrest.Matchers.containsString("QualityOS")))
+        .andExpect(
+            content()
+                .string(
+                    org.hamcrest.Matchers.not(org.hamcrest.Matchers.containsString("SableOS"))));
+  }
+
   @Configuration
   @EnableWebMvc
   @Import(AdminConsoleConfiguration.class)
