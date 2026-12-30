@@ -5,6 +5,7 @@ import com.qualityos.core.eval.EvalDatasetStore;
 import com.qualityos.core.eval.EvalEngine;
 import com.qualityos.core.eval.EvalRunStore;
 import com.qualityos.core.run.RunAuditReader;
+import com.qualityos.core.run.RunCoordinator;
 import com.qualityos.core.schema.QaSchemaCatalog;
 import com.qualityos.core.workflow.WorkflowEngine;
 import com.qualityos.eval.DeterministicEvalScorer;
@@ -32,7 +33,9 @@ public class QaEvalConfiguration {
       RunAuditReader audits,
       ObjectProvider<AgentService> agents,
       ObjectProvider<WorkflowEngine> workflows,
+      ObjectProvider<RunCoordinator> coordinators,
       ObjectProvider<LlmJudgeEvalScorer.JudgeModel> judges,
+      com.qualityos.boot.run.RunProperties runProperties,
       Environment environment) {
     int concurrency = environment.getProperty("qualityos.eval.concurrency", Integer.class, 1);
     QaSchemaCatalog schemas = QaSchemaCatalog.shared();
@@ -41,7 +44,8 @@ public class QaEvalConfiguration {
         runs,
         new DeterministicEvalScorer(audits, schemas),
         new LlmJudgeEvalScorer(schemas, judges.getIfAvailable()),
-        new SpringEvalCaseExecutor(agents, workflows),
+        new SpringEvalCaseExecutor(
+            agents, workflows, coordinators, runProperties.maxAsyncTimeoutSeconds()),
         concurrency);
   }
 }

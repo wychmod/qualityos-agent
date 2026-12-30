@@ -10,6 +10,7 @@ import com.qualityos.core.run.RunCoordinator;
 import com.qualityos.core.run.RunMode;
 import com.qualityos.core.run.RunRecord;
 import com.qualityos.core.run.RunStatus;
+import com.qualityos.core.run.RunStopReason;
 import com.qualityos.core.schema.OutputSchemaSpec;
 import com.qualityos.core.schema.QaSchemaCatalog;
 import com.qualityos.core.security.Principal;
@@ -19,6 +20,7 @@ import com.qualityos.workflow.WorkflowAgentCall;
 import com.qualityos.workflow.WorkflowAgentInvoker;
 import com.qualityos.workflow.WorkflowAgentOutcome;
 import edu.umd.cs.findbugs.annotations.SuppressFBWarnings;
+import java.time.Duration;
 import java.util.UUID;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -33,6 +35,9 @@ import org.springframework.stereotype.Component;
 public final class AgentNodeInvoker implements WorkflowAgentInvoker {
 
   private static final Logger LOG = LoggerFactory.getLogger(AgentNodeInvoker.class);
+
+  /** 工作流节点子运行的入口名。 */
+  private static final String WORKFLOW_ENTRY_POINT = "workflow";
 
   private final AgentService agents;
   private final RunCoordinator runs;
@@ -93,6 +98,9 @@ public final class AgentNodeInvoker implements WorkflowAgentInvoker {
         LOG.debug("workflow child run failed: {}", safe(failure.getMessage()));
         error = safe(failure.getMessage());
       }
+      if (error == null) {
+        completeUnfinishedChild(childId);
+      }
       if (error == null && isBlank(text)) {
         error = "Agent 没有返回文本";
       }
@@ -130,6 +138,30 @@ public final class AgentNodeInvoker implements WorkflowAgentInvoker {
     } catch (RuntimeException ignored) {
       LOG.debug("workflow child fail convergence failed: {}", safe(ignored.getMessage()));
     }
+  }
+
+  /**
+   * 节点正常返回却仍停在 {@code ACCEPTED}/{@code RUNNING} 时补一次自然收尾。
+   *
+   * <p>{@code AgentService} 在运行上下文存在时本会自己写终态，但 {@code markRunning} 返回 false 等分支会直接返回空串而不迁移终态；留着
+   * {@code RUNNING} 会被看门狗在截止时间后收成 {@code TIMED_OUT}——把「已经跑完的节点」记成超时。已终态（CANCELLED / TIMED_OUT /
+   * FAILED） 与交互挂起（{@code WAITING_INPUT}，等待恢复，不能在这里收尾）原样保留。
+   */
+  private void completeUnfinishedChild(String childId) {
+    RunRecord record = runs.find(childId).orElse(null);
+    if (record == null || !inFlight(record.status())) {
+      return;
+    }
+    try {
+      runs.complete(childId, RunStopReason.NATURAL);
+    } catch (RuntimeException ignored) {
+      LOG.debug("workflow child completion convergence failed: {}", safe(ignored.getMessage()));
+    }
+  }
+
+  /** 还在受理或运行中：既未终态，也未挂起等待人工输入。 */
+  private static boolean inFlight(RunStatus status) {
+    return status == RunStatus.ACCEPTED || status == RunStatus.RUNNING;
   }
 
   private boolean childStopped(String childId) {
@@ -173,16 +205,37 @@ public final class AgentNodeInvoker implements WorkflowAgentInvoker {
     return text == null || text.isBlank();
   }
 
-  private static RunCoordinator.Request request(WorkflowAgentCall call, String childId) {
+  /**
+   * 受理这次节点调用。
+   *
+   * <p>模式跟随调用方线程上的运行：评测批跑（{@code RunMode.EVAL}）与试跑（{@code PREFLIGHT}）里的 Agent 节点必须继承同一套隔离语义，不能退回
+   * {@code NORMAL}——否则节点内的记忆提取与外发 Hook 照常触发，评测/试跑的「零副作用」边界被打破。
+   *
+   * <p>截止时间取调用方运行的剩余预算，而不是新建一个 60 秒默认窗口：Q05 已明确取消同步时代的 60 秒上限，工作流节点的时长由工作流自己的 {@code
+   * maxTimeoutSeconds} 约束；这里另起默认窗口会把长节点的收尾写成 {@code TIMED_OUT}。调用方没有评测运行预算时退回协调器默认值。
+   */
+  private RunCoordinator.Request request(WorkflowAgentCall call, String childId) {
+    RunContext caller = RunContext.current();
+    RunMode mode = caller == null || caller.mode() == null ? RunMode.NORMAL : caller.mode();
     return new RunCoordinator.Request(
         childId,
         call.agentName(),
-        "workflow",
-        RunMode.NORMAL,
+        WORKFLOW_ENTRY_POINT,
+        mode,
         userId(),
         call.traceId(),
-        null,
+        remainingBudget(caller),
         call.workflowRunId());
+  }
+
+  /** 调用方运行的剩余预算；无调用方运行或未设截止时间时返回 null，由协调器套默认值。 */
+  private Duration remainingBudget(RunContext caller) {
+    RunMode mode = caller == null ? null : caller.mode();
+    if (caller == null || caller.deadlineAt() == null || mode != RunMode.EVAL) {
+      return null;
+    }
+    Duration left = Duration.between(runs.clock().instant(), caller.deadlineAt());
+    return left.isNegative() || left.isZero() ? Duration.ofSeconds(1) : left;
   }
 
   private static String userId() {
