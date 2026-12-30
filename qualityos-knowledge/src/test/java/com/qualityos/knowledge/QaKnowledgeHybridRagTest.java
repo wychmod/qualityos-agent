@@ -39,6 +39,7 @@ class QaKnowledgeHybridRagTest {
   private static final String ORDER = "order";
   private static final String POLICY = "policy";
   private static final String PAYFAIL = "payfail";
+  private static final String TAGPROBE = "tagprobe";
   private static final String DEFECT_KEY = "defect/pay.yaml";
   private static final String REFUND_KEY = "prd/refund.md";
   private static final String CHECKOUT_KEY = "prd/checkout.md";
@@ -128,6 +129,52 @@ class QaKnowledgeHybridRagTest {
           service.search(new QaKnowledgeSearchRequest("15 days", null, null, null, 5));
       assertThat(empty.hits()).isEmpty();
     }
+  }
+
+  @Test
+  @DisplayName("TC-Q08-02 tag 过滤只匹配 tags 数组，不误命中 version/sourceKey 的值")
+  void tagFilterMatchesTagsOnly() {
+    CountingEmbedding embeddings = new CountingEmbedding(new MockEmbeddingProvider());
+    QaKnowledgeServiceImpl service = service(embeddings);
+    try (ProjectContextHolder.Scope ignored = open(TAGPROBE)) {
+      service.ingest(
+          new QaDocumentIngestRequest(
+              "tag/doc.md",
+              QaDocType.PRD_MARKDOWN,
+              "1",
+              List.of("billing"),
+              "# Billing\n\ninvoice widget alpha"));
+
+      assertThat(searchTagged(service, "billing").hits()).hasSize(1);
+      assertThat(searchTagged(service, "nope").hits()).isEmpty();
+      // metadata_json 同时存了 version="1" 与 sourceKey="tag/doc.md"；它们不是标签，不能当标签命中。
+      assertThat(searchTagged(service, "1").hits()).isEmpty();
+      assertThat(searchTagged(service, "tag/doc.md").hits()).isEmpty();
+      // 标签必须整元素相等：bill 是 billing 的前缀，不能命中。
+      assertThat(searchTagged(service, "bill").hits()).isEmpty();
+
+      // 多标签文档的中间元素也要能命中（前面是逗号、后面是逗号）。
+      service.ingest(
+          new QaDocumentIngestRequest(
+              "tag/multi.md",
+              QaDocType.PRD_MARKDOWN,
+              "1",
+              List.of("alpha", "billing", "zeta"),
+              "# Multi\n\ninvoice widget beta"));
+      assertThat(searchTagged(service, "alpha").hits())
+          .extracting(QaKnowledgeHit::sourceKey)
+          .containsExactly("tag/multi.md");
+      assertThat(searchTagged(service, "billing").hits())
+          .extracting(QaKnowledgeHit::sourceKey)
+          .containsExactlyInAnyOrder("tag/doc.md", "tag/multi.md");
+      assertThat(searchTagged(service, "zeta").hits())
+          .extracting(QaKnowledgeHit::sourceKey)
+          .containsExactly("tag/multi.md");
+    }
+  }
+
+  private static QaKnowledgeSearchResult searchTagged(QaKnowledgeServiceImpl service, String tag) {
+    return service.search(new QaKnowledgeSearchRequest("invoice", null, null, tag, 5));
   }
 
   @Test
