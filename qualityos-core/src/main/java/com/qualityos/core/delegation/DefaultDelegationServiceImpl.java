@@ -927,7 +927,13 @@ public final class DefaultDelegationServiceImpl
     while (true) {
       RunRecord record = runCoordinator.find(childRunId).orElse(null);
       boolean terminal = record == null || record.status().isTerminal();
-      boolean childWaiting = !terminal && runCoordinator.isWaiting(childRunId);
+      // 判断子等待与取 waitingRequestId 必须读同一份 record 快照，不能混用内存 isWaiting()：
+      // markWaiting 先在锁内置内存 waiting=true、解锁后才落库 waiting_request_id。在「内存已 true、库里仍 null」
+      // 的窗口里用 null requestId 调父恢复，会让 JPA 的 `waiting_request_id = null` 恒不命中（父内存 RUNNING、库卡
+      // WAITING_INPUT），
+      // 或在宽松比较下用 null 绑定把父错误恢复。
+      String requestIdInRecord = record == null ? null : record.waitingRequestId();
+      boolean childWaiting = !terminal && requestIdInRecord != null;
       Instant now = clock.instant();
       if (!terminal && !childWaiting) {
         childActiveMs += Math.max(0L, now.toEpochMilli() - last.toEpochMilli());
@@ -935,7 +941,7 @@ public final class DefaultDelegationServiceImpl
       last = now;
       link.activeMs().set(childActiveMs);
       if (childWaiting && !parentWaiting) {
-        waitingRequestId = record.waitingRequestId();
+        waitingRequestId = requestIdInRecord;
         onChildWaiting(childRunId, waitingRequestId);
         parentWaiting = true;
       } else if (!childWaiting && parentWaiting) {
