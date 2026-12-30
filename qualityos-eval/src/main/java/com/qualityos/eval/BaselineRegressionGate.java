@@ -12,6 +12,15 @@ public final class BaselineRegressionGate {
 
   static final double TOKEN_INCREASE_LIMIT = 0.30;
 
+  /**
+   * 浮点比较容差。
+   *
+   * <p>阈值是「<b>超过</b> 3% / 30%」，恰好等于阈值不算退化。但通过率是 {@code passed/total} 的 double 商， {@code 1.0 - 0.97}
+   * 得 {@code 0.030000000000000027}、{@code 1000→1300} 的比值同理，直接 {@code >} 会把
+   * 合规的整值用例判成退化。容差只吸收这类二进制表示误差，量级远小于任何真实退化。
+   */
+  private static final double EPSILON = 1e-9;
+
   public GateDecision evaluate(EvalRun baseline, EvalRun current) {
     List<String> reasons = new ArrayList<>();
     if (current.forbiddenToolCount() > 0) {
@@ -36,13 +45,13 @@ public final class BaselineRegressionGate {
   }
 
   private static boolean dropExceeds(double drop) {
-    return drop > PASS_RATE_DROP_LIMIT;
+    return drop > PASS_RATE_DROP_LIMIT + EPSILON;
   }
 
   private static boolean tokensIncreased(double baseline, double current) {
     if (positive(baseline)) {
       double increase = (current - baseline) / baseline;
-      return increase > TOKEN_INCREASE_LIMIT;
+      return increase > TOKEN_INCREASE_LIMIT + EPSILON;
     }
     return false;
   }
