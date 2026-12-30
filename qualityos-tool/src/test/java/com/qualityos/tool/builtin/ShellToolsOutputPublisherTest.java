@@ -196,6 +196,35 @@ class ShellToolsOutputPublisherTest {
     assertThat(json.path("stderr").asText()).contains("tail-stderr");
   }
 
+  @Test
+  @DisplayName("US4 两路发布交错：textsOf 不会把 stderr 的文本串到 stdout 名下（回归）")
+  void interleavedPublishesDoNotSwapStreams() throws Exception {
+    // 契约允许两路 pump 并发发布（各自 drain 线程收尾时调 publish）。这里用一个确定性的「一半」钩子把
+    // 「已写入 streams、尚未写入 chunks」的中间态暴露出来：钩子内另一路发布同一条记录。
+    // 修复前四个独立列表会出现 streams=[OUT,ERR] 而 chunks 按另一顺序落位，textsOf 遂串数据。
+    RecordingPublisher publisher = new RecordingPublisher(2);
+    publisher.onPublishHalfApplied(
+        () -> publisher.publish(ToolOutputStream.STDERR, 1L, "tail-stderr", false));
+
+    publisher.publish(ToolOutputStream.STDOUT, 1L, "tail-stdout", false);
+
+    // 真相是「流 → 文本」的配对，不是各自独立的列表下标。
+    assertThat(publisher.textsOf(ToolOutputStream.STDOUT))
+        .as("stdout 名下不得出现 stderr 的文本")
+        .containsExactly("tail-stdout");
+    assertThat(publisher.textsOf(ToolOutputStream.STDERR))
+        .as("stderr 名下不得出现 stdout 的文本")
+        .containsExactly("tail-stderr");
+    // 两路各一次，且没有因为下标错位丢事件。
+    assertThat(publisher.countOf(ToolOutputStream.STDOUT)).isEqualTo(1);
+    assertThat(publisher.countOf(ToolOutputStream.STDERR)).isEqualTo(1);
+    assertThat(publisher.seqsOf(ToolOutputStream.STDOUT)).containsExactly(1L);
+    assertThat(publisher.seqsOf(ToolOutputStream.STDERR)).containsExactly(1L);
+    assertThat(publisher.truncatedFlags()).hasSize(2);
+    assertThat(publisher.publishedBytes())
+        .isEqualTo("tail-stdout".length() + "tail-stderr".length());
+  }
+
   // ---------- US5：无发布口时零行为变化 ----------
 
   @Test
@@ -324,18 +353,26 @@ class ShellToolsOutputPublisherTest {
     return count;
   }
 
-  /** 记录发布内容的测试替身；可选 latch 用于「首段已发布」的时序断言。 */
+  /**
+   * 记录发布内容的测试替身；可选 latch 用于「首段已发布」的时序断言。
+   *
+   * <p><b>一条发布 = 一条记录</b>：{@code streams} / {@code seqs} / {@code chunks} / {@code truncated} 曾各自是
+   * 一个 {@code CopyOnWriteArrayList}、按 {@code add} 顺序隐含配对。但契约允许 stdout 与 stderr 两路 pump 在各自 drain
+   * 线程收尾时并发调用 {@link #publish}，四条独立列表就会出现「字段来自不同记录」的错位， {@link #textsOf} 遂把 stderr 的文本挂到 stdout
+   * 名下（CI 上 {@code newlineLessTailsArePublishedExactlyOnce}
+   * 的偶发失败即此）。改为单列表存不可变记录后，配对是结构性的，不再依赖跨列表下标对齐。
+   */
   static class RecordingPublisher implements ToolOutputPublisher {
 
-    private final List<ToolOutputStream> streams = new CopyOnWriteArrayList<>();
-    private final List<Long> seqs = new CopyOnWriteArrayList<>();
-    private final List<String> chunks = new CopyOnWriteArrayList<>();
-    private final List<Boolean> truncated = new CopyOnWriteArrayList<>();
+    private record Event(ToolOutputStream stream, long seq, String text, boolean truncated) {}
+
+    private final List<Event> events = new CopyOnWriteArrayList<>();
     private final CountDownLatch latch;
     private final AtomicReference<Runnable> onFirst = new AtomicReference<>();
     private final AtomicBoolean firstDone = new AtomicBoolean();
     private final AtomicBoolean gateOpened = new AtomicBoolean();
     private final AtomicReference<Long> firstPublishedAt = new AtomicReference<>();
+    private final AtomicReference<Runnable> onHalfApplied = new AtomicReference<>();
 
     RecordingPublisher(int expected) {
       this.latch = new CountDownLatch(1);
@@ -345,12 +382,23 @@ class ShellToolsOutputPublisherTest {
       this.onFirst.set(action);
     }
 
+    /**
+     * 一次性钩子：在一条记录入库前触发，模拟「另一路发布插进来」的交错。
+     *
+     * <p>修复前四个独立列表正是在这个窗口里错位；修复后记录是整体写入，钩子照常触发也不会串数据——因此 这条钩子既是回归测试的交错源，也证明配对不再依赖写入的中间态。
+     */
+    void onPublishHalfApplied(Runnable action) {
+      this.onHalfApplied.compareAndSet(null, action);
+    }
+
     @Override
     public void publish(ToolOutputStream stream, long seq, String text, boolean isTruncated) {
-      streams.add(stream);
-      seqs.add(seq);
-      chunks.add(text);
-      truncated.add(isTruncated);
+      Runnable half = onHalfApplied.getAndSet(null);
+      if (half != null) {
+        half.run();
+      }
+      // 单条记录整体入表：流、序号、文本、截断标记要么全在，要么全不在。
+      events.add(new Event(stream, seq, text, isTruncated));
       firstPublishedAt.compareAndSet(null, System.nanoTime());
       if (firstDone.compareAndSet(false, true)) {
         Runnable action = onFirst.get();
@@ -371,22 +419,26 @@ class ShellToolsOutputPublisherTest {
     }
 
     List<String> chunks() {
-      return chunks;
+      return texts();
     }
 
     List<String> texts() {
-      return chunks;
+      List<String> all = new java.util.ArrayList<>();
+      for (Event event : events) {
+        all.add(event.text());
+      }
+      return all;
     }
 
     ToolOutputStream streamOf(int index) {
-      return streams.get(index);
+      return snapshot().get(index).stream();
     }
 
     List<String> textsOf(ToolOutputStream stream) {
       List<String> matched = new java.util.ArrayList<>();
-      for (int i = 0; i < streams.size(); i++) {
-        if (streams.get(i) == stream) {
-          matched.add(chunks.get(i));
+      for (Event event : snapshot()) {
+        if (event.stream() == stream) {
+          matched.add(event.text());
         }
       }
       return matched;
@@ -394,28 +446,37 @@ class ShellToolsOutputPublisherTest {
 
     List<Long> seqsOf(ToolOutputStream stream) {
       List<Long> matched = new java.util.ArrayList<>();
-      for (int i = 0; i < streams.size(); i++) {
-        if (streams.get(i) == stream) {
-          matched.add(seqs.get(i));
+      for (Event event : snapshot()) {
+        if (event.stream() == stream) {
+          matched.add(event.seq());
         }
       }
       return matched;
     }
 
     long countOf(ToolOutputStream stream) {
-      return streams.stream().filter(s -> s == stream).count();
+      return snapshot().stream().filter(event -> event.stream() == stream).count();
     }
 
     long publishedBytes() {
       long total = 0;
-      for (String text : chunks) {
-        total += text.getBytes(java.nio.charset.StandardCharsets.UTF_8).length;
+      for (Event event : snapshot()) {
+        total += event.text().getBytes(java.nio.charset.StandardCharsets.UTF_8).length;
       }
       return total;
     }
 
     List<Boolean> truncatedFlags() {
-      return truncated;
+      List<Boolean> flags = new java.util.ArrayList<>();
+      for (Event event : snapshot()) {
+        flags.add(event.truncated());
+      }
+      return flags;
+    }
+
+    /** 一次读侧断言只锚定同一份快照，避免校验期间被后续发布改动。 */
+    private List<Event> snapshot() {
+      return new java.util.ArrayList<>(events);
     }
   }
 
