@@ -1,0 +1,14 @@
+servers:
+  - name: playwright
+    transport: stdio
+    command: npx @playwright/mcp@latest
+    env:
+      PLAYWRIGHT_BROWSERS_PATH: env:PLAYWRIGHT_BROWSERS_PATH
+    credential_ref: env:PLAYWRIGHT_TOKEN
+    auth_header: Authorization
+    auth_scheme: Bearer
+    enabled: true
+    connect_timeout_ms: 10000
+    read_timeout_ms: 30000
+    project_id: default
+    target_env: local

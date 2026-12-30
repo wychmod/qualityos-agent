@@ -1,30 +1,43 @@
 package com.qualityos.cli.command;
 
+import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.qualityos.cli.QualityOsRuntime;
 import com.qualityos.cli.eval.EvalJsonCodec;
 import com.qualityos.cli.eval.EvalTextReporter;
 import com.qualityos.core.eval.EvalComparator;
 import com.qualityos.core.eval.EvalComparison;
+import com.qualityos.core.eval.EvalEngine;
 import com.qualityos.core.eval.EvalExitCode;
+import com.qualityos.core.eval.EvalGateStatus;
+import com.qualityos.core.eval.EvalNotFoundException;
+import com.qualityos.core.eval.EvalRun;
+import com.qualityos.core.eval.EvalRunDetail;
 import com.qualityos.core.eval.EvalRunPlan;
 import com.qualityos.core.eval.EvalRunner;
+import com.qualityos.core.eval.EvalStartRequest;
 import com.qualityos.core.eval.EvalSuite;
 import com.qualityos.core.eval.EvalSuiteException;
 import com.qualityos.core.eval.EvalSuiteLoader;
+import com.qualityos.core.project.ProjectContext;
+import com.qualityos.core.run.SingleRunError;
 import java.io.IOException;
 import java.io.PrintStream;
+import java.io.PrintWriter;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Instant;
+import java.util.List;
 import java.util.concurrent.Callable;
 import org.springframework.boot.Banner;
 import org.springframework.boot.WebApplicationType;
 import org.springframework.boot.builder.SpringApplicationBuilder;
 import org.springframework.context.ConfigurableApplicationContext;
 import picocli.CommandLine.Command;
+import picocli.CommandLine.Model.CommandSpec;
 import picocli.CommandLine.Option;
+import picocli.CommandLine.Spec;
 
 /**
  * {@code qos-agent eval}：跑一遍固定题库并与基准报告对照（059 FR-017 / FR-018）。
@@ -35,7 +48,11 @@ import picocli.CommandLine.Option;
  * <p><b>退出码自成一套</b>：全部通过 {@code 0}；有判定失败 {@code 1}；有环境故障 {@code 2}；参数/题库错误 {@code 3}。 详见 {@link
  * EvalExitCode} 与 spec 的 Clarifications——{@code 2} 与 {@code qos-agent run} 的「输入不合法」不是同一含义。
  */
-@Command(name = "eval", description = "执行固定题库评测并与基准报告对照", mixinStandardHelpOptions = true)
+@Command(
+    name = "eval",
+    description = "执行固定题库评测并与基准报告对照",
+    mixinStandardHelpOptions = true,
+    subcommands = {EvalCommand.Run.class})
 public class EvalCommand implements Callable<Integer> {
 
   /** 与 {@code RunCommand}/{@code SingleRunOutputWriter} 共用的日志方向开关：stdout 只承载机器可读报告。 */
@@ -54,7 +71,6 @@ public class EvalCommand implements Callable<Integer> {
 
   @Option(
       names = {"-s", "--suite"},
-      required = true,
       description = "题库文件路径（相对当前工作目录解析）")
   String suite;
 
@@ -160,6 +176,10 @@ public class EvalCommand implements Callable<Integer> {
     if (concurrency != null && isOutOfRange(concurrency)) {
       stderr.println(
           "qos-agent eval: 参数错误 - --concurrency 必须在 1.." + EvalRunPlan.MAX_CONCURRENCY + " 之间");
+      return EvalExitCode.INPUT_ERROR.code();
+    }
+    if (suite == null || suite.isBlank()) {
+      stderr.println("qos-agent eval: 参数错误 - 缺少 --suite");
       return EvalExitCode.INPUT_ERROR.code();
     }
     return null;
@@ -301,5 +321,188 @@ public class EvalCommand implements Callable<Integer> {
 
   private static String sanitize(String value) {
     return value == null ? "" : value.replaceAll("[\r\n]", "_");
+  }
+
+  static EvalRunDetail runWithSpring(EvalStartRequest request) {
+    String previous = System.getProperty(LOG_TARGET_PROPERTY);
+    System.setProperty(LOG_TARGET_PROPERTY, "System.err");
+    try (ConfigurableApplicationContext context =
+        new SpringApplicationBuilder(QualityOsRuntime.class)
+            .web(WebApplicationType.NONE)
+            .bannerMode(Banner.Mode.OFF)
+            .logStartupInfo(false)
+            .registerShutdownHook(false)
+            .properties(UNATTENDED_PROPERTY + "=true")
+            .run()) {
+      return context.getBean(EvalEngine.class).runEval(request);
+    } finally {
+      restoreProperty(LOG_TARGET_PROPERTY, previous);
+    }
+  }
+
+  /** {@code eval run}：对持久化评测集做基线门禁。测试注入执行口，不启动 Spring。 */
+  @Command(name = "run", description = "对持久化评测集跑基线门禁", mixinStandardHelpOptions = true)
+  public static class Run implements Callable<Integer> {
+
+    private static final ObjectMapper MAPPER = new ObjectMapper();
+
+    private static final String OUTPUT_JSON = "json";
+
+    @Option(names = "--dataset", description = "评测集标识")
+    String dataset;
+
+    @Option(names = "--target-agent", description = "目标 Agent 名")
+    String targetAgent;
+
+    @Option(names = "--target-workflow", description = "目标工作流名")
+    String targetWorkflow;
+
+    @Option(names = "--baseline", description = "基线评测运行标识")
+    String baseline;
+
+    @Option(names = "--project", description = "项目标识")
+    String project;
+
+    @Option(names = "--env", description = "环境标识")
+    String env;
+
+    @Option(names = "--judge-provider", description = "裁判 Profile，可空")
+    String judgeProvider;
+
+    @Option(names = "--output", defaultValue = "json", description = "输出模式，只接受 json")
+    String output;
+
+    @Spec CommandSpec spec;
+
+    private final EvalRunRunner runner;
+
+    public Run() {
+      this(EvalCommand::runWithSpring);
+    }
+
+    public Run(EvalRunRunner runner) {
+      this.runner = runner == null ? EvalCommand::runWithSpring : runner;
+    }
+
+    @Override
+    public Integer call() {
+      SingleRunError scopeError = RunCommand.validateProjectScopeStageA(project, env);
+      if (scopeError != null) {
+        return reject(scopeError.message());
+      }
+      if (!OUTPUT_JSON.equals(output)) {
+        return reject("eval run: --output 只接受 json");
+      }
+      if (dataset == null || dataset.isBlank()) {
+        return reject("eval run: 缺少 --dataset");
+      }
+      if (targetsInvalid(targetAgent, targetWorkflow)) {
+        return reject("eval run: --target-agent 与 --target-workflow 必须且只能指定一个");
+      }
+      ProjectContext scope = ProjectContext.ofOrDefault(blankToNull(project), blankToNull(env));
+      boolean agentSet = present(targetAgent);
+      EvalStartRequest request =
+          new EvalStartRequest(
+              scope.projectId(),
+              scope.env(),
+              dataset.trim(),
+              agentSet ? "AGENT" : "WORKFLOW",
+              agentSet ? targetAgent.trim() : targetWorkflow.trim(),
+              blankToNull(baseline),
+              blankToNull(judgeProvider),
+              null);
+      EvalRunDetail detail;
+      try {
+        detail = runner.run(request);
+      } catch (EvalNotFoundException ex) {
+        return reject(ex.getMessage());
+      } catch (IllegalArgumentException ex) {
+        return reject(ex.getMessage());
+      } catch (RuntimeException ex) {
+        return fail(ex.getMessage());
+      }
+      if (detail == null || detail.run() == null) {
+        return fail("eval run: 引擎没有返回运行");
+      }
+      try {
+        PrintWriter writer = out();
+        writer.println(MAPPER.writeValueAsString(EvalRunCliView.from(detail.run())));
+        writer.flush();
+      } catch (JsonProcessingException ex) {
+        return fail(ex.getMessage());
+      }
+      return exitCode(detail.run().gateStatus());
+    }
+
+    private static boolean targetsInvalid(String agent, String workflow) {
+      return present(agent) == present(workflow);
+    }
+
+    private static boolean present(String value) {
+      return value != null && !value.isBlank();
+    }
+
+    private static int exitCode(EvalGateStatus status) {
+      if (status == EvalGateStatus.GATE_FAILED) {
+        return EvalExitCode.GATE_FAILED.code();
+      }
+      return EvalExitCode.ALL_PASSED.code();
+    }
+
+    private Integer reject(String message) {
+      err().println(sanitize(message));
+      return EvalExitCode.INPUT_ERROR.code();
+    }
+
+    private Integer fail(String message) {
+      err().println(sanitize(message));
+      return EvalExitCode.HAS_FAILED.code();
+    }
+
+    private PrintWriter out() {
+      if (spec == null) {
+        return new PrintWriter(System.out, true, StandardCharsets.UTF_8);
+      }
+      return spec.commandLine().getOut();
+    }
+
+    private PrintWriter err() {
+      if (spec == null) {
+        return new PrintWriter(System.err, true, StandardCharsets.UTF_8);
+      }
+      return spec.commandLine().getErr();
+    }
+  }
+
+  /** 可替换的持久化评测执行口。 */
+  @FunctionalInterface
+  public interface EvalRunRunner {
+    EvalRunDetail run(EvalStartRequest request);
+  }
+
+  /** CLI JSON 不包含时刻字段。 */
+  record EvalRunCliView(
+      String evalRunId,
+      String gateStatus,
+      double passRate,
+      double avgScore,
+      double avgTokens,
+      int forbiddenToolCount,
+      List<String> gateReasons) {
+
+    EvalRunCliView {
+      gateReasons = gateReasons == null ? List.of() : List.copyOf(gateReasons);
+    }
+
+    static EvalRunCliView from(EvalRun run) {
+      return new EvalRunCliView(
+          run.evalRunId(),
+          run.gateStatus().name(),
+          run.passRate(),
+          run.avgScore(),
+          run.avgTokens(),
+          run.forbiddenToolCount(),
+          run.gateReasons());
+    }
   }
 }

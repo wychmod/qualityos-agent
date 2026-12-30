@@ -20,7 +20,9 @@ public enum EvalExitCode {
   /** 没有失败判定，但至少一道题环境故障。 */
   HAS_ERROR(2),
   /** 参数或题库错误（无法开始评测）。 */
-  INPUT_ERROR(3);
+  INPUT_ERROR(3),
+  /** Q09 基线门禁未通过。0/1/2/3 保持 059 的含义，避免 {@code qos-agent eval --suite} 的退出码变化。 */
+  GATE_FAILED(4);
 
   private final int code;
 

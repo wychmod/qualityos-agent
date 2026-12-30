@@ -241,6 +241,21 @@ class HookSanitizationAndDedupTest {
   }
 
   @Test
+  @DisplayName("EVAL 模式与 PREFLIGHT 一样不向正式渠道投递")
+  void evalSuppressesOutbound() {
+    RecordingDispatcher dispatcher = new RecordingDispatcher();
+    EngineFixture simulate = new EngineFixture(dispatcher, HookEngineProperties.defaults());
+    try (RunContext.Scope ignored =
+        RunContext.open(HookTestFixtures.runContext(RUN_ID, SESSION_ID, RunMode.EVAL))) {
+      List<HookExecutionResult> results = simulate.dispatch("evt-eval", ToolResult.success("ok"));
+      assertThat(results.get(0).status()).isEqualTo(HookExecutionStatus.SIMULATED);
+      assertThat(dispatcher.attempts()).isZero();
+    } finally {
+      simulate.close();
+    }
+  }
+
+  @Test
   @DisplayName("未命中 scope 的事件不触发 Hook")
   void scopeMismatch_doesNotTrigger() {
     RecordingDispatcher dispatcher = new RecordingDispatcher();

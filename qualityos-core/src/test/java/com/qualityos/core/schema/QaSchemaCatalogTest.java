@@ -32,7 +32,11 @@ class QaSchemaCatalogTest {
     void allBuiltInsResolve() {
       assertThat(CATALOG.names())
           .containsExactly(
-              "qa.test_plan.v1", "qa.test_cases.v1", "qa.failure_triage.v1", "qa.quality_gate.v1");
+              "qa.test_plan.v1",
+              "qa.test_cases.v1",
+              "qa.failure_triage.v1",
+              "qa.quality_gate.v1",
+              "eval.judge_score.v1");
       for (String name : CATALOG.names()) {
         OutputSchemaSpec spec = CATALOG.resolve(name);
         assertThat(spec.name()).isEqualTo(name);

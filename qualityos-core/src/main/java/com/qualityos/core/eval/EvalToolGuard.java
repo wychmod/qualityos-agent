@@ -1,5 +1,9 @@
 package com.qualityos.core.eval;
 
+import com.qualityos.core.tool.QualityTool;
+import com.qualityos.core.tool.SideEffectClass;
+import com.qualityos.core.tool.ToolCatalog;
+import com.qualityos.core.tool.ToolExecutionAttributes;
 import com.qualityos.core.tool.ToolPreExecutionGuard;
 
 /**
@@ -19,15 +23,46 @@ public final class EvalToolGuard implements ToolPreExecutionGuard {
   /** 拒绝原因码前缀。 */
   public static final String REASON_CODE = "[DENIED:EVAL]";
 
+  private final ToolCatalog catalog;
+
+  public EvalToolGuard() {
+    this(null);
+  }
+
+  public EvalToolGuard(ToolCatalog catalog) {
+    this.catalog = catalog;
+  }
+
   @Override
   public Decision check(String toolName, String argumentsJson) {
     if (!EvalRuns.current()) {
       return Decision.allow();
     }
-    if (!EvalToolClasses.hasSideEffects(toolName)) {
-      return Decision.allow();
+    if (EvalToolClasses.hasSideEffects(toolName) || mutating(toolName)) {
+      return Decision.deny(denialReason(toolName));
     }
-    return Decision.deny(REASON_CODE + " 评测运行不开放有副作用的工具：" + safe(toolName));
+    return Decision.allow();
+  }
+
+  private boolean mutating(String toolName) {
+    if (catalog == null || toolName == null) {
+      return false;
+    }
+    QualityTool tool = catalog.find(toolName);
+    if (tool == null) {
+      return false;
+    }
+    return isMutating(tool.executionAttributes());
+  }
+
+  private static boolean isMutating(ToolExecutionAttributes attributes) {
+    if (attributes == null) {
+      return true;
+    }
+    if (!attributes.readOnly()) {
+      return true;
+    }
+    return attributes.sideEffectClass() != SideEffectClass.READ_ONLY;
   }
 
   /** 供测试与诊断：给出拒绝原因（不判断运行上下文）。 */

@@ -4,7 +4,7 @@
 
 **Created**: 2026-12-28
 
-**Status**: Ready for Implementation
+**Status**: Implemented
 
 **Input**: PRD-Q09 (`docs/requirements/qualityos/Q09-agent-eval-and-mcp-kit.md`) — Add Maven module `qualityos-eval` (extending existing 059 `com.qualityos.core.eval.*` contracts with persistent datasets/runs/results in Flyway V31, `RunMode.EVAL` hard side-effect isolation, deterministic audit-based scoring + Q03-validated LLM-as-a-Judge `eval.judge_score.v1`, baseline regression gate, and `qos-agent eval run --dataset --baseline`), plus the QualityOS 14-Domain QA MCP Contract specification (including `case`, `design`, `git`, `precision`, `perf`, `metrics`, `env`), automated `McpContractHarness` (`qos-agent mcp verify --server <name>`), and benchmark `@playwright/mcp` + GitHub read-only / CODING thin-adapter `git.*` + `case.*` MCP verification fixtures.
 

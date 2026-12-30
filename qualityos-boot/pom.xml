@@ -57,6 +57,10 @@
     </dependency>
     <dependency>
       <groupId>com.qualityos</groupId>
+      <artifactId>qualityos-eval</artifactId>
+    </dependency>
+    <dependency>
+      <groupId>com.qualityos</groupId>
       <artifactId>qualityos-cli</artifactId>
     </dependency>
 

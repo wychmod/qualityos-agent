@@ -15,7 +15,7 @@
 | 5 | **Q06** | `specs/071-container-sandbox-delegation/` | **V28** | `067` | core, storage, tool, web, boot | ✅ 已交付（[验收报告](../specs/071-container-sandbox-delegation/acceptance-report.md)） |
 | 6 | **Q08** | `specs/073-qa-knowledge-rag/` | **V29** | `067` | **增强既有 `qualityos-knowledge`**, core, storage, web | ✅ 已交付（[验收报告](073-qa-knowledge-rag/acceptance-report.md)） |
 | 7 | **Q07** | `specs/072-deterministic-qa-workflow/` | **V30** | `068`,`069`,`070`,`071`,`073` | **新增 `qualityos-workflow`**, core, storage, web(+Vue), cli, boot | ✅ 已交付（[验收报告](072-deterministic-qa-workflow/acceptance-report.md)） |
-| 8 | **Q09** | `specs/074-qa-eval-mcp-kit/` | **V31** | `068`,`069`,`072` | **新增 `qualityos-eval`**, core, storage, tool, web, cli, boot | ⏳ 待执行 |
+| 8 | **Q09** | `specs/074-qa-eval-mcp-kit/` | **V31** | `068`,`069`,`072` | **新增 `qualityos-eval`**, core, storage, tool, web, cli, boot | ✅ 已交付（[验收报告](074-qa-eval-mcp-kit/acceptance-report.md)） |
 
 > **为什么按此顺序**：
 > 按上表严格串行执行 `067(V25) → 068(无) → 069(V26) → 070(V27) → 071(V28) → 073(V29) → 072(V30) → 074(V31)`，既 100% 满足业务 DAG 依赖（Q08 知识库先于 Q07 工作流，Q04 多模态先于 Q07/Q09），又让 Flyway 迁移版本号 `V25 → V26 → V27 → V28 → V29 → V30 → V31` 永远严格递增零乱序冲突（无需开 `outOfOrder`）。
@@ -39,7 +39,7 @@
    - 所有新增 REST 端点必须接入 `AccessAuthorizer` + `ProjectScopeRequestSupport.reconcile`（头体冲突 400）+ 对象级 `DefaultAccessAuthorizer.matchesProjectScope`（跨项目 403）；
    - 禁止用 `toLowerCase(Locale.ROOT)` 触发 SpotBugs `IMPROPER_UNICODE`（ASCII 小写用 char 循环），用户可控字符串进日志前必须用字面量 `.replaceAll("[\r\n]", "_")` 净化；
    - 改动 `qualityos-web/src/main/frontend/` 后必须执行 `npm ci && npm run build` 且保持零 `v-html`（复用 `client.ts` 的 `scopeHeaders()`/`bearerToken()`）；
-   - 始终从仓库根目录执行 `mvn -B spotless:apply && mvn -B clean verify`（不要单独跑缺 `-am` 的 `-pl`），测试总数一律从 `qualityos-*/target/**/TEST-*.xml` 汇总（当前 post-Q07 基线 2,651 项：Surefire 2,636 + Failsafe 15）。
+   - 始终从仓库根目录执行 `mvn -B spotless:apply && mvn -B clean verify`（不要单独跑缺 `-am` 的 `-pl`），测试总数一律从 `qualityos-*/target/**/TEST-*.xml` 汇总（当前 post-Q09 基线 2,671 项：Surefire 2,656 + Failsafe 15）。
 4. 每完成一个 Phase 就跑一次验证；全部完成后在 `specs/<NNN-feature-name>/acceptance-report.md` 填写验收报告，勾选 `tasks.md` 和 `docs/requirements/qualityos/README.md` 对应项。
 ```
 

@@ -1,7 +1,9 @@
 package com.qualityos.boot.eval;
 
 import com.qualityos.core.eval.EvalToolGuard;
+import com.qualityos.core.tool.ToolCatalog;
 import com.qualityos.core.tool.ToolPreExecutionGuard;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.context.annotation.Primary;
@@ -36,8 +38,9 @@ public class EvalToolGuardConfiguration {
   @Primary
   public ToolPreExecutionGuard evalAwarePreExecutionGuard(
       @org.springframework.beans.factory.annotation.Qualifier("shellArgumentGuard")
-          ToolPreExecutionGuard shellArgumentGuard) {
-    EvalToolGuard evalGuard = new EvalToolGuard();
+          ToolPreExecutionGuard shellArgumentGuard,
+      ObjectProvider<ToolCatalog> catalogs) {
+    EvalToolGuard evalGuard = new EvalToolGuard(catalogs.getIfAvailable());
     if (shellArgumentGuard == null) {
       return evalGuard;
     }

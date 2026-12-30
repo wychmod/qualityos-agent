@@ -148,6 +148,9 @@ public class LlmMemoryExtractor implements MemoryExtractor {
     if (request.runMode() == RunMode.PREFLIGHT) {
       return SubmitOutcome.SKIPPED_PREFLIGHT;
     }
+    if (request.runMode() == RunMode.EVAL) {
+      return SubmitOutcome.SKIPPED_PREFLIGHT;
+    }
     if (request.terminalStatus() != RunStatus.COMPLETED) {
       return SubmitOutcome.SKIPPED_NON_COMPLETED;
     }

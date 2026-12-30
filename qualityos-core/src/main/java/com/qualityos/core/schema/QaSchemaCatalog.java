@@ -28,7 +28,12 @@ public final class QaSchemaCatalog {
 
   /** 内置 Schema 名（解析顺序与声明顺序一致，供测试与错误消息列举）。 */
   public static final List<String> BUILT_IN_NAMES =
-      List.of("qa.test_plan.v1", "qa.test_cases.v1", "qa.failure_triage.v1", "qa.quality_gate.v1");
+      List.of(
+          "qa.test_plan.v1",
+          "qa.test_cases.v1",
+          "qa.failure_triage.v1",
+          "qa.quality_gate.v1",
+          "eval.judge_score.v1");
 
   /** 调用方未指定 Schema 版本时使用。 */
   public static final String DEFAULT_SCHEMA_VERSION = "v1";

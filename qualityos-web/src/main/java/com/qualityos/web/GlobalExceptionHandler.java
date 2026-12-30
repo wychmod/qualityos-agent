@@ -250,6 +250,15 @@ public class GlobalExceptionHandler {
     return error(HttpStatus.NOT_FOUND, message);
   }
 
+  /** 404 — 评测集或评测运行不存在。 */
+  @ExceptionHandler(com.qualityos.core.eval.EvalNotFoundException.class)
+  public ResponseEntity<ApiResponse<Void>> handleEvalNotFound(
+      com.qualityos.core.eval.EvalNotFoundException ex) {
+    String message = sanitize(ex.getMessage());
+    LOG.warn("Eval not found: {}", message);
+    return error(HttpStatus.NOT_FOUND, message);
+  }
+
   /** 404 — 试跑目标不存在（030）：授权先于目标查找，错误文本固定为安全摘要。 */
   @ExceptionHandler(com.qualityos.core.preflight.PreflightTargetNotFoundException.class)
   public ResponseEntity<ApiResponse<Void>> handlePreflightTargetNotFound(

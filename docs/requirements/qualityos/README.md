@@ -39,7 +39,7 @@ flowchart LR
 | **Q06** | [Q06-container-sandbox-and-delegation.md](./Q06-container-sandbox-and-delegation.md) | Phase 1 | 为 Shell 工具补齐 Docker/K8s 容器执行沙箱，放开受控跨 Agent 委派 | Q02 | **V28** | [071](../../../specs/071-container-sandbox-delegation/) | `[x]` 已交付（[验收报告](../../../specs/071-container-sandbox-delegation/acceptance-report.md)） |
 | **Q08** | [Q08-qa-knowledge-rag.md](./Q08-qa-knowledge-rag.md) | Phase 2 | 在既有 `qualityos-knowledge`（V23）基础上增强测开专属解析（OpenAPI/DDL/Diff/历史缺陷）与项目隔离 | Q02 | **V29** | [073](../../../specs/073-qa-knowledge-rag/) | `[x]` 已交付（[验收报告](../../../specs/073-qa-knowledge-rag/acceptance-report.md)） |
 | **Q07** | [Q07-deterministic-qa-workflow.md](./Q07-deterministic-qa-workflow.md) | Phase 2 | 新增 `qualityos-workflow` 确定性 DAG/状态机编排与 6 条测开流水线（含纯 MCP 零克隆 `PR-CaseGen`） | Q03, Q04, Q05, Q06, Q08 | **V30** | [072](../../../specs/072-deterministic-qa-workflow/) | `[x]` 已交付（[验收报告](../../../specs/072-deterministic-qa-workflow/acceptance-report.md)） |
-| **Q09** | [Q09-agent-eval-and-mcp-kit.md](./Q09-agent-eval-and-mcp-kit.md) | Phase 3–4 | 在既有 `evals/`（059）基础上扩展 `qualityos-eval` 退化门禁与 14 大测试域（含 `case`/`design`/`git`/`metrics`/`env`）MCP 契约自检器 | Q03, Q04, Q07 | **V31** | [074](../../../specs/074-qa-eval-mcp-kit/) | `[ ]` 规格就绪 |
+| **Q09** | [Q09-agent-eval-and-mcp-kit.md](./Q09-agent-eval-and-mcp-kit.md) | Phase 3–4 | 在既有 `evals/`（059）基础上扩展 `qualityos-eval` 退化门禁与 14 大测试域（含 `case`/`design`/`git`/`metrics`/`env`）MCP 契约自检器 | Q03, Q04, Q07 | **V31** | [074](../../../specs/074-qa-eval-mcp-kit/) | `[x]` 已交付（[验收报告](../../../specs/074-qa-eval-mcp-kit/acceptance-report.md)） |
 
 ---
 
