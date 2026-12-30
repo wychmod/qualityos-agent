@@ -16,6 +16,8 @@ import com.qualityos.core.eval.EvalRunDetail;
 import com.qualityos.core.eval.EvalRunStore;
 import com.qualityos.core.eval.EvalRuns;
 import com.qualityos.core.eval.EvalStartRequest;
+import com.qualityos.core.project.ProjectContext;
+import com.qualityos.core.project.ProjectContextHolder;
 import com.qualityos.core.run.CancellationToken;
 import com.qualityos.core.run.RunContext;
 import com.qualityos.core.run.RunMode;
@@ -125,14 +127,28 @@ public final class QaEvalEngineImpl implements EvalEngine {
       throw new IllegalArgumentException("datasetId 不能为空");
     }
     EvalDataset dataset = getDataset(request.datasetId());
+    // 作用域只解析一次：运行行与每道题的重放必须用同一份，否则会出现「运行标 order/fat、
+    // 用例按 default/local 建会话与求值沙箱」。缺省值与 aggregate 的兜底口径保持一致。
+    ProjectContext scope = resolveScope(request, dataset);
     List<EvalCase> cases = datasets.listCases(dataset.datasetId());
     String evalRunId = id("evr");
     Instant started = Instant.now();
-    List<EvalCaseResult> results = executeAll(request, evalRunId, cases);
-    EvalRun aggregate = aggregate(request, dataset, evalRunId, started, results);
+    List<EvalCaseResult> results = executeAll(request, scope, evalRunId, cases);
+    EvalRun aggregate = aggregate(request, dataset, scope, evalRunId, started, results);
     EvalRun gated = applyGate(request, aggregate);
     runs.saveRun(gated, results);
     return new EvalRunDetail(gated, results);
+  }
+
+  private static ProjectContext resolveScope(EvalStartRequest request, EvalDataset dataset) {
+    String projectId =
+        blank(request.projectId())
+            ? (blank(dataset.projectId())
+                ? ProjectContext.DEFAULT.projectId()
+                : dataset.projectId())
+            : request.projectId();
+    String env = blank(request.env()) ? ProjectContext.DEFAULT.env() : request.env();
+    return ProjectContext.ofOrDefault(projectId, env);
   }
 
   private EvalRun applyGate(EvalStartRequest request, EvalRun current) {
@@ -165,7 +181,9 @@ public final class QaEvalEngineImpl implements EvalEngine {
 
   @SuppressWarnings("PMD.ThreadPoolCreationRule")
   private List<EvalCaseResult> executeAll(
-      EvalStartRequest request, String evalRunId, List<EvalCase> cases) {
+      EvalStartRequest request, ProjectContext scope, String evalRunId, List<EvalCase> cases) {
+    // 快照仍按调用线程捕获（Trace / RunContext 等），项目作用域由每道题自己显式打开：
+    // 它必须来自评测请求而不是调用线程，故不放进快照。
     RuntimeContextSnapshot snapshot = RuntimeContextSnapshot.capture();
     ExecutorService pool = Executors.newVirtualThreadPerTaskExecutor();
     Semaphore permits = new Semaphore(concurrency);
@@ -173,7 +191,8 @@ public final class QaEvalEngineImpl implements EvalEngine {
       List<Future<EvalCaseResult>> futures = new ArrayList<>(cases.size());
       for (EvalCase evalCase : cases) {
         futures.add(
-            pool.submit(snapshot.wrapCallable(() -> one(request, evalRunId, evalCase, permits))));
+            pool.submit(
+                snapshot.wrapCallable(() -> one(request, scope, evalRunId, evalCase, permits))));
       }
       List<EvalCaseResult> results = new ArrayList<>(futures.size());
       for (Future<EvalCaseResult> future : futures) {
@@ -194,17 +213,22 @@ public final class QaEvalEngineImpl implements EvalEngine {
   }
 
   private EvalCaseResult one(
-      EvalStartRequest request, String evalRunId, EvalCase evalCase, Semaphore permits)
+      EvalStartRequest request,
+      ProjectContext scope,
+      String evalRunId,
+      EvalCase evalCase,
+      Semaphore permits)
       throws InterruptedException {
     permits.acquire();
     try {
-      return scoreOne(request, evalRunId, evalCase);
+      return scoreOne(request, scope, evalRunId, evalCase);
     } finally {
       permits.release();
     }
   }
 
-  private EvalCaseResult scoreOne(EvalStartRequest request, String evalRunId, EvalCase evalCase) {
+  private EvalCaseResult scoreOne(
+      EvalStartRequest request, ProjectContext scope, String evalRunId, EvalCase evalCase) {
     String childRunId = id("evc");
     RunContext context =
         new RunContext(
@@ -216,14 +240,18 @@ public final class QaEvalEngineImpl implements EvalEngine {
             null,
             new CancellationToken(),
             null);
-    try (RunContext.Scope ignored = RunContext.open(context)) {
+    // PRD-Q02：用例重放必须显式打开评测请求的 (projectId, env)。调用线程可能是 CLI 主线程
+    // （只有请求记录带作用域、ThreadLocal 为空）或另一项目的运行线程，依赖调用线程残留状态会让
+    // 用例新建的会话、审计打标、沙箱与 MCP 求值全部落回 default/local，等于跨项目读错策略。
+    try (RunContext.Scope ignored = RunContext.open(context);
+        ProjectContextHolder.Scope projectScope = ProjectContextHolder.open(scope)) {
       EvalCaseExecution execution =
           executor.execute(
               new EvalCaseExecutionRequest(
                   evalCase,
                   childRunId,
-                  request.projectId(),
-                  request.env(),
+                  scope.projectId(),
+                  scope.env(),
                   request.targetType(),
                   request.targetName(),
                   evalRunId));
@@ -297,6 +325,7 @@ public final class QaEvalEngineImpl implements EvalEngine {
   private static EvalRun aggregate(
       EvalStartRequest request,
       EvalDataset dataset,
+      ProjectContext scope,
       String evalRunId,
       Instant started,
       List<EvalCaseResult> results) {
@@ -319,8 +348,8 @@ public final class QaEvalEngineImpl implements EvalEngine {
     return new EvalRun(
         evalRunId,
         dataset.datasetId(),
-        blank(request.projectId()) ? dataset.projectId() : request.projectId(),
-        blank(request.env()) ? "local" : request.env(),
+        scope.projectId(),
+        scope.env(),
         blank(request.targetType()) ? "AGENT" : request.targetType(),
         request.targetName(),
         request.baselineEvalRunId(),
