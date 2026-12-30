@@ -223,6 +223,64 @@ class CrossAgentDelegationSecurityTest {
     }
   }
 
+  @Test
+  @DisplayName("TC-Q06-05 嵌套一层后链是路径 [A, B, C]，不该把父名重复成 [A, B, B, C]")
+  void nestedChainDoesNotRepeatParentName() {
+    support = new DelegationBootSupport(tempDir.resolve("ws-chain"));
+    Profile a =
+        DelegationBootSupport.profile(
+            PARENT,
+            List.of("read_file"),
+            DelegationBootSupport.delegation(
+                2, false, Set.of("read_file"), List.of(rule(CHILD, Set.of("read_file")))));
+    Profile b =
+        DelegationBootSupport.profile(
+            CHILD,
+            List.of("read_file", Profile.TOOL_DELEGATE_TASK),
+            DelegationBootSupport.delegation(
+                2,
+                false,
+                Set.of("read_file", Profile.TOOL_DELEGATE_TASK),
+                List.of(rule("C", Set.of("read_file")))));
+    Profile c =
+        DelegationBootSupport.profile("C", List.of("read_file"), Profile.DelegationConfig.DISABLED);
+    support.install(DelegationBootSupport.crossAgentRead(false), null, a, b, c);
+
+    String childRunId;
+    try (RunContext.Scope ignored = support.openParent("run-chain-root", PARENT);
+        DelegationBootSupport.ProfileScope profile = support.openProfile(PARENT)) {
+      WorkOrderOutcome first =
+          support.service.dispatch(
+              request("key-ab", CHILD, Set.of("read_file"), DelegationMode.SYNC, null));
+      assertThat(first.workOrder().delegationChain()).containsExactly(PARENT, CHILD);
+      childRunId = first.workOrder().childRunId();
+    }
+
+    // 子运行上下文里的链（生产路径由 openChildRun 装入）再派一层：父名 = CHILD，目标 = C。
+    com.qualityos.core.run.RunRecord childRecord =
+        support.runStore.findById(childRunId).orElseThrow();
+    RunContext childContext =
+        new RunContext(
+            childRecord.runId(),
+            childRecord.parentRunId(),
+            childRecord.sessionId(),
+            childRecord.entryPoint(),
+            com.qualityos.core.run.RunMode.NORMAL,
+            childRecord.deadlineAt(),
+            new com.qualityos.core.run.CancellationToken(),
+            (type, payload) -> null);
+    childContext.delegationChain(List.of(PARENT, CHILD));
+    try (RunContext.Scope ignored = RunContext.open(childContext);
+        DelegationBootSupport.ProfileScope profile = support.openProfile(CHILD)) {
+      WorkOrderOutcome nested =
+          support.service.dispatch(
+              request("key-bc", "C", Set.of("read_file"), DelegationMode.SYNC, null));
+      assertThat(nested.workOrder().delegationChain())
+          .as("链必须是根→目标的路径，不能重复中间层")
+          .containsExactly(PARENT, CHILD, "C");
+    }
+  }
+
   private void installWritePair(boolean async) {
     support.install(
         DelegationBootSupport.crossAgentWrite(async),

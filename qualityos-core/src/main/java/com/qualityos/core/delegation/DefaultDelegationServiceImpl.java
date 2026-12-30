@@ -376,7 +376,14 @@ public final class DefaultDelegationServiceImpl
             : request.idempotencyKey().trim();
     List<String> chain = new ArrayList<>(existingChain.size() + 2);
     chain.addAll(existingChain);
-    chain.add(parent.name());
+    // 07x 契约：chain 是「根 → 本次目标」的路径，末位恒为派发方的 Agent 名（根运行链为空、子运行由
+    // openChildRun 装入「父链 + 目标」）。父链已以父名结尾，这里若再无条件下追加父名，深度 2 会得到
+    // [A, B, B, C]——审计里不再是一条路径，且随层级线性膨胀。只有「链尾不是父名」时才补这一步，
+    // 保证同 Agent A→A 的 [A, A] 与既有 023 口径不变。
+    if (existingChain.isEmpty()
+        || !parent.name().equals(existingChain.get(existingChain.size() - 1))) {
+      chain.add(parent.name());
+    }
     chain.add(targetName);
     return new DispatchPlan(
         target, grant, interactive, fingerprint, idempotencyKey, null, List.copyOf(chain));
