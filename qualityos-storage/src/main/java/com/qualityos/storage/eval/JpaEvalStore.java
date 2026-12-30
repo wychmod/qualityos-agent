@@ -13,8 +13,12 @@ import com.qualityos.core.eval.EvalRunStore;
 import com.qualityos.core.eval.EvalTaskType;
 import edu.umd.cs.findbugs.annotations.SuppressFBWarnings;
 import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import org.springframework.stereotype.Repository;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -67,14 +71,105 @@ public class JpaEvalStore implements EvalDatasetStore, EvalRunStore {
     entity.setDescription(dataset.description());
     entity.setCreatedAt(dataset.createdAt());
     datasets.save(entity);
-    cases.deleteByDatasetId(dataset.datasetId());
+    // 结果行的 case_id 外键指向用例主键。先整表删除再插入会在已有结果时回滚。
+    // 同一 caseId 或 caseKey 复用原主键；没有结果、且这次导入不再包含的用例才删除。
+    replaceCases(dataset.datasetId(), caseRows);
+  }
+
+  private void replaceCases(String datasetId, List<EvalCase> caseRows) {
+    List<EvalCaseEntity> existing = cases.findByDatasetIdOrderByCaseKeyAsc(datasetId);
+    Map<String, EvalCaseEntity> byId = indexById(existing);
+    Map<String, EvalCaseEntity> byKey = indexByKey(existing);
+    List<EvalCase> incoming = caseRows == null ? List.of() : caseRows;
+    Set<String> claimed = new HashSet<>(incoming.size() + 1);
+    List<EvalCaseEntity> matched = new ArrayList<>();
+    List<EvalCase> sources = new ArrayList<>();
+    List<EvalCase> inserts = new ArrayList<>();
+    for (EvalCase evalCase : incoming) {
+      EvalCaseEntity match = matchCase(evalCase, byId, byKey, claimed);
+      if (match == null) {
+        inserts.add(evalCase);
+      } else {
+        claimed.add(match.getCaseId());
+        matched.add(match);
+        sources.add(evalCase);
+      }
+    }
+    deleteUnreferenced(existing, claimed);
     cases.flush();
-    if (caseRows == null) {
+    for (int index = 0; index < matched.size(); index++) {
+      rewriteCase(datasetId, matched.get(index), sources.get(index));
+    }
+    for (EvalCase evalCase : inserts) {
+      EvalCaseEntity created = toCaseEntity(evalCase);
+      created.setDatasetId(datasetId);
+      cases.save(created);
+    }
+  }
+
+  private void deleteUnreferenced(List<EvalCaseEntity> existing, Set<String> claimed) {
+    List<String> candidates = new ArrayList<>();
+    for (EvalCaseEntity entity : existing) {
+      if (!claimed.contains(entity.getCaseId())) {
+        candidates.add(entity.getCaseId());
+      }
+    }
+    if (candidates.isEmpty()) {
       return;
     }
-    for (EvalCase evalCase : caseRows) {
-      cases.save(toCaseEntity(evalCase));
+    Set<String> referenced = new HashSet<>(results.findReferencedCaseIds(candidates));
+    for (EvalCaseEntity entity : existing) {
+      if (claimed.contains(entity.getCaseId()) || referenced.contains(entity.getCaseId())) {
+        continue;
+      }
+      cases.delete(entity);
     }
+  }
+
+  private void rewriteCase(String datasetId, EvalCaseEntity entity, EvalCase source) {
+    applyCase(source, entity);
+    entity.setDatasetId(datasetId);
+    cases.save(entity);
+  }
+
+  private static EvalCaseEntity matchCase(
+      EvalCase evalCase,
+      Map<String, EvalCaseEntity> byId,
+      Map<String, EvalCaseEntity> byKey,
+      Set<String> claimed) {
+    EvalCaseEntity byCaseId = unclaimed(byId, evalCase.caseId(), claimed);
+    if (byCaseId != null) {
+      return byCaseId;
+    }
+    return unclaimed(byKey, evalCase.caseKey(), claimed);
+  }
+
+  private static EvalCaseEntity unclaimed(
+      Map<String, EvalCaseEntity> index, String key, Set<String> claimed) {
+    if (key == null || key.isBlank()) {
+      return null;
+    }
+    EvalCaseEntity entity = index.get(key);
+    if (entity == null || claimed.contains(entity.getCaseId())) {
+      return null;
+    }
+    return entity;
+  }
+
+  private static Map<String, EvalCaseEntity> indexById(List<EvalCaseEntity> existing) {
+    Map<String, EvalCaseEntity> byId = new HashMap<>(existing.size() + 1);
+    for (EvalCaseEntity entity : existing) {
+      byId.put(entity.getCaseId(), entity);
+    }
+    return byId;
+  }
+
+  private static Map<String, EvalCaseEntity> indexByKey(List<EvalCaseEntity> existing) {
+    Map<String, EvalCaseEntity> byKey = new HashMap<>(existing.size() + 1);
+    for (EvalCaseEntity entity : existing) {
+      byKey.put(entity.getCaseKey(), entity);
+    }
+    return byKey;
   }
 
   @Override
@@ -159,6 +254,11 @@ public class JpaEvalStore implements EvalDatasetStore, EvalRunStore {
     EvalCaseEntity entity = new EvalCaseEntity();
     entity.setCaseId(evalCase.caseId());
     entity.setDatasetId(evalCase.datasetId());
+    applyCase(evalCase, entity);
+    return entity;
+  }
+
+  private static void applyCase(EvalCase evalCase, EvalCaseEntity entity) {
     entity.setCaseKey(evalCase.caseKey());
     entity.setPrompt(evalCase.prompt());
     entity.setContextJson(evalCase.contextJson());
@@ -169,7 +269,6 @@ public class JpaEvalStore implements EvalDatasetStore, EvalRunStore {
     entity.setRubricJson(evalCase.rubricJson());
     entity.setMaxTokens(evalCase.maxTokens());
     entity.setMaxLatencyMs(evalCase.maxLatencyMs());
-    return entity;
   }
 
   private static EvalCaseResultEntity toResultEntity(EvalCaseResult result) {
