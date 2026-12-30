@@ -198,6 +198,11 @@ class WorkflowGraphValidatorTest {
     }
 
     @Override
+    public List<WorkflowRun> listNonTerminalRuns() {
+      return delegate.listNonTerminalRuns();
+    }
+
+    @Override
     public void saveNodeExecution(WorkflowNodeExecution execution) {
       delegate.saveNodeExecution(execution);
     }

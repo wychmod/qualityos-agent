@@ -126,12 +126,21 @@ public interface RunRepository extends JpaRepository<RunEntity, String> {
       """)
   List<RunEntity> findRunningWithStaleHeartbeat(Instant cutoff);
 
-  /** PRD-Q05：终态且带回调地址的运行（启动补偿扫描）。 */
+  /**
+   * PRD-Q05：终态且带回调地址、<b>但还没有投递记录</b>的运行（启动补偿扫描）。
+   *
+   * <p><b>必须排除已有投递记录的行</b>：补偿按批（默认 100）取候选后逐条补建。若候选集只按 {@code finishedAt asc} 取前 N
+   * 条、不排除「已经回调过」的历史行，那么当库里带回调的终态行超过一个批大小（长时间运行后必然如此）时，整批窗口会被这些
+   * 早已投递成功的历史行占满，<b>较新的</b>「终态已落库、回调还没写进去就崩了」的那一条永远排不进来——补偿形同没有，CI 只能等到 超时。这里用 {@code not exists}
+   * 子查询把「已有记录」在 SQL 侧排掉，候选集因此恒等于「真正待补偿」的集合。
+   */
   @Query(
       """
       select r from RunEntity r
       where r.callbackUrl is not null
         and r.status in ('COMPLETED', 'FAILED', 'TIMED_OUT', 'CANCELLED')
+        and not exists (
+          select d.deliveryId from WebhookDeliveryEntity d where d.runId = r.runId)
       order by r.finishedAt asc
       """)
   List<RunEntity> findTerminalWithCallback(PageRequest pageRequest);

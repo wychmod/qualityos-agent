@@ -134,6 +134,18 @@ public class JpaWorkflowStore implements WorkflowStore {
   }
 
   @Override
+  @Transactional(readOnly = true)
+  public List<WorkflowRun> listNonTerminalRuns() {
+    List<WorkflowRun> active = new ArrayList<>();
+    for (WorkflowRunEntity entity :
+        runs.findByStatusIn(
+            List.of(WorkflowStatus.PENDING.name(), WorkflowStatus.RUNNING.name()))) {
+      active.add(toRun(entity));
+    }
+    return List.copyOf(active);
+  }
+
+  @Override
   @Transactional(rollbackFor = Exception.class)
   public void saveNodeExecution(WorkflowNodeExecution execution) {
     WorkflowNodeExecutionEntity entity =

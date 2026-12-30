@@ -163,13 +163,30 @@ public final class WorkflowGraphValidator {
     }
   }
 
+  /**
+   * 隐式环检测覆盖引擎真正会跟随的全部无计数边。
+   *
+   * <p>「普通流转边」不只是 {@code edges}：条件门的 {@code cases[].target} / {@code defaultTarget} 在 {@code
+   * route()} 里直接跳转，并行节点的 {@code branches} 在并行节点内部递归执行——三条都不计入 {@code retryEdges} 的有界次数。只检查 {@code
+   * edges} 时，{@code gate --default--> work --edge--> gate} 这类定义能通过校验，运行期无限循环；并行节点把自己列为分支则会
+   * 无限递归。因此这里统一按「普通边 ∪ 条件门目标 ∪ 并行分支」建图。
+   */
   private static boolean hasCycle(WorkflowDefinition definition) {
     Map<String, List<String>> next = new HashMap<>(definition.nodes().size() + 1);
     for (WorkflowNodeSpec node : definition.nodes()) {
-      next.put(node.id(), new ArrayList<>(2));
+      next.put(node.id(), new ArrayList<>(4));
     }
     for (WorkflowEdgeSpec edge : definition.edges()) {
       next.get(edge.from()).add(edge.to());
+    }
+    for (WorkflowNodeSpec node : definition.nodes()) {
+      for (WorkflowNodeSpec.Case branch : node.cases()) {
+        addIfPresent(next, node.id(), branch.target());
+      }
+      addIfPresent(next, node.id(), node.defaultTarget());
+      for (String parallelBranch : node.branches()) {
+        addIfPresent(next, node.id(), parallelBranch);
+      }
     }
     Map<String, Integer> color = new HashMap<>(next.size() + 1);
     for (String id : next.keySet()) {
@@ -178,6 +195,20 @@ public final class WorkflowGraphValidator {
       }
     }
     return false;
+  }
+
+  /** 只连真实存在的目标：悬空引用另有 {@code requireNode} 报错，这里不制造额外的假环。 */
+  private static void addIfPresent(Map<String, List<String>> next, String from, String to) {
+    if (from == null || to == null) {
+      return;
+    }
+    List<String> targets = next.get(from);
+    if (targets == null || !next.containsKey(to)) {
+      return;
+    }
+    if (!targets.contains(to)) {
+      targets.add(to);
+    }
   }
 
   private static boolean visit(

@@ -20,4 +20,6 @@ public interface WorkflowRunRepository extends JpaRepository<WorkflowRunEntity, 
       @Param("status") String status,
       @Param("workflowName") String workflowName,
       Pageable pageable);
+
+  List<WorkflowRunEntity> findByStatusIn(java.util.Collection<String> statuses);
 }
