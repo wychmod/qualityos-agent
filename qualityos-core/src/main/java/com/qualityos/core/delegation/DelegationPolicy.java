@@ -308,6 +308,14 @@ public final class DelegationPolicy {
         effective.add(name);
         continue;
       }
+      // 071 控制面动作：delegate_task 在工具属性里是 WRITE（它会派生一次子运行），但它写的是工单行，
+      // 不是宿主工作目录。若把它按宿主写入处理，{@code parallel-write-enabled=true} 的部署里中间层
+      // 就会因为「没有 025 任务工作区 / 没有 Git 源仓库」被 WRITE_REQUIRES_TASK_WORKSPACE 拦下，
+      // max_depth=2 永远走不通。真正落到磁盘的写工具在下一层仍要各自再过这条门禁，边界不放大。
+      if (Profile.TOOL_DELEGATE_TASK.equals(name)) {
+        effective.add(name);
+        continue;
+      }
       if (tool.executionAttributes().readOnly()
           && tool.executionAttributes().sideEffectClass() == SideEffectClass.READ_ONLY) {
         effective.add(name);
