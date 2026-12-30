@@ -12,7 +12,10 @@ import com.networknt.schema.SchemaRegistry;
 import com.networknt.schema.SpecificationVersion;
 import com.networknt.schema.resource.SchemaLoader;
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.IdentityHashMap;
 import java.util.Iterator;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -73,6 +76,37 @@ public final class StructuredOutputValidator {
 
   /** 这些关键字的值是数据而非 Schema，不能把数据里恰好出现的 {@code $ref} 当引用校验。 */
   private static final Set<String> DATA_KEYWORDS = Set.of("const", "enum", "default", "examples");
+
+  /**
+   * 「在同一个实例位置继续校验子 Schema」的关键字（环检测的边）。
+   *
+   * <p>与 {@code properties} / {@code items} / {@code additionalProperties}
+   * 这类<b>消耗实例</b>的关键字相对：后者每递归 一层就深入实例一层，必然被实例深度收敛（递归树是合法用法）；前者不推进实例位置，任何环都会无限递归。
+   */
+  private static final List<String> SAME_INSTANCE_ARRAY_KEYWORDS =
+      List.of("allOf", "anyOf", "oneOf");
+
+  /** 单值、且在同一实例位置求值的子 Schema 关键字。{@code if}/{@code then}/{@code else} 恒被求值，故属此类。 */
+  private static final List<String> SAME_INSTANCE_VALUE_KEYWORDS =
+      List.of("not", "if", "then", "else");
+
+  /** 名称 → 子 Schema 映射、且在同一实例位置求值的关键字（属性存在时才求值，但一旦求值即不推进实例）。 */
+  private static final String SAME_INSTANCE_MAP_KEYWORD = "dependentSchemas";
+
+  /** 环检测与锚点解析都可能碰到超长路径：错误消息里只回显这么多字符。 */
+  private static final int CYCLE_PATH_LIMIT = 120;
+
+  /** 文档内锚点关键字：本地引用 {@code #name} 的解析目标。 */
+  private static final List<String> ANCHOR_KEYWORDS = List.of("$anchor", "$dynamicAnchor");
+
+  /** 显式标识关键字：只用于环路径的可读标签。 */
+  private static final String IDENTIFIER_KEYWORD = "$id";
+
+  /** 根文档在本地引用索引里的键（空 JSON Pointer）。 */
+  private static final String ROOT_POINTER_KEY = "";
+
+  /** JSON Pointer 的段分隔符：引用片段以它开头表示「片段本身就是 Pointer」。 */
+  private static final String POINTER_SEPARATOR = "/";
 
   private static final ObjectMapper JSON =
       new ObjectMapper().enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
@@ -137,6 +171,7 @@ public final class StructuredOutputValidator {
     requireSupportedDialect(where, document);
     requireLocalRefsOnly(where, document);
     requireMetaSchemaConformant(where, document);
+    requireNoUnboundedRefCycle(where, document);
     compile(where, jsonSchema);
   }
 
@@ -184,6 +219,13 @@ public final class StructuredOutputValidator {
           safe(validationFailure.getClass().getSimpleName()));
       return StructuredOutputValidationResult.fail(
           List.of("$: 无法按 JSON 校验（" + jsonFailure(validationFailure) + "）"), fenced.fenced());
+    } catch (StackOverflowError overflow) {
+      // 环状 Schema 已在构造期被拒；这里兜住「将来有人放松了 ingress 检查」的回归。
+      // 必须在这里转成失败结果：Error 会穿透 ReActLoop / AgentService（两者只兜 RuntimeException），
+      // 让同步入口变 500、流式运行停在 ACCEPTED 等看门狗，而不是 FAILED / STRUCTURED_OUTPUT_INVALID。
+      LOG.warn("结构化输出校验触发栈溢出，按未通过处理（Schema 可能含不消耗实例的引用环）：schema={}", safe(spec.name()));
+      return StructuredOutputValidationResult.fail(
+          List.of("$: JSON Schema 无法完成校验（存在不消耗实例位置的引用环）"), fenced.fenced());
     }
     if (violations.isEmpty()) {
       return StructuredOutputValidationResult.pass(parsed, fenced.fenced());
@@ -271,6 +313,262 @@ public final class StructuredOutputValidator {
       return;
     }
     stack.add(value);
+  }
+
+  /**
+   * 拒绝「不消耗实例位置」的 {@code $ref} 环（fail-closed，受理阶段）。
+   *
+   * <p><b>为什么必须在受理阶段拦</b>：{@code {"$ref":"#"}}、{@code {"allOf":[{"$ref":"#"}]}} 这类文档在 Draft 2020-12
+   * 里 是<b>合法</b> Schema——语法、方言、元 Schema 全过，编译也不报错——但校验任意实例时都会在同一实例位置无限递归。 {@code
+   * json-schema-validator} 抛出的是 {@link StackOverflowError}（{@code Error}，不是 {@code Exception}）：
+   * {@link #validate} 只兜 {@code RuntimeException}，{@code ReActLoop}/{@code AgentService} 也只兜 {@code
+   * RuntimeException}，于是 它会一路穿透——同步入口变成 500 而不是 {@code FAILED /
+   * STRUCTURED_OUTPUT_INVALID}，流式入口的运行停在 {@code ACCEPTED} 只能等看门狗收成 {@code TIMED_OUT}，两者都远离 FR-001
+   * 的「非法 Schema 在受理阶段 400、零模型调用」。
+   *
+   * <p><b>为什么不能一刀切禁掉环</b>：递归树（{@code children: {items: {$ref: "#/$defs/node"}}}）是最常见的合法用法，
+   * 它每递归一层就深入实例一层，必然被实例深度收敛。因此只沿「不推进实例位置」的边（{@code allOf} / {@code anyOf} / {@code oneOf} / {@code
+   * not} / {@code if} / {@code then} / {@code else} / {@code dependentSchemas}）判环， {@code
+   * properties} / {@code items} / {@code additionalProperties} 等消耗实例的关键字不产生边。
+   *
+   * @param where 错误消息里的 Schema 名
+   * @param document 已通过元 Schema 校验的文档
+   * @throws InvalidSchemaException 存在不消耗实例的引用环
+   */
+  private static void requireNoUnboundedRefCycle(String where, JsonNode document) {
+    if (!document.isObject()) {
+      return;
+    }
+    RefTargets targets = RefTargets.of(document);
+    List<String> cycle = new ArrayList<>();
+    // 必须从**每个**子 Schema 出发搜，而不只是根：环可能只经 properties / items 等消耗实例的关键字才够得着
+    // （例：{"properties":{"p":{"$ref":"#/$defs/b"}},"$defs":{"b":{"allOf":[{"$ref":"#/$defs/b"}]}}}）。
+    // 那些关键字本身不是「同位置边」，但它们指向的子 Schema 一旦自环，校验到该实例位置时同样无限递归。
+    // 每个起点各用一套 DFS 栈：只共享 finished（完整展开过、其下已证明无环的节点），整体仍是 O(V+E)。
+    Set<JsonNode> finished = Collections.newSetFromMap(new IdentityHashMap<>());
+    for (JsonNode start : targets.allNodes()) {
+      if (hasSameInstanceCycle(
+          start, targets, new ArrayList<>(), new ArrayList<>(), finished, cycle)) {
+        throw new InvalidSchemaException(
+            where
+                + ": JSON Schema 存在不消耗实例位置的引用环（"
+                + String.join(" → ", cycle)
+                + "），校验任意输出都会无限递归；请用 properties / items 等消耗实例的关键字打断环");
+      }
+    }
+  }
+
+  /**
+   * 在「同一实例位置」图上做深度优先搜索，命中回边即判环。
+   *
+   * <p><b>图的边</b>：从一个子 Schema 出发，{@code $ref} / {@code $dynamicRef} / {@code $recursiveRef} 的解析目标，
+   * 以及七类同位置组合关键字的子 Schema。这些边全部在<b>同一个</b>实例位置上求值，因此它们构成的任何环都会在没有推进实例的 情况下无限递归；{@code properties} /
+   * {@code items} / {@code additionalProperties} 等消耗实例的关键字<b>不出边</b>， 递归树因此在图上是一棵有限树，永不被误判。
+   *
+   * @param path 当前 DFS 路径的标签（仅用于在命中时切出环，命中前不会被清空）
+   * @param pathNodes 与 {@code path} 平行的节点表，用于从命中点回切出真正的环
+   * @param finished 已完全展开过的节点，避免同一目标被多个分支重复展开
+   * @param cycle 命中时写入闭环路径的标签序列；未命中保持为空
+   */
+  private static boolean hasSameInstanceCycle(
+      JsonNode node,
+      RefTargets targets,
+      List<String> path,
+      List<JsonNode> pathNodes,
+      Set<JsonNode> finished,
+      List<String> cycle) {
+    if (node == null || !node.isObject()) {
+      return false;
+    }
+    int start = indexOfIdentity(pathNodes, node);
+    if (start >= 0) {
+      cycle.addAll(path.subList(start, path.size()));
+      cycle.add(labelOf(node, targets));
+      return true;
+    }
+    if (!finished.add(node)) {
+      return false;
+    }
+    path.add(labelOf(node, targets));
+    pathNodes.add(node);
+    try {
+      for (JsonNode next : sameInstanceNeighbours(node, targets)) {
+        if (hasSameInstanceCycle(next, targets, path, pathNodes, finished, cycle)) {
+          return true;
+        }
+      }
+      return false;
+    } finally {
+      path.remove(path.size() - 1);
+      pathNodes.remove(pathNodes.size() - 1);
+    }
+  }
+
+  /** 按<b>对象身份</b>查找节点下标（{@link List#indexOf} 走 {@code equals}，两个结构相同的不同子 Schema 会被误认成同一个）。 */
+  private static int indexOfIdentity(List<JsonNode> nodes, JsonNode target) {
+    for (int index = 0; index < nodes.size(); index++) {
+      if (nodes.get(index) == target) {
+        return index;
+      }
+    }
+    return -1;
+  }
+
+  /**
+   * 同一实例位置上的后继：三种引用关键字的解析目标 + 七类同位置组合关键字的值。
+   *
+   * <p>{@code $dynamicRef} / {@code $recursiveRef} 与 {@code $ref} 一样在<b>同一个</b>实例位置求值（动态锚点只改变「跳到哪个
+   * 锚」），因此同样会产生无界环，必须一起参与判环。
+   */
+  private static List<JsonNode> sameInstanceNeighbours(JsonNode node, RefTargets targets) {
+    List<JsonNode> next = new ArrayList<>();
+    for (String keyword : REF_KEYWORDS) {
+      JsonNode ref = node.get(keyword);
+      if (ref != null && ref.isTextual()) {
+        JsonNode target = targets.resolve(ref.asText());
+        if (target != null) {
+          next.add(target);
+        }
+      }
+    }
+    next.addAll(keywordChildren(node));
+    return next;
+  }
+
+  /** 在同一实例位置求值的组合关键字子 Schema（不含 {@code $ref}，它由调用方单独处理）。 */
+  private static List<JsonNode> keywordChildren(JsonNode node) {
+    List<JsonNode> children = new ArrayList<>();
+    for (String keyword : SAME_INSTANCE_ARRAY_KEYWORDS) {
+      JsonNode value = node.get(keyword);
+      if (value != null && value.isArray()) {
+        value.elements().forEachRemaining(children::add);
+      }
+    }
+    for (String keyword : SAME_INSTANCE_VALUE_KEYWORDS) {
+      JsonNode value = node.get(keyword);
+      if (value != null) {
+        children.add(value);
+      }
+    }
+    JsonNode dependent = node.get(SAME_INSTANCE_MAP_KEYWORD);
+    if (dependent != null && dependent.isObject()) {
+      dependent.elements().forEachRemaining(children::add);
+    }
+    return children;
+  }
+
+  /**
+   * 环路径的可读标签：优先 {@code $anchor} / {@code $dynamicAnchor} / {@code $id}，否则用该节点在文档里的 JSON Pointer。
+   */
+  private static String labelOf(JsonNode node, RefTargets targets) {
+    for (String keyword : ANCHOR_KEYWORDS) {
+      JsonNode anchor = node == null ? null : node.get(keyword);
+      if (anchor != null && anchor.isTextual()) {
+        return "#" + anchor.asText();
+      }
+    }
+    JsonNode id = node == null ? null : node.get(IDENTIFIER_KEYWORD);
+    if (id != null && id.isTextual()) {
+      return "#" + boundLabel(id.asText());
+    }
+    String pointer = targets.pointerOf(node);
+    return pointer == null || pointer.isEmpty() ? "#" : "#" + pointer;
+  }
+
+  /** 标签长度上限 + CRLF 净化（错误消息不能带换行，也不能被超长锚点撑爆）。 */
+  private static String boundLabel(String value) {
+    String text = value == null ? "" : value.replaceAll("[\r\n]", "_");
+    return text.length() > CYCLE_PATH_LIMIT ? text.substring(0, CYCLE_PATH_LIMIT) + "…" : text;
+  }
+
+  /** 文档内本地引用目标的索引（JSON Pointer 与 {@code $anchor} / {@code $dynamicAnchor}），用于环检测时解析后继。 */
+  private static final class RefTargets {
+
+    private final Map<String, JsonNode> pointers = new LinkedHashMap<>();
+    private final Map<String, JsonNode> anchors = new LinkedHashMap<>();
+
+    /** 反向索引：节点对象身份 → 它在文档里的 JSON Pointer（环路径标签与遍历起点都用它）。 */
+    private final IdentityHashMap<JsonNode, String> locations = new IdentityHashMap<>();
+
+    /** 前向索引：文档顺序的全部子 Schema 节点（对象 / 数组，环检测的遍历起点）。 */
+    private final List<JsonNode> nodes = new ArrayList<>();
+
+    /** 待遍历的节点及其在文档里的 JSON Pointer。 */
+    private record Pending(JsonNode node, String pointer) {}
+
+    private static RefTargets of(JsonNode document) {
+      RefTargets targets = new RefTargets();
+      targets.index(document);
+      return targets;
+    }
+
+    /** 一次前向遍历同时建两份索引；同一锚点重复声明时以先出现者为准（元 Schema 已禁止重复）。 */
+    private void index(JsonNode document) {
+      List<Pending> stack = new ArrayList<>();
+      stack.add(new Pending(document, ""));
+      while (!stack.isEmpty()) {
+        Pending entry = stack.remove(stack.size() - 1);
+        JsonNode current = entry.node();
+        String pointer = entry.pointer();
+        pointers.putIfAbsent(pointer, current);
+        locations.putIfAbsent(current, pointer);
+        if (current.isObject() || current.isArray()) {
+          nodes.add(current);
+        }
+        if (current.isObject()) {
+          for (String keyword : ANCHOR_KEYWORDS) {
+            JsonNode anchor = current.get(keyword);
+            if (anchor != null && anchor.isTextual()) {
+              anchors.putIfAbsent(anchor.asText(), current);
+            }
+          }
+          Iterator<Map.Entry<String, JsonNode>> fields = current.fields();
+          while (fields.hasNext()) {
+            Map.Entry<String, JsonNode> field = fields.next();
+            stack.add(
+                new Pending(
+                    field.getValue(),
+                    pointer + POINTER_SEPARATOR + escapePointerSegment(field.getKey())));
+          }
+        } else if (current.isArray()) {
+          int position = 0;
+          for (JsonNode child : current) {
+            stack.add(new Pending(child, pointer + POINTER_SEPARATOR + position));
+            position++;
+          }
+        }
+      }
+    }
+
+    /** 解析 {@code #} / {@code #anchor} / {@code #/pointer}；解不出返回 null（悬空引用由库在编译期报错）。 */
+    private JsonNode resolve(String ref) {
+      if (ref == null || !ref.startsWith(LOCAL_REF_PREFIX)) {
+        return null;
+      }
+      String fragment = ref.substring(LOCAL_REF_PREFIX.length());
+      if (fragment.isEmpty()) {
+        return pointers.get(ROOT_POINTER_KEY);
+      }
+      if (fragment.startsWith(POINTER_SEPARATOR)) {
+        return pointers.get(fragment);
+      }
+      return anchors.get(fragment);
+    }
+
+    /** 节点在文档里的 JSON Pointer；根节点为空串，未登记返回 null。 */
+    private String pointerOf(JsonNode node) {
+      return node == null ? null : locations.get(node);
+    }
+
+    /** 文档里的全部子 Schema 节点（对象与数组）；环检测从每一个出发，而不只是根。顺序固定，错误消息可复现。 */
+    private List<JsonNode> allNodes() {
+      return nodes;
+    }
+
+    /** JSON Pointer 的段转义（{@code ~} → {@code ~0}、{@code /} → {@code ~1}）。 */
+    private static String escapePointerSegment(String segment) {
+      return segment.replace("~", "~0").replace("/", "~1");
+    }
   }
 
   /** 单个引用关键字的值：非文本或不是 {@code #} 开头即视为外部引用。 */

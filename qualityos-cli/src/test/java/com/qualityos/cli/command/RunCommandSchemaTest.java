@@ -208,6 +208,25 @@ class RunCommandSchemaTest {
   }
 
   @Test
+  @DisplayName("TC-Q03-04（CLI）：不消耗实例的 $ref 环在阶段 A 即退出码 2，且执行器零调用")
+  void cyclicRefSchemaExitsTwoBeforeExecution() throws IOException {
+    // {"$ref":"#"} 语法 / 方言 / 元 Schema 全合法，但校验任意输出都会无限递归。
+    // 修复前它通过阶段 A、在终态校验时抛 StackOverflowError（CLI 进程直接崩，而不是可读的退出码 5）。
+    Path schemaFile = workspace.resolve("cyclic.schema.json");
+    Files.writeString(
+        schemaFile,
+        "{\"$schema\":\"https://json-schema.org/draft/2020-12/schema\",\"$ref\":\"#\"}",
+        StandardCharsets.UTF_8);
+
+    RunCommand command = commandThatMustNotRun();
+    command.schema = schemaFile.toString();
+
+    assertThat(command.call()).isEqualTo(SingleRunExitCode.INPUT_ERROR.code());
+    assertThat(readStdout().get("status").asText()).isEqualTo("REJECTED");
+    assertThat(stderr.toString(StandardCharsets.UTF_8)).contains("引用环");
+  }
+
+  @Test
   @DisplayName("非法 Schema 文件路径（含 NUL）归类为阶段 A 输入错误而不是未捕获异常")
   void invalidSchemaPathIsConvertedToInvalidSchema() {
     assertThatThrownBy(() -> RunCommand.resolveSchema("bad\u0000.json"))
