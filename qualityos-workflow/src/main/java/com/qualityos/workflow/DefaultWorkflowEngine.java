@@ -314,13 +314,19 @@ public final class DefaultWorkflowEngine implements WorkflowEngine, AutoCloseabl
         skipRemaining(definition, runId);
         return;
       }
-      cursor = advance(definition, cursor, skip, outputs);
+      ResumeCursor advanced = advance(definition, cursor, skip, outputs);
+      if (advanced.looped()) {
+        finish(requireRun(runId), WorkflowStatus.FAILED, "retry exhausted", lastOutput);
+        skipRemaining(definition, runId);
+        return;
+      }
+      cursor = advanced.nodeId();
       if (cursor == null) {
         finish(run, WorkflowStatus.SUCCEEDED, null, lastOutput);
         return;
       }
       WorkflowNodeSpec node = definition.node(cursor);
-      Step step = execute(run, definition, node, outputs, control);
+      Step step = execute(run, definition, node, outputs, control, skip);
       run = addTokens(requireRun(runId), step);
       if (step.outputJson() != null) {
         lastOutput = step.outputJson();
@@ -360,7 +366,11 @@ public final class DefaultWorkflowEngine implements WorkflowEngine, AutoCloseabl
       WorkflowDefinition definition,
       WorkflowNodeSpec node,
       Map<String, JsonNode> outputs,
-      RunControl control) {
+      RunControl control,
+      Set<String> skip) {
+    if (skip.contains(node.id())) {
+      return succeededReplay(node.id(), outputs);
+    }
     int attempt = attemptOf(run.workflowRunId(), node.id());
     Instant started = clock.instant();
     String executionId = ident("wfx");
@@ -386,7 +396,7 @@ public final class DefaultWorkflowEngine implements WorkflowEngine, AutoCloseabl
         return complete(running, WorkflowNodeStatus.CANCELLED, null, "cancelled", 0, 0, 0, started);
       }
       if (node.type() == WorkflowNodeType.PARALLEL_BRANCH_NODE) {
-        return runParallel(run, definition, node, outputs, control, running, started);
+        return runParallel(run, definition, node, outputs, control, running, started, skip);
       }
       if (node.type() == WorkflowNodeType.CONDITION_GATE_NODE) {
         JsonNode incoming = incoming(definition, node, outputs);
@@ -533,7 +543,8 @@ public final class DefaultWorkflowEngine implements WorkflowEngine, AutoCloseabl
       Map<String, JsonNode> outputs,
       RunControl control,
       WorkflowNodeExecution running,
-      Instant started) {
+      Instant started,
+      Set<String> skip) {
     int permits = node.maxParallelBranches();
     if (permits < 1) {
       permits = node.branches().size();
@@ -552,20 +563,7 @@ public final class DefaultWorkflowEngine implements WorkflowEngine, AutoCloseabl
         futures.add(
             pool.submit(
                 snapshot.wrapCallable(
-                    () -> {
-                      if (control.cancelled.get()) {
-                        return cancelledBranch(run, branch);
-                      }
-                      semaphore.acquire();
-                      try {
-                        if (control.cancelled.get()) {
-                          return cancelledBranch(run, branch);
-                        }
-                        return execute(run, definition, branch, outputs, control);
-                      } finally {
-                        semaphore.release();
-                      }
-                    })));
+                    () -> runBranch(run, definition, branch, outputs, control, skip, semaphore))));
       }
       for (Future<Step> future : futures) {
         steps.add(future.get());
@@ -602,6 +600,36 @@ public final class DefaultWorkflowEngine implements WorkflowEngine, AutoCloseabl
     String error = status == WorkflowNodeStatus.SUCCEEDED ? null : status.name();
     return complete(
         running, status, writeJson(combined), error, prompt, completion, cache, started);
+  }
+
+  private Step runBranch(
+      WorkflowRun run,
+      WorkflowDefinition definition,
+      WorkflowNodeSpec branch,
+      Map<String, JsonNode> outputs,
+      RunControl control,
+      Set<String> skip,
+      Semaphore semaphore)
+      throws InterruptedException {
+    if (skip.contains(branch.id())) {
+      return succeededReplay(branch.id(), outputs);
+    }
+    if (control.cancelled.get()) {
+      return cancelledBranch(run, branch);
+    }
+    semaphore.acquire();
+    try {
+      if (control.cancelled.get()) {
+        return cancelledBranch(run, branch);
+      }
+      return execute(run, definition, branch, outputs, control, skip);
+    } finally {
+      semaphore.release();
+    }
+  }
+
+  private Step succeededReplay(String nodeId, Map<String, JsonNode> outputs) {
+    return new Step(WorkflowNodeStatus.SUCCEEDED, writeJson(outputs.get(nodeId)), null, 0, 0, 0);
   }
 
   private Step cancelledBranch(WorkflowRun run, WorkflowNodeSpec branch) {
@@ -678,7 +706,7 @@ public final class DefaultWorkflowEngine implements WorkflowEngine, AutoCloseabl
     return Route.go(edge.to());
   }
 
-  private String advance(
+  private ResumeCursor advance(
       WorkflowDefinition definition,
       String cursor,
       Set<String> skip,
@@ -688,16 +716,16 @@ public final class DefaultWorkflowEngine implements WorkflowEngine, AutoCloseabl
     RunControl inert = new RunControl();
     while (cursor != null && skip.contains(cursor)) {
       if (!seen.add(cursor)) {
-        return null;
+        return ResumeCursor.loop();
       }
       WorkflowNodeSpec node = definition.node(cursor);
       if (node == null) {
-        return null;
+        return ResumeCursor.at(null);
       }
       Route route = route(definition, node, outputs.get(cursor), ignored, inert, false);
       cursor = route.next();
     }
-    return cursor;
+    return ResumeCursor.at(cursor);
   }
 
   private void rollbackHeal(RunControl control) {
@@ -1246,6 +1274,17 @@ public final class DefaultWorkflowEngine implements WorkflowEngine, AutoCloseabl
     private final List<String> active = new ArrayList<>();
     private final List<String> healIds = new ArrayList<>();
     private Future<?> asyncTask;
+  }
+
+  /** 续跑跳过已成功节点后的落点。{@code looped} 表示只剩重试环，不能把它收成成功。 */
+  private record ResumeCursor(String nodeId, boolean looped) {
+    private static ResumeCursor at(String nodeId) {
+      return new ResumeCursor(nodeId, false);
+    }
+
+    private static ResumeCursor loop() {
+      return new ResumeCursor(null, true);
+    }
   }
 
   private record Route(String next, boolean exhausted, boolean rollback) {
