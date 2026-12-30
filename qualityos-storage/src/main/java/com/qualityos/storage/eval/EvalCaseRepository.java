@@ -7,6 +7,4 @@ import org.springframework.data.jpa.repository.JpaRepository;
 public interface EvalCaseRepository extends JpaRepository<EvalCaseEntity, String> {
 
   List<EvalCaseEntity> findByDatasetIdOrderByCaseKeyAsc(String datasetId);
-
-  void deleteByDatasetId(String datasetId);
 }
