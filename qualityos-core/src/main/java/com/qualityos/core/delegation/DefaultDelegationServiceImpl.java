@@ -224,16 +224,17 @@ public final class DefaultDelegationServiceImpl
     DelegationPolicy.requireEnabled(parent, settings);
     String parentRunId = parentContext.runId();
     int maxDepth = DelegationPolicy.effectiveMaxDepth(parent, settings);
-    List<String> ancestors =
-        DelegationPolicy.ancestorChain(workOrderStore, parentRunId, maxDepth + 1);
-    DelegationPolicy.requireEffectiveDepth(ancestors.size(), maxDepth);
+    List<String> existingChain = chainOf(parentContext);
+    int ancestorCount = ancestorCountOf(parentContext, parentRunId, maxDepth);
+    DelegationPolicy.requireEffectiveDepth(ancestorCount, maxDepth);
     DelegationPolicy.requireMode(request, settings);
     if (request.mode() == DelegationMode.ASYNC && !parent.delegation().allowAsync()) {
       throw new DelegationConflictException(
           DelegationRejectionReason.ASYNC_MODE_DISABLED, "当前 Agent 未开启 delegation.allow_async");
     }
 
-    DispatchPlan plan = plan(request, parent, parentContext, ancestors.size() + 1, maxDepth);
+    DispatchPlan plan =
+        plan(request, parent, parentContext, ancestorCount + 1, maxDepth, existingChain);
     Optional<WorkOrder> existing = findByKey(parentRunId, plan.idempotencyKey());
     if (existing.isPresent()) {
       // 重放必须零副作用：命中既有工单时不再查父会话、不再分配新的任务工作区。
@@ -269,7 +270,7 @@ public final class DefaultDelegationServiceImpl
             boundPlan,
             parentSession,
             parentRunId,
-            ancestors.size() + 1,
+            ancestorCount + 1,
             remainingBudgetMs,
             workOrderId,
             childRunId,
@@ -309,22 +310,46 @@ public final class DefaultDelegationServiceImpl
    * 057（断点续执行）都用持久化运行行重建 {@link RunContext}，重建出来的链是空的——若只看内存，{@code A -> B -> A} 在
    * 重启后就不再被判为回环（TC-Q06-05 要求零子模型调用直接拒绝）。
    *
-   * <p>回填口径：只认「本运行正是该工单的子运行」这一条，链取自那张工单行；查不到就保持空链（根运行本来就是空链）。 这里只读、不写库，也绝不改动其他运行的上下文。
+   * <p>回填口径：先认「本运行正是该工单的子运行」；057 恢复会分配新 runId 并复用原子会话，此时按「同一父运行 + 同一子会话」定位原工单。
+   * 查不到就保持空链（根运行本来就是空链）。这里只读、不写库，也绝不改动其他运行的上下文。
    */
   private List<String> chainOf(RunContext context) {
     List<String> inMemory = context.delegationChain();
     if (!inMemory.isEmpty()) {
       return inMemory;
     }
-    if (context.parentRunId() == null || context.parentRunId().isBlank()) {
-      // 根运行：没有任何祖先，空链就是正确值。
-      return inMemory;
-    }
-    return workOrderStore
-        .findByChildRunId(context.runId())
+    return delegationOrderOf(context)
         .map(WorkOrder::delegationChain)
         .filter(chain -> !chain.isEmpty())
         .orElse(inMemory);
+  }
+
+  /** 本运行对应的委派工单：直接按 childRunId 命中；057 恢复的新 runId 则按父运行与子会话回查。 */
+  private Optional<WorkOrder> delegationOrderOf(RunContext context) {
+    if (context == null || context.parentRunId() == null || context.parentRunId().isBlank()) {
+      return Optional.empty();
+    }
+    Optional<WorkOrder> direct = workOrderStore.findByChildRunId(context.runId());
+    if (direct.isPresent()) {
+      return direct;
+    }
+    List<WorkOrder> bySession = workOrderStore.findByChildSessionId(context.sessionId());
+    for (int index = bySession.size() - 1; index >= 0; index--) {
+      WorkOrder order = bySession.get(index);
+      if (context.parentRunId().equals(order.parentRunId())
+          && order.delegationChain() != null
+          && !order.delegationChain().isEmpty()) {
+        return Optional.of(order);
+      }
+    }
+    return Optional.empty();
+  }
+
+  /** 当前运行的祖先层数：优先沿工单父链回溯；057 恢复的新 runId 没有自己的工单行，按原工单的 depth 回填，避免深度从 0 重新计数。 */
+  private int ancestorCountOf(RunContext context, String runId, int maxDepth) {
+    int ancestors = DelegationPolicy.ancestorChain(workOrderStore, runId, maxDepth + 1).size();
+    int persistedDepth = delegationOrderOf(context).map(WorkOrder::depth).orElse(0);
+    return Math.max(ancestors, persistedDepth);
   }
 
   /**
@@ -337,12 +362,12 @@ public final class DefaultDelegationServiceImpl
       Profile parent,
       RunContext parentContext,
       int nextDepth,
-      int effectiveMaxDepth) {
+      int effectiveMaxDepth,
+      List<String> existingChain) {
     String targetName =
         (request.targetProfileName() == null || request.targetProfileName().isBlank())
             ? parent.name()
             : request.targetProfileName().trim();
-    List<String> existingChain = chainOf(parentContext);
     if (!targetName.equals(parent.name()) && existingChain.contains(targetName)) {
       throw new DelegationConflictException(
           DelegationRejectionReason.CYCLE_DETECTED, "委派链出现回环，已拒绝派发");

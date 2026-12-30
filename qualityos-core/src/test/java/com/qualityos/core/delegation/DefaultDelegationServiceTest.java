@@ -9,6 +9,14 @@ import static org.mockito.Mockito.when;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.qualityos.core.agent.AgentService;
+import com.qualityos.core.checkpoint.CheckpointKind;
+import com.qualityos.core.checkpoint.CheckpointPayload;
+import com.qualityos.core.checkpoint.CheckpointPayloadCodec;
+import com.qualityos.core.checkpoint.CheckpointStatus;
+import com.qualityos.core.checkpoint.DefaultResumePreflight;
+import com.qualityos.core.checkpoint.RunCheckpoint;
+import com.qualityos.core.checkpoint.RunCheckpointService;
+import com.qualityos.core.checkpoint.RunResumePlanner;
 import com.qualityos.core.filechange.InMemoryTaskWorkspaceStore;
 import com.qualityos.core.filechange.TaskWorkspace;
 import com.qualityos.core.filechange.TaskWorkspaceContext;
@@ -20,6 +28,8 @@ import com.qualityos.core.profile.Profile;
 import com.qualityos.core.profile.ProfileContext;
 import com.qualityos.core.profile.ProfileRegistry;
 import com.qualityos.core.provider.Usage;
+import com.qualityos.core.run.CancellationToken;
+import com.qualityos.core.run.DefaultSingleRunService;
 import com.qualityos.core.run.RunAuditReader;
 import com.qualityos.core.run.RunContext;
 import com.qualityos.core.run.RunCoordinator;
@@ -27,6 +37,9 @@ import com.qualityos.core.run.RunEventBus;
 import com.qualityos.core.run.RunMode;
 import com.qualityos.core.run.RunRecord;
 import com.qualityos.core.run.RunStatus;
+import com.qualityos.core.run.SingleRunOutput;
+import com.qualityos.core.run.SingleRunOutputFormat;
+import com.qualityos.core.run.SingleRunRequest;
 import com.qualityos.core.security.AccessAuthorizer;
 import com.qualityos.core.security.DefaultAccessAuthorizer;
 import com.qualityos.core.security.Principal;
@@ -1064,6 +1077,137 @@ class DefaultDelegationServiceTest {
   }
 
   @Test
+  @DisplayName("TC-Q06-05 真实 057 入口：恢复委派子运行继承 parentRunId 并回填链，A→B→A 仍 CYCLE_DETECTED")
+  void resumedChildRunDetectsCycleThroughReal057Entry() {
+    ResumeDispatchResult result =
+        resumeChildAndDispatch(
+            "run-057-cycle",
+            new DelegationSettings(true, 2, 8, 2, 16, 1024, true, false, 60_000L, false),
+            new WorkOrderRequest(
+                "key-057-ba",
+                PROFILE,
+                DelegationMode.SYNC,
+                "回到上游",
+                "再查一次",
+                Map.of(),
+                Set.of("read_file"),
+                null));
+
+    assertThat(result.output().status()).isEqualTo("COMPLETED");
+    assertThat(result.rejection()).isEqualTo(DelegationRejectionReason.CYCLE_DETECTED);
+    assertThat(result.resumedParentRunId()).isEqualTo("run-057-cycle");
+    assertThat(runStore.findById(result.output().runId()).orElseThrow().parentRunId())
+        .isEqualTo("run-057-cycle");
+    assertThat(childProcessCalls.get()).isEqualTo(1);
+  }
+
+  @Test
+  @DisplayName("TC-Q06-05 真实 057 入口：恢复委派子运行后深度不从 0 重计，超限仍 DEPTH_LIMIT_EXCEEDED")
+  void resumedChildRunKeepsDepthThroughReal057Entry() {
+    ResumeDispatchResult result =
+        resumeChildAndDispatch(
+            "run-057-depth",
+            new DelegationSettings(true, 1, 8, 2, 16, 1024, true, false, 60_000L, false),
+            new WorkOrderRequest(
+                "key-057-depth-ba",
+                PROFILE,
+                DelegationMode.SYNC,
+                "超过深度",
+                "再查一次",
+                Map.of(),
+                Set.of("read_file"),
+                null));
+
+    assertThat(result.output().status()).isEqualTo("COMPLETED");
+    assertThat(result.rejection()).isEqualTo(DelegationRejectionReason.DEPTH_LIMIT_EXCEEDED);
+    assertThat(childProcessCalls.get()).isEqualTo(1);
+  }
+
+  @Test
+  @DisplayName("TC-Q06-05 真实 022 入口：重启后从挂起恢复子运行仍回填委派链并拦截 A→B→A")
+  void waitingChildRunResumedThroughReal022EntryDetectsCycle() {
+    registerCyclePair();
+    DelegationSettings crossOn =
+        new DelegationSettings(true, 2, 8, 2, 16, 1024, true, false, 60_000L, false);
+    DelegationService crossService = service(crossOn, null);
+    String rootRunId = "run-022-root";
+    String childRunId;
+    try (RunContext.Scope ignored = openParentRun(rootRunId);
+        ProfileScope profileScope = openProfile(PROFILE)) {
+      WorkOrderOutcome first =
+          crossService.dispatch(
+              new WorkOrderRequest(
+                  "key-022-ab",
+                  OTHER_PROFILE,
+                  DelegationMode.SYNC,
+                  "跨 Agent",
+                  "检索",
+                  Map.of(),
+                  Set.of("read_file"),
+                  null));
+      childRunId = first.workOrder().childRunId();
+    }
+    RunRecord stored = runStore.findById(childRunId).orElseThrow();
+    runStore.insert(
+        new RunRecord(
+            stored.runId(),
+            stored.sessionId(),
+            stored.parentRunId(),
+            stored.profileName(),
+            stored.entryPoint(),
+            stored.mode(),
+            stored.ownerPrincipalId(),
+            stored.traceId(),
+            RunStatus.WAITING_INPUT,
+            null,
+            null,
+            false,
+            stored.lastSeq(),
+            stored.acceptedAt(),
+            stored.startedAt(),
+            Instant.MAX,
+            null,
+            clock.instant(),
+            "req-022",
+            "{\"schemaVersion\":1,\"activeBudgetMs\":60000,\"activeElapsedMs\":1000}"));
+    RunCoordinator restarted =
+        new RunCoordinator(
+            runStore,
+            new RunEventBus(64),
+            clock,
+            Duration.ofSeconds(60),
+            new SensitiveDataSanitizer(List.of()),
+            false);
+    try {
+      assertThat(restarted.resumeFromWaiting(childRunId, "req-022", Map.of())).isTrue();
+      RunContext context = restarted.context(childRunId);
+      assertThat(context.parentRunId()).isEqualTo(rootRunId);
+      int before = childProcessCalls.get();
+      try (RunContext.Scope ignored = RunContext.open(context);
+          ProfileScope profileScope = openProfile(OTHER_PROFILE)) {
+        assertThatThrownBy(
+                () ->
+                    crossService.dispatch(
+                        new WorkOrderRequest(
+                            "key-022-ba",
+                            PROFILE,
+                            DelegationMode.SYNC,
+                            "回到上游",
+                            "再查一次",
+                            Map.of(),
+                            Set.of("read_file"),
+                            null)))
+            .isInstanceOf(DelegationConflictException.class)
+            .extracting(error -> ((DelegationConflictException) error).reason())
+            .isEqualTo(DelegationRejectionReason.CYCLE_DETECTED);
+        assertThat(childProcessCalls.get()).isEqualTo(before);
+      }
+    } finally {
+      restarted.close();
+    }
+  }
+
+  @Test
   @DisplayName("052 开关关闭：子运行收到的 prompt 与 023 完全一致，摘要退回纯截断")
   void disablingEvidenceContractRestoresLegacyPromptAndSummary() {
     DelegationSettings legacy =
@@ -1080,6 +1224,131 @@ class DefaultDelegationServiceTest {
   }
 
   // ---------------------------------------------------------------- 辅助
+
+  /** 057 回归：先真实派发一次 A→B，再经 DefaultSingleRunService.execute(--resume) 恢复 B 并尝试下一次派发。 */
+  private ResumeDispatchResult resumeChildAndDispatch(
+      String rootRunId, DelegationSettings delegationSettings, WorkOrderRequest nextRequest) {
+    registerCyclePair();
+    DelegationService crossService = service(delegationSettings, null);
+    String childRunId;
+    String childSessionId;
+    try (RunContext.Scope ignored = openParentRun(rootRunId);
+        ProfileScope profileScope = openProfile(PROFILE)) {
+      WorkOrderOutcome first =
+          crossService.dispatch(
+              new WorkOrderRequest(
+                  "key-" + rootRunId + "-ab",
+                  OTHER_PROFILE,
+                  DelegationMode.SYNC,
+                  "跨 Agent",
+                  "检索",
+                  Map.of(),
+                  Set.of("read_file"),
+                  null));
+      childRunId = first.workOrder().childRunId();
+      childSessionId = first.workOrder().childSessionId();
+    }
+    sessions.get(childSessionId).appendUserMessage("继续检索");
+    RunCheckpointService checkpoints = mock(RunCheckpointService.class);
+    stubResumableCheckpoint(checkpoints, childRunId, childSessionId);
+    RunResumePlanner planner =
+        new RunResumePlanner(
+            registry,
+            sessionManager,
+            runStore,
+            checkpoints,
+            new DefaultResumePreflight(),
+            new SensitiveDataSanitizer(List.of()),
+            clock);
+    DefaultSingleRunService singleRun =
+        new DefaultSingleRunService(
+            registry,
+            sessionManager,
+            agentService,
+            coordinator,
+            bus,
+            auditReader(),
+            new SensitiveDataSanitizer(List.of()),
+            clock);
+    singleRun.installResumePlanner(planner);
+    singleRun.installCheckpointService(checkpoints);
+    AtomicReference<DelegationRejectionReason> rejection = new AtomicReference<>();
+    AtomicReference<String> resumedParent = new AtomicReference<>();
+    when(agentService.resumeFromCheckpoint(any(), anyString(), any()))
+        .thenAnswer(
+            invocation -> {
+              String resumedRunId = invocation.getArgument(1);
+              resumedParent.set(RunContext.current().parentRunId());
+              coordinator.markRunning(resumedRunId);
+              try (ProfileScope profileScope = openProfile(OTHER_PROFILE)) {
+                crossService.dispatch(nextRequest);
+              } catch (DelegationConflictException error) {
+                rejection.set(error.reason());
+              }
+              coordinator.complete(resumedRunId);
+              return "已恢复";
+            });
+    SingleRunOutput output =
+        singleRun.execute(
+            SingleRunRequest.resumeOf(OTHER_PROFILE, childRunId, SingleRunOutputFormat.JSON, "u1"),
+            new CancellationToken(),
+            null);
+    return new ResumeDispatchResult(output, rejection.get(), resumedParent.get());
+  }
+
+  private void stubResumableCheckpoint(
+      RunCheckpointService checkpoints, String childRunId, String childSessionId) {
+    when(checkpoints.enabled()).thenReturn(true);
+    String payloadJson =
+        CheckpointPayloadCodec.encode(
+            new CheckpointPayload(
+                3, null, 0, -1, null, false, List.of(), List.of(), List.of(), List.of(), 60_000L,
+                null, null, false, null));
+    when(checkpoints.latest(childRunId))
+        .thenReturn(
+            Optional.of(
+                new RunCheckpoint(
+                    "ckp-" + childRunId,
+                    childRunId,
+                    childSessionId,
+                    1L,
+                    CheckpointKind.TASK_START,
+                    CheckpointStatus.RUNNING,
+                    null,
+                    payloadJson,
+                    clock.instant())));
+    when(checkpoints.resumedBy(childRunId)).thenReturn(Optional.empty());
+    when(checkpoints.pendingVerification(childRunId)).thenReturn(List.of());
+    when(checkpoints.markResumed(anyString(), anyString())).thenReturn(true);
+  }
+
+  private void registerCyclePair() {
+    registry.register(crossAgentParent(PROFILE, Set.of("read_file"), OTHER_PROFILE, Set.of()));
+    registry.register(
+        new Profile(
+            OTHER_PROFILE,
+            "测试 Agent",
+            null,
+            new Profile.ProviderRef("mock", "mock-model", null),
+            List.of("read_file", "write_file", "grep", "ask_user"),
+            List.of(),
+            List.of(),
+            List.of(),
+            List.of(),
+            new Profile.Settings(5, 20),
+            Profile.ToolDiscoveryConfig.DISABLED,
+            new Profile.DelegationConfig(
+                true,
+                null,
+                false,
+                Set.of("read_file"),
+                List.of(new Profile.DelegationTargetRule(PROFILE, Set.of("read_file"), Set.of())),
+                2,
+                false)));
+  }
+
+  private record ResumeDispatchResult(
+      SingleRunOutput output, DelegationRejectionReason rejection, String resumedParentRunId) {}
 
   private RunContext.Scope openParentRun(String runId) {
     return openParentRun(runId, true);

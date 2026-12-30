@@ -525,6 +525,10 @@ public final class DefaultSingleRunService implements SingleRunService {
           plan.originalRecord() == null || plan.originalRecord().ownerPrincipalId() == null
               ? OPERATOR_PREFIX + request.operatorId()
               : plan.originalRecord().ownerPrincipalId();
+      // 057 修复：委派子运行恢复时继承原运行的 parentRunId，使新运行仍被识别为同一父运行的子运行，
+      // 委派链与深度才能从工单行回填；置空会让 A→B→A 在重启后失去判环与深度依据。
+      String parentRunId =
+          plan.originalRecord() == null ? null : plan.originalRecord().parentRunId();
       SingleRunRequest resumed =
           new SingleRunRequest(
               agentName,
@@ -552,7 +556,7 @@ public final class DefaultSingleRunService implements SingleRunService {
                     owner,
                     trace.traceId(),
                     budget,
-                    null),
+                    parentRunId),
                 null,
                 plan.originalGrant());
       } catch (SessionBusyException busy) {
