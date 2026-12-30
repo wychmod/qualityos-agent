@@ -161,10 +161,47 @@ public final class AsyncRunService {
       }
       throw failed;
     }
-    coordinator.publishAccepted(runId);
-    launch(session, request, runId, permit, acceptedAt);
+    dispatchAccepted(session, request, runId, permit, acceptedAt);
     return new AsyncRunSubmitResult(
         runId, RunStatus.ACCEPTED, scope.projectId(), scope.env(), false);
+  }
+
+  /**
+   * 受理之后的两步：发布「已接受」并提交执行器。
+   *
+   * <p><b>两步都不能逃出异常口径</b>：只把 {@code acceptAsync} 包进 try 是不够的——{@code publishAccepted} 会写 {@code
+   * runs.last_seq}，SQLite 写锁竞争下它同样会抛。那种情况下运行行已经受理并登记进活跃表，却永远没有 worker 去跑：槽位被永久 吃掉一格（积累到上限后所有异步受理都
+   * 429，只能重启进程），运行则挂在 ACCEPTED 直到截止时间被误判成 TIMED_OUT。
+   *
+   * @param session 会话
+   * @param request 受理参数
+   * @param runId 已受理的运行号
+   * @param permit 需要归还的并发槽位
+   * @param acceptedAt 受理时刻
+   */
+  private void dispatchAccepted(
+      com.qualityos.core.session.Session session,
+      AsyncRunRequest request,
+      String runId,
+      Permit permit,
+      Instant acceptedAt) {
+    try {
+      coordinator.publishAccepted(runId);
+      launch(session, request, runId, permit, acceptedAt);
+    } catch (RuntimeException failed) {
+      permit.release();
+      // 受理已赢下（运行行确实存在），失败只发生在派发前：必须收敛成失败，否则它永远没人跑。
+      // fail 自身失败也不能盖住原始异常——原始失败才是运维需要看到的那个原因。
+      try {
+        coordinator.fail(runId, failed);
+      } catch (RuntimeException convergeFailure) {
+        LOG.warn(
+            "受理后派发失败且终态收敛也失败（运行可能停在 ACCEPTED 等看门狗）：runId={} error={}",
+            safe(runId),
+            safe(convergeFailure.getMessage()));
+      }
+      throw failed;
+    }
   }
 
   /**
