@@ -70,7 +70,7 @@
 | **TC-Q01-03** | `session_todos` 独立存活回归 | 删除 `team_tasks` 后，`todo_write`、`read_todos` 工具及 `GET /api/v1/sessions/{id}/todos` 接口与持久化恢复测试全绿 |
 | **TC-Q01-04** | 全量既有核心能力回归 | 018（SSE/Run）、019（预算/大结果）、020（原生工具往返）、021（并行工具）、022（审批与重启对账）、025（文件快照回退/Worktree）、028（Skill/MCP）、029（Hook）、030（Preflight）、032（故障恢复）、033（SingleRun）、034（Artifact）、039（Shell 结构化输出）既有全部单测与 IT 全绿 |
 | **TC-Q01-05** | Fat JAR 无头 CLI 烟雾验收 | 使用构建出的 `qualityos-boot` Fat JAR 在临时目录（`-Dqualityos.root=<tmp>`）实跑 `qos-agent init` + `qos-agent run --output json`（Mock Provider）：退出码 0、stdout 为合法 JSON 且含 `traceId`/`runId`、零日志混入 stdout |
-| **TC-Q01-06** | Vue 控制台构建与静态资源验收 | 在 `qualityos-web/src/main/frontend` 执行 `npm ci && npm run build` 成功；启动 `serve` 后请求 `/admin/` 返回 200、HTML 标题含 `QualityOS`、`GET /api/v1/system/status` 返回 5 字段信封 |
+| **TC-Q01-06** | Vue 控制台构建与静态资源验收 | 在 `qualityos-web/src/main/frontend` 执行 `npm ci && npm run build` 成功；启动 `serve` 后请求 `/admin/` 返回 200、HTML 标题含 `QualityOS`、`GET /api/v1/info` 返回 5 字段信封 |
 
 ### H3 · 前端与集成命令实跑清单
 
