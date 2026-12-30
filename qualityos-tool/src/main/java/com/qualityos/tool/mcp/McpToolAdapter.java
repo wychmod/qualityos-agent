@@ -4,6 +4,7 @@ import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.qualityos.core.tool.QualityTool;
+import com.qualityos.core.tool.ToolExecutionAttributes;
 import com.qualityos.core.tool.ToolResult;
 import edu.umd.cs.findbugs.annotations.SuppressFBWarnings;
 import io.modelcontextprotocol.client.McpSyncClient;
@@ -82,6 +83,25 @@ public class McpToolAdapter implements QualityTool {
   @Override
   public String getDescription() {
     return tool.description();
+  }
+
+  @Override
+  public ToolExecutionAttributes executionAttributes() {
+    McpSchema.ToolAnnotations annotations = tool.annotations();
+    if (annotations == null) {
+      return ToolExecutionAttributes.DEFAULT_UNKNOWN;
+    }
+    if (readOnlySerial(annotations)) {
+      return ToolExecutionAttributes.READ_ONLY_SERIAL;
+    }
+    return ToolExecutionAttributes.DEFAULT_UNKNOWN;
+  }
+
+  private static boolean readOnlySerial(McpSchema.ToolAnnotations annotations) {
+    if (!Boolean.TRUE.equals(annotations.readOnlyHint())) {
+      return false;
+    }
+    return !Boolean.TRUE.equals(annotations.destructiveHint());
   }
 
   @Override

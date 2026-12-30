@@ -5,6 +5,7 @@ import com.qualityos.cli.command.EvalCommand;
 import com.qualityos.cli.command.GatewayCommand;
 import com.qualityos.cli.command.InitCommand;
 import com.qualityos.cli.command.KbCommand;
+import com.qualityos.cli.command.McpCommand;
 import com.qualityos.cli.command.PersonaCommand;
 import com.qualityos.cli.command.ProfileCommand;
 import com.qualityos.cli.command.ProviderListCommand;
@@ -50,7 +51,8 @@ import picocli.CommandLine.Spec;
       KbCommand.class,
       RunCommand.class,
       EvalCommand.class,
-      WorkflowCommand.class
+      WorkflowCommand.class,
+      McpCommand.class
     })
 public class QualityOsCli implements Runnable {
 

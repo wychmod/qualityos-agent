@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+  <modelVersion>4.0.0</modelVersion>
+
+  <parent>
+    <groupId>com.qualityos</groupId>
+    <artifactId>qualityos-agent-parent</artifactId>
+    <version>0.2.0</version>
+  </parent>
+
+  <artifactId>qualityos-eval</artifactId>
+  <name>qualityos-eval</name>
+  <description>持久化 QA 评测：确定性审计评分、裁判和基线门禁</description>
+
+  <dependencies>
+    <dependency>
+      <groupId>com.qualityos</groupId>
+      <artifactId>qualityos-core</artifactId>
+    </dependency>
+    <dependency>
+      <groupId>com.qualityos</groupId>
+      <artifactId>qualityos-workflow</artifactId>
+    </dependency>
+    <dependency>
+      <groupId>org.slf4j</groupId>
+      <artifactId>slf4j-api</artifactId>
+    </dependency>
+    <dependency>
+      <groupId>com.github.spotbugs</groupId>
+      <artifactId>spotbugs-annotations</artifactId>
+      <scope>provided</scope>
+    </dependency>
+  </dependencies>
+</project>

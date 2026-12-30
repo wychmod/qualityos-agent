@@ -314,6 +314,23 @@ public class McpClientService implements McpServerRegistry {
     return managed == null ? Optional.empty() : Optional.of(managed.definition);
   }
 
+  /** 列出已连接服务的工具。未知服务是调用方输入错误；未连接是握手失败。 */
+  public List<McpSchema.Tool> listTools(String serverName) {
+    ManagedServer managed = servers.get(serverName);
+    if (managed == null) {
+      throw new IllegalArgumentException("未知 MCP 服务");
+    }
+    McpSyncClient connected = managed.client;
+    if (connected == null) {
+      throw new IllegalStateException("MCP 服务未连接");
+    }
+    McpSchema.ListToolsResult listed = connected.listTools();
+    if (listed == null || listed.tools() == null) {
+      return List.of();
+    }
+    return List.copyOf(listed.tools());
+  }
+
   /**
    * 新增或更新数据库托管的配置。
    *

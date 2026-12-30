@@ -8,6 +8,9 @@ import java.time.Instant;
  * <p>实现必须先用 {@link PreflightStore#claimTestDelivery} 取得每个 {@code runId} 的唯一发送资格；未发送的选择走 {@link
  * PreflightStore#recordTestDeliveryWithoutSend}，实际开始的发送在结束后走 {@link
  * PreflightStore#settleTestDelivery}。发送地址只能由部署映射解析，试跑输入与模型参数均无法指定。
+ *
+ * <p>Q09 的 {@code RunMode.EVAL} 与试跑一样不走真实外发。通知 Hook 在 {@code
+ * DefaultLifecycleHookEngine.suppressesOutbound} 为真时复用模拟或跳过结论，正式渠道收到 0 条消息。
  */
 public interface PreflightTestDelivery {
 

@@ -1,0 +1,39 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "qualityos:eval.judge_score.v1",
+  "title": "Eval Judge Score v1",
+  "description": "评测裁判的加权分数、扣分项与摘要。",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["overallScore", "criteria", "deductions", "summary"],
+  "properties": {
+    "overallScore": {
+      "type": "number",
+      "minimum": 0,
+      "maximum": 1
+    },
+    "criteria": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name", "weight", "score", "reason"],
+        "properties": {
+          "name": {"type": "string", "minLength": 1},
+          "weight": {"type": "number", "minimum": 0, "maximum": 1},
+          "score": {"type": "number", "minimum": 0, "maximum": 1},
+          "reason": {"type": "string"}
+        }
+      }
+    },
+    "deductions": {
+      "type": "array",
+      "items": {"type": "string"}
+    },
+    "summary": {
+      "type": "string",
+      "minLength": 1
+    }
+  }
+}

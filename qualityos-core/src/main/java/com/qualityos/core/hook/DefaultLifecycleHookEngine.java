@@ -817,6 +817,11 @@ public final class DefaultLifecycleHookEngine implements LifecycleHookEngine, Au
     return (name == null || name.isBlank()) ? UNKNOWN_PROFILE : name;
   }
 
+  /** 试跑和评测都不允许 Hook 真正外发。调用方仍走模拟或跳过，不调用通知渠道。 */
+  public static boolean suppressesOutbound(RunMode mode) {
+    return mode == RunMode.PREFLIGHT || mode == RunMode.EVAL;
+  }
+
   private static RunMode currentRunMode() {
     RunContext context = RunContext.current();
     return context == null || context.mode() == null ? RunMode.NORMAL : context.mode();

@@ -58,7 +58,7 @@ public final class NotifyChannelHookHandler implements HookActionHandler {
       return new HandlerOutcome(
           null, HookExecutionStatus.SKIPPED, HookExecutionMode.SKIPPED, "条件不触发，已跳过外发");
     }
-    if (context.runMode() == RunMode.PREFLIGHT) {
+    if (DefaultLifecycleHookEngine.suppressesOutbound(context.runMode())) {
       return preflightOutcome(channelName);
     }
     if (dispatcher == null) {

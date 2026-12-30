@@ -500,8 +500,8 @@ public final class AgentService {
     }
     RunContext context = RunContext.current();
     RunMode mode = context == null ? RunMode.NORMAL : context.mode();
-    if (mode == RunMode.PREFLIGHT) {
-      // 030：试跑只在隔离临时会话内执行，自动记忆候选绝不进入正式长期记忆。
+    if (skipsMemoryExtraction(mode)) {
+      // 030 / Q09：试跑和评测只在隔离会话内执行，自动记忆候选绝不进入正式长期记忆。
       return;
     }
     try {
@@ -514,6 +514,10 @@ public final class AgentService {
           session.id().replaceAll("[\r\n]", "_"),
           runId == null ? null : runId.replaceAll("[\r\n]", "_"));
     }
+  }
+
+  private static boolean skipsMemoryExtraction(RunMode mode) {
+    return mode == RunMode.PREFLIGHT || mode == RunMode.EVAL;
   }
 
   private void suspend(

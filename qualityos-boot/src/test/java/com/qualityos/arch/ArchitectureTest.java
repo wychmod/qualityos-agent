@@ -19,9 +19,9 @@ import java.util.stream.Collectors;
 /**
  * 模块级架构约束：把《技术方案》第 13 章的分层口径钉成 CI 红线。
  *
- * <p>为什么放在 {@code qualityos-boot}：ArchUnit 只能看到<strong>当前模块 classpath 上的类</strong>。boot 是唯一依赖全部 12
+ * <p>为什么放在 {@code qualityos-boot}：ArchUnit 只能看到<strong>当前模块 classpath 上的类</strong>。boot 是唯一依赖全部 13
  * 个业务模块的汇编模块，只有它的测试类路径同时包含 core / persona / provider / storage / memory / tool / knowledge /
- * workflow / web / cli / channel-cli，跨模块的依赖方向才能被观察到。放在 core 或 tool 里都只能看到半个仓库，规则会静默空转。
+ * workflow / eval / web / cli / channel-cli，跨模块的依赖方向才能被观察到。放在 core 或 tool 里都只能看到半个仓库，规则会静默空转。
  *
  * <p>{@code @AnalyzeClasses} 负责"导一次、缓存、供多条规则复用"：{@code packages} 圈定 {@code com.qualityos}， {@code
  * importOptions} 排除 {@code target/test-classes}（同包测试类不该被当成被约束对象）。
@@ -32,7 +32,7 @@ import java.util.stream.Collectors;
 @AnalyzeClasses(packages = "com.qualityos", importOptions = ImportOption.DoNotIncludeTests.class)
 class ArchitectureTest {
 
-  /** core 之外的 11 个模块包。新增模块必须补进本数组，否则规则对它不生效。 */
+  /** core 之外的 12 个模块包。新增模块必须补进本数组，否则规则对它不生效。 */
   private static final String[] NON_CORE_MODULES = {
     "com.qualityos.persona..",
     "com.qualityos.provider..",
@@ -41,6 +41,7 @@ class ArchitectureTest {
     "com.qualityos.tool..",
     "com.qualityos.knowledge..",
     "com.qualityos.workflow..",
+    "com.qualityos.eval..",
     "com.qualityos.web..",
     "com.qualityos.cli..",
     "com.qualityos.channel.cli..",
@@ -70,7 +71,7 @@ class ArchitectureTest {
       GeneralCodingRules.NO_CLASSES_SHOULD_USE_JAVA_UTIL_LOGGING.because(
           "项目统一 logback + SLF4J（AGENTS §5.3）；直接使用 JUL 会绕开结构化日志与 traceId 上下文");
 
-  /** 12 个模块的根包。新增模块时补进来，守卫方法会检查每个包都真的被扫到了。 */
+  /** 13 个模块的根包。新增模块时补进来，守卫方法会检查每个包都真的被扫到了。 */
   private static final String[] MODULE_PACKAGES = {
     "com.qualityos.core",
     "com.qualityos.persona",
@@ -80,6 +81,7 @@ class ArchitectureTest {
     "com.qualityos.tool",
     "com.qualityos.knowledge",
     "com.qualityos.workflow",
+    "com.qualityos.eval",
     "com.qualityos.web",
     "com.qualityos.cli",
     "com.qualityos.channel.cli",
@@ -87,7 +89,7 @@ class ArchitectureTest {
   };
 
   /**
-   * 防空转守卫：ArchUnit 的规则在"没有被约束的目标"时会静默通过。若某个模块改了包名、或 boot 的依赖被误删， 上面三条规则会变成一句废话却依然绿灯。这里显式要求 12
+   * 防空转守卫：ArchUnit 的规则在"没有被约束的目标"时会静默通过。若某个模块改了包名、或 boot 的依赖被误删， 上面三条规则会变成一句废话却依然绿灯。这里显式要求 13
    * 个模块都至少有一个类被导入。
    */
   @ArchTest

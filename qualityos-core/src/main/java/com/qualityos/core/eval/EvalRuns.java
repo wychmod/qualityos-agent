@@ -13,8 +13,8 @@ import com.qualityos.core.run.RunContext;
  *   <li>{@link EvalToolGuard} 只对本入口名的运行做副作用类工具拒绝。
  * </ul>
  *
- * <p>用入口名而不是新增 {@code RunMode} 枚举值：新值会让三处生产分支各加一条，且历史 {@code runs.mode} 数据要兼容。 入口名落在既有 {@code
- * runs.entry_point} 列，零迁移。
+ * <p>059 仍用入口名 {@code eval} 配 {@link com.qualityos.core.run.RunMode#PREFLIGHT}。Q09 的持久化评测直接使用
+ * {@link com.qualityos.core.run.RunMode#EVAL}，两种都算评测运行。
  */
 public final class EvalRuns {
 
@@ -33,6 +33,12 @@ public final class EvalRuns {
 
   /** 给定运行上下文是否属于评测运行。 */
   public static boolean isEval(RunContext context) {
-    return context != null && ENTRY_POINT.equals(context.entryPoint());
+    if (context == null) {
+      return false;
+    }
+    if (context.mode() == com.qualityos.core.run.RunMode.EVAL) {
+      return true;
+    }
+    return ENTRY_POINT.equals(context.entryPoint());
   }
 }

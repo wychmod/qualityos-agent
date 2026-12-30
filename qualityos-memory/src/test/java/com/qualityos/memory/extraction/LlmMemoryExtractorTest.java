@@ -184,6 +184,27 @@ class LlmMemoryExtractorTest {
 
     assertThat(extractor.submitAsync(request(enabledProfile(), RunMode.PREFLIGHT)))
         .isEqualTo(MemoryExtractor.SubmitOutcome.SKIPPED_PREFLIGHT);
+    assertThat(store.inserted).isEmpty();
+  }
+
+  @Test
+  @DisplayName("EVAL 运行被硬排除，不写入记忆候选")
+  void eval_skipped() {
+    StubCandidateStore store = new StubCandidateStore();
+    executor = new MemoryExtractionExecutor(1, 4);
+    LlmMemoryExtractor extractor =
+        new LlmMemoryExtractor(
+            store,
+            providerReturning(new CountDownLatch(0), "[]"),
+            executor,
+            enabledProperties(),
+            new SensitiveDataSanitizer(List.of()),
+            null,
+            CLOCK);
+
+    assertThat(extractor.submitAsync(request(enabledProfile(), RunMode.EVAL)))
+        .isEqualTo(MemoryExtractor.SubmitOutcome.SKIPPED_PREFLIGHT);
+    assertThat(store.inserted).isEmpty();
   }
 
   @Test

@@ -554,6 +554,7 @@ public final class StructuredOutputValidator {
         "qa.test_plan.v1", CLASSPATH_ROOT + "qa.test_plan.v1.schema.json",
         "qa.test_cases.v1", CLASSPATH_ROOT + "qa.test_cases.v1.schema.json",
         "qa.failure_triage.v1", CLASSPATH_ROOT + "qa.failure_triage.v1.schema.json",
-        "qa.quality_gate.v1", CLASSPATH_ROOT + "qa.quality_gate.v1.schema.json");
+        "qa.quality_gate.v1", CLASSPATH_ROOT + "qa.quality_gate.v1.schema.json",
+        "eval.judge_score.v1", CLASSPATH_ROOT + "eval.judge_score.v1.schema.json");
   }
 }
