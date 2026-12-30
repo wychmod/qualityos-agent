@@ -209,6 +209,26 @@ class RunStructuredOutputApiTest {
   }
 
   @Test
+  @DisplayName("TC-Q03-04：不消耗实例的 $ref 环 → 400 且零受理、零模型调用（不再等到终态才爆栈）")
+  void cyclicRefSchemaIsRejectedBeforeAnyRun() throws Exception {
+    // {"$ref":"#"} 语法 / 方言 / 元 Schema 全合法，但校验任意输出都会无限递归。
+    // 修复前它通过受理、在终态校验时抛 StackOverflowError（同步入口 500、流式运行停在 ACCEPTED 等看门狗）。
+    String body =
+        "{\"profile\":\""
+            + PROFILE
+            + "\",\"message\":\"评估发布\",\"outputSchema\":{\"name\":\"custom\","
+            + "\"jsonSchema\":\"{\\\"$schema\\\":\\\"https://json-schema.org/draft/2020-12/schema\\\","
+            + "\\\"$ref\\\":\\\"#\\\"}\"}}";
+
+    mvc.perform(post("/api/v1/runs").contentType(MediaType.APPLICATION_JSON).content(body))
+        .andExpect(status().isBadRequest())
+        .andExpect(jsonPath("$.code").value(400))
+        .andExpect(jsonPath("$.message").value(org.hamcrest.Matchers.containsString("引用环")));
+
+    assertNoRunAndNoModelCall();
+  }
+
+  @Test
   @DisplayName("TC-Q03-04：请求头与请求体作用域冲突 → 400，Schema 合法也不进入受理")
   void headerBodyScopeConflictIsRejectedBeforeAnyRun() throws Exception {
     mvc.perform(
