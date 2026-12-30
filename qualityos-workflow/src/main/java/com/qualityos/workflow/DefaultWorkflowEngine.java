@@ -8,6 +8,7 @@ import com.qualityos.core.filechange.FileRollbackService;
 import com.qualityos.core.profile.Profile;
 import com.qualityos.core.profile.ProfileContext;
 import com.qualityos.core.project.ProjectContext;
+import com.qualityos.core.project.ProjectContextHolder;
 import com.qualityos.core.provider.ToolCallRequest;
 import com.qualityos.core.run.RuntimeContextSnapshot;
 import com.qualityos.core.schema.OutputSchemaSpec;
@@ -276,10 +277,24 @@ public final class DefaultWorkflowEngine implements WorkflowEngine, AutoCloseabl
     return detail(workflowRunId);
   }
 
+  /**
+   * 驱动一次运行。
+   *
+   * <p>PRD-Q02：进入编排前按运行行自己的 {@code (projectId, env)} 打开 {@link ProjectContextHolder}——工具节点的沙箱校验、
+   * 审计打标与 MCP 可见性都读当前作用域，只在运行行上记录而不打开，节点会按调用线程的默认 {@code default/local}
+   * 求值（跨环境写规则、跨项目工具都可能被放行）。作用域从运行行读取而不是调用方线程，因此 `start` / `resume` / 异步池 三条入口（以及重启后由别的线程续跑）口径一致。
+   */
   private void drive(String runId) {
     RunControl control = control(runId);
     try {
-      walk(runId, control);
+      WorkflowRun current = store.findRun(runId).orElse(null);
+      try (ProjectContextHolder.Scope ignored =
+          ProjectContextHolder.open(
+              current == null
+                  ? null
+                  : ProjectContext.ofOrDefault(current.projectId(), current.env()))) {
+        walk(runId, control);
+      }
     } catch (RuntimeException failure) {
       LOG.debug("workflow drive failed: {}", safe(failure.getMessage()));
       WorkflowRun run = store.findRun(runId).orElse(null);
