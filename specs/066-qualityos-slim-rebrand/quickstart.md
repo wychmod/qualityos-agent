@@ -46,4 +46,4 @@ java -Dqualityos.root="$tmp" -jar qualityos-boot/target/qualityos-boot-0.1.0-SNA
 
 ## 4. 验收报告落点（H5）
 
-全部命令与测试用例实跑通过后，记录实跑 `TEST-*.xml` 总数、提交哈希与偏差项至 `specs/042-qualityos-slim-rebrand/acceptance-report.md`，并更新 `docs/requirements/qualityos/README.md` 勾选 `Q01`。
+全部命令与测试用例实跑通过后，记录实跑 `TEST-*.xml` 总数、提交哈希与偏差项至 `specs/066-qualityos-slim-rebrand/acceptance-report.md`，并更新 `docs/requirements/qualityos/README.md` 勾选 `Q01`。

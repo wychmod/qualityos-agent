@@ -1,6 +1,6 @@
 # Tasks: QualityOS 仓库瘦身、去包袱与全线更名（Q01）
 
-**Input**: Design documents from `/specs/042-qualityos-slim-rebrand/`
+**Input**: Design documents from `/specs/066-qualityos-slim-rebrand/`
 
 **Prerequisites**: [plan.md](./plan.md), [spec.md](./spec.md), [research.md](./research.md), [data-model.md](./data-model.md), [contracts/rebrand-and-removals.md](./contracts/rebrand-and-removals.md), [quickstart.md](./quickstart.md)
 
@@ -92,7 +92,7 @@
 - [x] T022 [P] [US4] 更新 `.github/workflows/ci.yml`（模块路径、构建命令与环境变量对齐 `qualityos-*`）
 - [x] T023 [P] [US4] 更新 `AGENTS.md` 与 `README.md`（同步 QualityOS 定位、新模块名、包名、CLI `qos-agent`、删除清单、宪章未擅动说明与新实跑测试基线数）
 - [x] T024 [US4] 执行全套 H1–H4 Harness 终验：零残留正则扫描（命中数为 0）+ `mvn -B clean verify`（按 `TEST-*.xml` 汇总精确测试数）+ Fat JAR `qos-agent init` / `qos-agent run --output json` 无 TTY 实跑 + `qos-agent serve` 访问 `/admin/` 与 `/api/v1/info` 实测
-- [x] T025 [US4] 输出 `specs/042-qualityos-slim-rebrand/acceptance-report.md`（记录提交哈希、H1–H4 证据、`TC-Q01-01..06` 实跑结果与 PostgreSQL 跳过登记），更新 `specs/042-qualityos-slim-rebrand/spec.md` 状态并在 `docs/requirements/qualityos/README.md` 勾选 Q01
+- [x] T025 [US4] 输出 `specs/066-qualityos-slim-rebrand/acceptance-report.md`（记录提交哈希、H1–H4 证据、`TC-Q01-01..06` 实跑结果与 PostgreSQL 跳过登记），更新 `specs/066-qualityos-slim-rebrand/spec.md` 状态并在 `docs/requirements/qualityos/README.md` 勾选 Q01
 
 ---
 

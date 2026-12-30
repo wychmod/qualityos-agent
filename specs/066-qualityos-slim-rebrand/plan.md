@@ -2,7 +2,7 @@
 
 **Branch**: `feat/qualityos-rebrand` | **Date**: 2026-12-28 | **Spec**: [spec.md](./spec.md)
 
-**Input**: Feature specification from `/specs/042-qualityos-slim-rebrand/spec.md`
+**Input**: Feature specification from `/specs/066-qualityos-slim-rebrand/spec.md`
 
 ## Summary
 
@@ -54,7 +54,7 @@
 ### Documentation (this feature)
 
 ```text
-specs/042-qualityos-slim-rebrand/
+specs/066-qualityos-slim-rebrand/
 ├── spec.md                              # Feature 规格
 ├── plan.md                              # 本文件
 ├── research.md                          # Phase 0 关键决策与风险收敛

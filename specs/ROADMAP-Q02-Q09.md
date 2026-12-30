@@ -39,7 +39,7 @@
    - 所有新增 REST 端点必须接入 `AccessAuthorizer` + `ProjectScopeRequestSupport.reconcile`（头体冲突 400）+ 对象级 `DefaultAccessAuthorizer.matchesProjectScope`（跨项目 403）；
    - 禁止用 `toLowerCase(Locale.ROOT)` 触发 SpotBugs `IMPROPER_UNICODE`（ASCII 小写用 char 循环），用户可控字符串进日志前必须用字面量 `.replaceAll("[\r\n]", "_")` 净化；
    - 改动 `qualityos-web/src/main/frontend/` 后必须执行 `npm ci && npm run build` 且保持零 `v-html`（复用 `client.ts` 的 `scopeHeaders()`/`bearerToken()`）；
-   - 始终从仓库根目录执行 `mvn -B spotless:apply && mvn -B clean verify`（不要单独跑缺 `-am` 的 `-pl`），测试总数一律从 `qualityos-*/target/**/TEST-*.xml` 汇总（当前 post-Q09 基线 2,671 项：Surefire 2,656 + Failsafe 15）。
+   - 始终从仓库根目录执行 `mvn -B spotless:apply && mvn -B clean verify`（不要单独跑缺 `-am` 的 `-pl`），测试总数一律从 `qualityos-*/target/**/TEST-*.xml` 汇总（当前 Q01–Q09 全量复审后基线 2,739 项：Surefire 2,724 + Failsafe 15）。
 4. 每完成一个 Phase 就跑一次验证；全部完成后在 `specs/<NNN-feature-name>/acceptance-report.md` 填写验收报告，勾选 `tasks.md` 和 `docs/requirements/qualityos/README.md` 对应项。
 ```
 
