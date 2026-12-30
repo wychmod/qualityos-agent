@@ -27,6 +27,7 @@ import com.qualityos.core.run.RunEventBus;
 import com.qualityos.core.run.RunMode;
 import com.qualityos.core.run.RunRecord;
 import com.qualityos.core.run.RunStatus;
+import com.qualityos.core.run.RunStore;
 import com.qualityos.core.security.AccessAuthorizer;
 import com.qualityos.core.security.DefaultAccessAuthorizer;
 import com.qualityos.core.security.Principal;
@@ -821,6 +822,124 @@ class DefaultDelegationServiceTest {
             .extracting(error -> ((DelegationConflictException) error).reason())
             .isEqualTo(DelegationRejectionReason.DEPTH_LIMIT_EXCEEDED);
       }
+    }
+  }
+
+  @Test
+  @DisplayName("子等待落库窗口期父轮询读到未落库 requestId 时不得卡死父运行或 NPE（main CI 回归）")
+  void childWaitingPersistenceWindowDoesNotCorruptParentResume() throws Exception {
+    // 根因：RunCoordinator.markWaiting 先在内存置 run.waiting=true，解锁后才 store.markWaiting 落行。
+    // 在「内存已等待、库里 waiting_request_id 尚未写入」的窗口里，若 awaitChild 用内存 isWaiting 搭配
+    // 未落库的 record.waitingRequestId()（null）调用父恢复，JPA `waiting_request_id = null` 恒不命中
+    // （本测试的 MemoryRunStore 则会在 null.equals 抛 NPE，杀死父调度线程）。
+    java.util.concurrent.CountDownLatch enteredMemory = new java.util.concurrent.CountDownLatch(1);
+    java.util.concurrent.CountDownLatch persistAllowed = new java.util.concurrent.CountDownLatch(1);
+    java.util.concurrent.CountDownLatch parentSawWaiting =
+        new java.util.concurrent.CountDownLatch(1);
+    MemoryRunStore backing = new MemoryRunStore();
+    RunStore storeProxy =
+        (RunStore)
+            java.lang.reflect.Proxy.newProxyInstance(
+                RunStore.class.getClassLoader(),
+                new Class<?>[] {com.qualityos.core.run.RunStore.class},
+                (proxy, method, args) -> {
+                  if (method.getName().equals("markWaiting")) {
+                    enteredMemory.countDown();
+                    persistAllowed.await(10, TimeUnit.SECONDS);
+                  }
+                  try {
+                    return method.invoke(backing, args);
+                  } catch (java.lang.reflect.InvocationTargetException e) {
+                    throw e.getCause();
+                  }
+                });
+    RunCoordinator localCoordinator =
+        new RunCoordinator(
+            storeProxy,
+            new RunEventBus(64),
+            clock,
+            Duration.ofSeconds(60),
+            new SensitiveDataSanitizer(List.of()),
+            false);
+    try {
+      AgentService localAgents = mock(AgentService.class);
+      when(localAgents.process(any(), anyString()))
+          .thenAnswer(
+              invocation -> {
+                RunContext ctx = RunContext.current();
+                localCoordinator.markRunning(ctx.runId());
+                boolean ok =
+                    localCoordinator.markWaiting(
+                        ctx.runId(), "req-window", "{\"schemaVersion\":1}", Map.of());
+                assertThat(ok).isTrue();
+                parentSawWaiting.countDown();
+                // 等待父跑过至少两轮轮询后才允许子答复恢复并结束
+                Thread.sleep(120L);
+                localCoordinator.resumeFromWaiting(ctx.runId(), "req-window", Map.of());
+                localCoordinator.complete(ctx.runId());
+                return "子任务完成";
+              });
+      DefaultDelegationServiceImpl localService =
+          new DefaultDelegationServiceImpl(
+              registry,
+              sessionManager,
+              localAgents,
+              localCoordinator,
+              workOrders,
+              catalog,
+              DelegationSettings.defaults(),
+              new DelegationQuotaManager(4, 8),
+              auditReader(),
+              authorizer(),
+              null,
+              new SensitiveDataSanitizer(List.of()),
+              clock);
+
+      AtomicReference<WorkOrderOutcome> result = new AtomicReference<>();
+      AtomicReference<Throwable> dispatchError = new AtomicReference<>();
+      Thread dispatcher =
+          new Thread(
+              () -> {
+                localCoordinator.accept(
+                    new RunCoordinator.Request(
+                        PARENT_SESSION_ID,
+                        PROFILE,
+                        "web",
+                        RunMode.NORMAL,
+                        "u1",
+                        null,
+                        Duration.ofSeconds(60),
+                        null),
+                    "run-parent-window");
+                localCoordinator.publishAccepted("run-parent-window");
+                try (RunContext.Scope rs =
+                        RunContext.open(localCoordinator.context("run-parent-window"));
+                    ProfileScope ps = openProfile(PROFILE)) {
+                  localCoordinator.markRunning("run-parent-window");
+                  result.set(localService.dispatch(request("T1", "窗口测试", "key-window")));
+                } catch (Throwable failure) {
+                  dispatchError.set(failure);
+                }
+              });
+      dispatcher.start();
+      // 子 markWaiting 卡在 store 持久化，父在 20ms 轮询里读到内存 waiting=true 且快照 requestId=null
+      assertThat(enteredMemory.await(10, TimeUnit.SECONDS)).isTrue();
+      Thread.sleep(120L);
+      persistAllowed.countDown();
+      assertThat(parentSawWaiting.await(10, TimeUnit.SECONDS)).isTrue();
+      dispatcher.join(15_000);
+
+      assertThat(dispatchError.get()).isNull();
+      assertThat(dispatcher.isAlive()).isFalse();
+      WorkOrder finished = result.get().workOrder();
+      assertThat(finished.status()).isEqualTo(WorkOrderStatus.COMPLETED);
+      RunRecord parentMemory = localCoordinator.find("run-parent-window").orElseThrow();
+      RunRecord parentStore = backing.findById("run-parent-window").orElseThrow();
+      assertThat(parentMemory.status()).isNotEqualTo(RunStatus.WAITING_INPUT);
+      assertThat(parentStore.status()).isNotEqualTo(RunStatus.WAITING_INPUT);
+      assertThat(parentMemory.status()).isEqualTo(parentStore.status());
+    } finally {
+      localCoordinator.close();
     }
   }
 
