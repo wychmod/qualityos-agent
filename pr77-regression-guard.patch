@@ -1,0 +1,555 @@
+From 40c8a159fa6ea01b118d73d32f2dcc1e76e917ea Mon Sep 17 00:00:00 2001
+From: QualityOS Dev <dev@qualityos.local>
+Date: Wed, 30 Dec 2026 21:19:40 +0800
+Subject: [PATCH] fix(delegation): harden waiting-resume regression guard
+
+MemoryRunStore.resumeFromWaiting now refuses null expectedWaitingRequestId
+to mirror the production JPQL condition (waiting_request_id = :requestId
+never matches null).
+
+RunCoordinator.resumeFromWaiting fails closed on null requestId and only
+mutates in-memory waiting state after the store condition update succeeds,
+so a rejected update no longer leaves memory RUNNING while the database
+stays WAITING_INPUT.
+
+Strengthen the persistence-window regression test with explicit latches
+and assertions that the parent enters WAITING_INPUT with a non-null
+waitingRequestId while the child is waiting, and add unit tests for null
+fail-closed and store-rejection behavior.
+---
+ .../qualityos/core/run/RunCoordinator.java    |  52 ++--
+ .../DefaultDelegationServiceTest.java         | 237 ++++++++++++++----
+ .../core/delegation/MemoryRunStore.java       |   3 +-
+ .../core/run/RunCoordinatorWaitingTest.java   |  85 +++++++
+ 4 files changed, 313 insertions(+), 64 deletions(-)
+
+diff --git a/qualityos-core/src/main/java/com/qualityos/core/run/RunCoordinator.java b/qualityos-core/src/main/java/com/qualityos/core/run/RunCoordinator.java
+index 2683401..efa070d 100644
+--- a/qualityos-core/src/main/java/com/qualityos/core/run/RunCoordinator.java
++++ b/qualityos-core/src/main/java/com/qualityos/core/run/RunCoordinator.java
+@@ -462,13 +462,18 @@ public final class RunCoordinator implements AutoCloseable {
+    * @return 状态条件更新是否成功
+    */
+   public boolean resumeFromWaiting(String runId, String requestId, Map<String, Object> payload) {
++    if (requestId == null) {
++      // 生产 RunRepository 的条件更新是 `waiting_request_id = :requestId`，null 恒不命中；
++      // 在改动任何内存状态前 fail-closed，绝不把内存改成 RUNNING 而库里仍停在 WAITING_INPUT。
++      return false;
++    }
+     ActiveRun run = active.get(runId);
+     Instant now = clock.instant();
+     if (run == null) {
+       return resumeDetached(runId, requestId, payload, now);
+     }
+-    long seq;
+     long elapsed;
++    boolean childPaused;
+     Instant nextDeadline;
+     ReentrantLock stripe = stripe(runId);
+     stripe.lock();
+@@ -476,21 +481,33 @@ public final class RunCoordinator implements AutoCloseable {
+       if (run.terminalClaimed || run.outcome != null || !run.waiting) {
+         return false;
+       }
+-      if (requestId != null && !requestId.equals(run.waitingRequestId)) {
++      if (!requestId.equals(run.waitingRequestId)) {
+         return false;
+       }
++      elapsed = run.activeElapsedMs;
++      childPaused = run.childPaused;
++      nextDeadline = now.plus(remainingBudget(run));
++    } finally {
++      stripe.unlock();
++    }
++    // 先落库再改内存：持久层条件更新失败（不命中 / 写失败）时内存保持 WAITING_INPUT，
++    // 不出现「返回 false 但内存已切 RUNNING、库里仍 WAITING_INPUT」的分叉。
++    boolean updated = store.resumeFromWaiting(runId, requestId, nextDeadline, now);
++    if (!updated) {
++      return false;
++    }
++    long seq;
++    stripe.lock();
++    try {
+       run.waiting = false;
+       run.waitingRequestId = null;
+-      elapsed = run.activeElapsedMs;
+-      if (run.childPaused) {
++      if (childPaused) {
+         // 023：子运行仍在执行，父运行预算保持暂停：内存不重启活动段、不刷新截止时间（仍为 MAX），
+         // 落库截止时间按剩余预算给一个真实值，避免把 Instant.MAX 写进时间戳列。
+         run.segmentStartedAt = null;
+         run.context.segmentStartedAtEpochMs(0L);
+-        nextDeadline = now.plus(remainingBudget(run));
+       } else {
+         run.segmentStartedAt = now;
+-        nextDeadline = now.plus(remainingBudget(run));
+         run.deadline = nextDeadline;
+         run.context.deadlineAt(nextDeadline);
+         run.context.segmentStartedAtEpochMs(now.toEpochMilli());
+@@ -500,19 +517,16 @@ public final class RunCoordinator implements AutoCloseable {
+     } finally {
+       stripe.unlock();
+     }
+-    boolean updated = store.resumeFromWaiting(runId, requestId, nextDeadline, now);
+-    if (updated) {
+-      store.noteProgress(runId, seq, run.context.hasEmittedText());
+-      long remaining = Math.max(1L, nextDeadline.toEpochMilli() - now.toEpochMilli());
+-      bus.publish(
+-          event(
+-              run,
+-              seq,
+-              RunEventType.RUN_RESUMED,
+-              resumePayload(payload, elapsed, remaining, nextDeadline)));
+-      LOG.info("运行恢复：runId={} requestId={}", safe(runId), safe(requestId));
+-    }
+-    return updated;
++    store.noteProgress(runId, seq, run.context.hasEmittedText());
++    long remaining = Math.max(1L, nextDeadline.toEpochMilli() - now.toEpochMilli());
++    bus.publish(
++        event(
++            run,
++            seq,
++            RunEventType.RUN_RESUMED,
++            resumePayload(payload, elapsed, remaining, nextDeadline)));
++    LOG.info("运行恢复：runId={} requestId={}", safe(runId), safe(requestId));
++    return true;
+   }
+ 
+   /** 重启后内存里没有活动运行：按挂起快照的剩余预算恢复，而不是重新给满默认 60 秒。 */
+diff --git a/qualityos-core/src/test/java/com/qualityos/core/delegation/DefaultDelegationServiceTest.java b/qualityos-core/src/test/java/com/qualityos/core/delegation/DefaultDelegationServiceTest.java
+index ca4aa8b..79cc5a9 100644
+--- a/qualityos-core/src/test/java/com/qualityos/core/delegation/DefaultDelegationServiceTest.java
++++ b/qualityos-core/src/test/java/com/qualityos/core/delegation/DefaultDelegationServiceTest.java
+@@ -825,17 +825,93 @@ class DefaultDelegationServiceTest {
+     }
+   }
+ 
++  @Test
++  @DisplayName("MemoryRunStore：expectedWaitingRequestId 为 null 时恒不命中（对齐 JPA 条件更新语义）")
++  void memoryRunStoreRejectsNullWaitingRequestId() {
++    Instant now = clock.instant();
++    MemoryRunStore store = new MemoryRunStore();
++    store.insert(
++        new RunRecord(
++            "run-null-column",
++            PARENT_SESSION_ID,
++            null,
++            PROFILE,
++            "web",
++            RunMode.NORMAL,
++            "u1",
++            null,
++            RunStatus.WAITING_INPUT,
++            null,
++            null,
++            false,
++            0L,
++            now,
++            now,
++            Instant.MAX,
++            null,
++            now,
++            null,
++            "{}"));
++    store.insert(
++        new RunRecord(
++            "run-present-column",
++            PARENT_SESSION_ID,
++            null,
++            PROFILE,
++            "web",
++            RunMode.NORMAL,
++            "u1",
++            null,
++            RunStatus.WAITING_INPUT,
++            null,
++            null,
++            false,
++            0L,
++            now,
++            now,
++            Instant.MAX,
++            null,
++            now,
++            "req-present",
++            "{}"));
++
++    assertThat(store.resumeFromWaiting("run-null-column", null, now.plusSeconds(30), now))
++        .isFalse();
++    assertThat(store.findById("run-null-column").orElseThrow().status())
++        .isEqualTo(RunStatus.WAITING_INPUT);
++    assertThat(store.resumeFromWaiting("run-present-column", null, now.plusSeconds(30), now))
++        .isFalse();
++    assertThat(store.findById("run-present-column").orElseThrow().waitingRequestId())
++        .isEqualTo("req-present");
++    assertThat(store.resumeFromWaiting("run-present-column", "req-other", now.plusSeconds(30), now))
++        .isFalse();
++    assertThat(
++            store.resumeFromWaiting("run-present-column", "req-present", now.plusSeconds(30), now))
++        .isTrue();
++    assertThat(store.findById("run-present-column").orElseThrow().status())
++        .isEqualTo(RunStatus.RUNNING);
++    assertThat(store.findById("run-present-column").orElseThrow().waitingRequestId()).isNull();
++  }
++
+   @Test
+   @DisplayName("子等待落库窗口期父轮询读到未落库 requestId 时不得卡死父运行或 NPE（main CI 回归）")
+   void childWaitingPersistenceWindowDoesNotCorruptParentResume() throws Exception {
+     // 根因：RunCoordinator.markWaiting 先在内存置 run.waiting=true，解锁后才 store.markWaiting 落行。
+     // 在「内存已等待、库里 waiting_request_id 尚未写入」的窗口里，若 awaitChild 用内存 isWaiting 搭配
+     // 未落库的 record.waitingRequestId()（null）调用父恢复，JPA `waiting_request_id = null` 恒不命中
+-    // （本测试的 MemoryRunStore 则会在 null.equals 抛 NPE，杀死父调度线程）。
+-    java.util.concurrent.CountDownLatch enteredMemory = new java.util.concurrent.CountDownLatch(1);
+-    java.util.concurrent.CountDownLatch persistAllowed = new java.util.concurrent.CountDownLatch(1);
+-    java.util.concurrent.CountDownLatch parentSawWaiting =
+-        new java.util.concurrent.CountDownLatch(1);
++    // （MemoryRunStore 同样对 null 返回 false，不得把 null 匹配成 null）。
++    String parentRunId = "run-parent-window";
++    CountDownLatch persistBlocked = new CountDownLatch(1);
++    CountDownLatch persistAllowed = new CountDownLatch(1);
++    CountDownLatch pollsDuringWindow = new CountDownLatch(2);
++    CountDownLatch parentPersistedWaiting = new CountDownLatch(1);
++    CountDownLatch parentResumed = new CountDownLatch(1);
++    CountDownLatch childResumeDecision = new CountDownLatch(1);
++    java.util.concurrent.atomic.AtomicBoolean childMarkWaitingBlocked =
++        new java.util.concurrent.atomic.AtomicBoolean();
++    AtomicReference<String> childRunIdRef = new AtomicReference<>();
++    List<String> parentMarkWaitingRequestIds = new CopyOnWriteArrayList<>();
++    List<String> parentResumeRequestIds = new CopyOnWriteArrayList<>();
+     MemoryRunStore backing = new MemoryRunStore();
+     RunStore storeProxy =
+         (RunStore)
+@@ -843,15 +919,49 @@ class DefaultDelegationServiceTest {
+                 RunStore.class.getClassLoader(),
+                 new Class<?>[] {com.qualityos.core.run.RunStore.class},
+                 (proxy, method, args) -> {
+-                  if (method.getName().equals("markWaiting")) {
+-                    enteredMemory.countDown();
+-                    persistAllowed.await(10, TimeUnit.SECONDS);
++                  String methodName = method.getName();
++                  if ("findById".equals(methodName)
++                      && childMarkWaitingBlocked.get()
++                      && args != null
++                      && args.length == 1
++                      && java.util.Objects.equals(args[0], childRunIdRef.get())) {
++                    pollsDuringWindow.countDown();
+                   }
++                  if ("markWaiting".equals(methodName)
++                      && args != null
++                      && args.length >= 2
++                      && java.util.Objects.equals(args[0], childRunIdRef.get())
++                      && childMarkWaitingBlocked.compareAndSet(false, true)) {
++                    persistBlocked.countDown();
++                    if (!persistAllowed.await(10, TimeUnit.SECONDS)) {
++                      throw new IllegalStateException("等待持久化放行超时");
++                    }
++                  }
++                  Object result;
+                   try {
+-                    return method.invoke(backing, args);
++                    result = method.invoke(backing, args);
+                   } catch (java.lang.reflect.InvocationTargetException e) {
+                     throw e.getCause();
+                   }
++                  if ("markWaiting".equals(methodName)
++                      && args != null
++                      && args.length >= 2
++                      && parentRunId.equals(args[0])) {
++                    parentMarkWaitingRequestIds.add((String) args[1]);
++                    if (Boolean.TRUE.equals(result)) {
++                      parentPersistedWaiting.countDown();
++                    }
++                  }
++                  if ("resumeFromWaiting".equals(methodName)
++                      && args != null
++                      && args.length >= 2
++                      && parentRunId.equals(args[0])) {
++                    parentResumeRequestIds.add((String) args[1]);
++                    if (Boolean.TRUE.equals(result)) {
++                      parentResumed.countDown();
++                    }
++                  }
++                  return result;
+                 });
+     RunCoordinator localCoordinator =
+         new RunCoordinator(
+@@ -861,21 +971,25 @@ class DefaultDelegationServiceTest {
+             Duration.ofSeconds(60),
+             new SensitiveDataSanitizer(List.of()),
+             false);
++    Thread dispatcher = null;
+     try {
+       AgentService localAgents = mock(AgentService.class);
+       when(localAgents.process(any(), anyString()))
+           .thenAnswer(
+               invocation -> {
+                 RunContext ctx = RunContext.current();
++                childRunIdRef.set(ctx.runId());
+                 localCoordinator.markRunning(ctx.runId());
+-                boolean ok =
+-                    localCoordinator.markWaiting(
+-                        ctx.runId(), "req-window", "{\"schemaVersion\":1}", Map.of());
+-                assertThat(ok).isTrue();
+-                parentSawWaiting.countDown();
+-                // 等待父跑过至少两轮轮询后才允许子答复恢复并结束
+-                Thread.sleep(120L);
+-                localCoordinator.resumeFromWaiting(ctx.runId(), "req-window", Map.of());
++                if (!localCoordinator.markWaiting(
++                    ctx.runId(), "req-window", "{\"schemaVersion\":1}", Map.of())) {
++                  throw new IllegalStateException("子运行进入等待失败");
++                }
++                if (!childResumeDecision.await(10, TimeUnit.SECONDS)) {
++                  throw new IllegalStateException("等待测试放行子恢复超时");
++                }
++                if (!localCoordinator.resumeFromWaiting(ctx.runId(), "req-window", Map.of())) {
++                  throw new IllegalStateException("子运行恢复失败");
++                }
+                 localCoordinator.complete(ctx.runId());
+                 return "子任务完成";
+               });
+@@ -897,49 +1011,84 @@ class DefaultDelegationServiceTest {
+ 
+       AtomicReference<WorkOrderOutcome> result = new AtomicReference<>();
+       AtomicReference<Throwable> dispatchError = new AtomicReference<>();
+-      Thread dispatcher =
++      dispatcher =
+           new Thread(
+               () -> {
+-                localCoordinator.accept(
+-                    new RunCoordinator.Request(
+-                        PARENT_SESSION_ID,
+-                        PROFILE,
+-                        "web",
+-                        RunMode.NORMAL,
+-                        "u1",
+-                        null,
+-                        Duration.ofSeconds(60),
+-                        null),
+-                    "run-parent-window");
+-                localCoordinator.publishAccepted("run-parent-window");
+-                try (RunContext.Scope rs =
+-                        RunContext.open(localCoordinator.context("run-parent-window"));
+-                    ProfileScope ps = openProfile(PROFILE)) {
+-                  localCoordinator.markRunning("run-parent-window");
+-                  result.set(localService.dispatch(request("T1", "窗口测试", "key-window")));
++                try {
++                  localCoordinator.accept(
++                      new RunCoordinator.Request(
++                          PARENT_SESSION_ID,
++                          PROFILE,
++                          "web",
++                          RunMode.NORMAL,
++                          "u1",
++                          null,
++                          Duration.ofSeconds(60),
++                          null),
++                      parentRunId);
++                  localCoordinator.publishAccepted(parentRunId);
++                  try (RunContext.Scope rs =
++                          RunContext.open(localCoordinator.context(parentRunId));
++                      ProfileScope ps = openProfile(PROFILE)) {
++                    localCoordinator.markRunning(parentRunId);
++                    result.set(localService.dispatch(request("T1", "窗口测试", "key-window")));
++                  }
+                 } catch (Throwable failure) {
+                   dispatchError.set(failure);
+                 }
+-              });
++              },
++              "parent-window-test");
+       dispatcher.start();
+-      // 子 markWaiting 卡在 store 持久化，父在 20ms 轮询里读到内存 waiting=true 且快照 requestId=null
+-      assertThat(enteredMemory.await(10, TimeUnit.SECONDS)).isTrue();
+-      Thread.sleep(120L);
++
++      // 子 markWaiting 已置内存 waiting=true、正卡在 store 落库：父线程至少轮询两轮。
++      assertThat(persistBlocked.await(10, TimeUnit.SECONDS)).isTrue();
++      assertThat(pollsDuringWindow.await(10, TimeUnit.SECONDS)).isTrue();
++      // 窗口内父运行不得被未落库的 null requestId 误带入 WAITING_INPUT。
++      assertThat(parentMarkWaitingRequestIds).isEmpty();
++      assertThat(localCoordinator.isWaiting(parentRunId)).isFalse();
++      RunRecord parentDuringWindow = backing.findById(parentRunId).orElseThrow();
++      assertThat(parentDuringWindow.status()).isEqualTo(RunStatus.RUNNING);
++      assertThat(parentDuringWindow.waitingRequestId()).isNull();
++
++      // 放行子 markWaiting 落库：子以 req-window 进入 WAITING_INPUT，父随后同步进入等待。
+       persistAllowed.countDown();
+-      assertThat(parentSawWaiting.await(10, TimeUnit.SECONDS)).isTrue();
++      assertThat(parentPersistedWaiting.await(10, TimeUnit.SECONDS)).isTrue();
++      assertThat(parentMarkWaitingRequestIds).containsExactly("req-window");
++      assertThat(localCoordinator.isWaiting(parentRunId)).isTrue();
++      assertThat(localCoordinator.waitingForSession(PARENT_SESSION_ID).orElseThrow().requestId())
++          .isEqualTo("req-window");
++      RunRecord parentWaiting = backing.findById(parentRunId).orElseThrow();
++      assertThat(parentWaiting.status()).isEqualTo(RunStatus.WAITING_INPUT);
++      assertThat(parentWaiting.waitingRequestId()).isEqualTo("req-window");
++      RunRecord childWaiting = backing.findById(childRunIdRef.get()).orElseThrow();
++      assertThat(childWaiting.status()).isEqualTo(RunStatus.WAITING_INPUT);
++      assertThat(childWaiting.waitingRequestId()).isEqualTo("req-window");
++      assertThat(workOrders.findByParentRunId(parentRunId).get(0).status())
++          .isEqualTo(WorkOrderStatus.WAITING_INPUT);
++
++      // 放行子恢复并完成：父以同一非空 requestId 恢复，最终内存与库状态一致且不再等待。
++      childResumeDecision.countDown();
++      assertThat(parentResumed.await(10, TimeUnit.SECONDS)).isTrue();
+       dispatcher.join(15_000);
+-
+       assertThat(dispatchError.get()).isNull();
+       assertThat(dispatcher.isAlive()).isFalse();
+       WorkOrder finished = result.get().workOrder();
+       assertThat(finished.status()).isEqualTo(WorkOrderStatus.COMPLETED);
+-      RunRecord parentMemory = localCoordinator.find("run-parent-window").orElseThrow();
+-      RunRecord parentStore = backing.findById("run-parent-window").orElseThrow();
++      assertThat(parentResumeRequestIds).containsExactly("req-window");
++      RunRecord parentMemory = localCoordinator.find(parentRunId).orElseThrow();
++      RunRecord parentStore = backing.findById(parentRunId).orElseThrow();
+       assertThat(parentMemory.status()).isNotEqualTo(RunStatus.WAITING_INPUT);
+       assertThat(parentStore.status()).isNotEqualTo(RunStatus.WAITING_INPUT);
+-      assertThat(parentMemory.status()).isEqualTo(parentStore.status());
++      assertThat(parentMemory.status())
++          .isEqualTo(parentStore.status())
++          .isEqualTo(RunStatus.RUNNING);
+     } finally {
++      persistAllowed.countDown();
++      childResumeDecision.countDown();
+       localCoordinator.close();
++      if (dispatcher != null) {
++        dispatcher.join(15_000);
++      }
+     }
+   }
+ 
+diff --git a/qualityos-core/src/test/java/com/qualityos/core/delegation/MemoryRunStore.java b/qualityos-core/src/test/java/com/qualityos/core/delegation/MemoryRunStore.java
+index ce19ece..6b56b51 100644
+--- a/qualityos-core/src/test/java/com/qualityos/core/delegation/MemoryRunStore.java
++++ b/qualityos-core/src/test/java/com/qualityos/core/delegation/MemoryRunStore.java
+@@ -129,7 +129,8 @@ public final class MemoryRunStore implements RunStore {
+     RunRecord current = records.get(runId);
+     if (current == null
+         || current.status() != RunStatus.WAITING_INPUT
+-        || !java.util.Objects.equals(expectedWaitingRequestId, current.waitingRequestId())) {
++        || expectedWaitingRequestId == null
++        || !expectedWaitingRequestId.equals(current.waitingRequestId())) {
+       return false;
+     }
+     records.put(
+diff --git a/qualityos-core/src/test/java/com/qualityos/core/run/RunCoordinatorWaitingTest.java b/qualityos-core/src/test/java/com/qualityos/core/run/RunCoordinatorWaitingTest.java
+index 0c4a3b1..a73a1aa 100644
+--- a/qualityos-core/src/test/java/com/qualityos/core/run/RunCoordinatorWaitingTest.java
++++ b/qualityos-core/src/test/java/com/qualityos/core/run/RunCoordinatorWaitingTest.java
+@@ -131,6 +131,77 @@ class RunCoordinatorWaitingTest {
+     coordinator.close();
+   }
+ 
++  @Test
++  @DisplayName("null requestId fail-closed：不跳过内存匹配，内存与库都保持 WAITING_INPUT")
++  void nullRequestIdResumeFailsClosed() {
++    String runId = acceptRunning(coordinator, "run-null-request");
++    assertThat(coordinator.markWaiting(runId, "req-null-test", "{\"schemaVersion\":1}", Map.of()))
++        .isTrue();
++
++    assertThat(coordinator.resumeFromWaiting(runId, null, Map.of())).isFalse();
++
++    assertThat(coordinator.isWaiting(runId)).isTrue();
++    assertThat(coordinator.waitingForSession("cli:u:a").orElseThrow().requestId())
++        .isEqualTo("req-null-test");
++    RunRecord stored = store.findById(runId).orElseThrow();
++    assertThat(stored.status()).isEqualTo(RunStatus.WAITING_INPUT);
++    assertThat(stored.waitingRequestId()).isEqualTo("req-null-test");
++    RunRecord inMemory = coordinator.find(runId).orElseThrow();
++    assertThat(inMemory.status()).isEqualTo(RunStatus.WAITING_INPUT);
++    assertThat(inMemory.waitingRequestId()).isEqualTo("req-null-test");
++
++    // 正确 requestId 仍可恢复，证明内存未被 null 调用破坏。
++    assertThat(coordinator.resumeFromWaiting(runId, "req-null-test", Map.of())).isTrue();
++    assertThat(coordinator.isWaiting(runId)).isFalse();
++    assertThat(store.findById(runId).orElseThrow().status()).isEqualTo(RunStatus.RUNNING);
++    coordinator.close();
++  }
++
++  @Test
++  @DisplayName("持久层拒绝恢复时内存保持 WAITING_INPUT，可随后用同一 requestId 成功恢复")
++  void storeRejectedResumeKeepsMemoryWaiting() {
++    MemoryRunStore localStore = new MemoryRunStore();
++    RunCoordinator localCoordinator =
++        new RunCoordinator(
++            localStore,
++            bus,
++            clock,
++            Duration.ofSeconds(60),
++            new SensitiveDataSanitizer(List.of()),
++            false);
++    try {
++      String runId = acceptRunning(localCoordinator, "run-store-reject");
++      assertThat(
++              localCoordinator.markWaiting(
++                  runId, "req-store-fail", "{\"schemaVersion\":1}", Map.of()))
++          .isTrue();
++      Instant deadlineBefore = localCoordinator.context(runId).deadlineAt();
++      localStore.rejectResume = true;
++
++      assertThat(localCoordinator.resumeFromWaiting(runId, "req-store-fail", Map.of())).isFalse();
++
++      assertThat(localCoordinator.isWaiting(runId)).isTrue();
++      assertThat(localCoordinator.waitingForSession("cli:u:a").orElseThrow().requestId())
++          .isEqualTo("req-store-fail");
++      RunRecord stored = localStore.findById(runId).orElseThrow();
++      assertThat(stored.status()).isEqualTo(RunStatus.WAITING_INPUT);
++      assertThat(stored.waitingRequestId()).isEqualTo("req-store-fail");
++      RunRecord inMemory = localCoordinator.find(runId).orElseThrow();
++      assertThat(inMemory.status()).isEqualTo(RunStatus.WAITING_INPUT);
++      assertThat(inMemory.waitingRequestId()).isEqualTo("req-store-fail");
++      assertThat(inMemory.deadlineAt()).isEqualTo(Instant.MAX);
++      assertThat(localCoordinator.context(runId).deadlineAt()).isEqualTo(deadlineBefore);
++
++      localStore.rejectResume = false;
++      assertThat(localCoordinator.resumeFromWaiting(runId, "req-store-fail", Map.of())).isTrue();
++      assertThat(localCoordinator.isWaiting(runId)).isFalse();
++      assertThat(localStore.findById(runId).orElseThrow().status()).isEqualTo(RunStatus.RUNNING);
++    } finally {
++      localStore.rejectResume = false;
++      localCoordinator.close();
++    }
++  }
++
+   @Test
+   @DisplayName("等待中的会话拒绝新运行（409 语义）")
+   void waitingSessionRejectsNewRun() {
+@@ -151,6 +222,17 @@ class RunCoordinatorWaitingTest {
+     coordinator.close();
+   }
+ 
++  private static String acceptRunning(RunCoordinator target, String runId) {
++    String actual =
++        target.accept(
++            new RunCoordinator.Request(
++                "cli:u:a", "a", "web_stream", RunMode.NORMAL, "u", "trace", null, null),
++            runId);
++    target.publishAccepted(actual);
++    assertThat(target.markRunning(actual)).isTrue();
++    return actual;
++  }
++
+   private static final class MutableClock extends Clock {
+     private Instant now;
+ 
+@@ -180,6 +262,7 @@ class RunCoordinatorWaitingTest {
+ 
+   private static final class MemoryRunStore implements RunStore {
+     private final ConcurrentMap<String, RunRecord> records = new ConcurrentHashMap<>();
++    private volatile boolean rejectResume;
+ 
+     @Override
+     public void insert(RunRecord record) {
+@@ -317,6 +400,8 @@ class RunCoordinatorWaitingTest {
+       RunRecord current = records.get(runId);
+       if (current == null
+           || current.status() != RunStatus.WAITING_INPUT
++          || rejectResume
++          || expectedWaitingRequestId == null
+           || !expectedWaitingRequestId.equals(current.waitingRequestId())) {
+         return false;
+       }
+-- 
+2.47.3
+
