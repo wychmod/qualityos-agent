@@ -560,7 +560,7 @@ public class JdbcKnowledgeChunkStore implements ChunkStore {
             + "JOIN knowledge_bases kb ON kb.id = c.kb_id "
             + "WHERE f.kb_id = ? AND c.generation_id = kb.active_generation_id "
             + "AND knowledge_chunks_fts MATCH ? "
-            + QaSearchSql.where(filter)
+            + QaSearchSql.where(filter, false)
             + "ORDER BY raw_score LIMIT ?";
     List<Object> args = new ArrayList<>();
     args.add(kbId);
@@ -589,7 +589,7 @@ public class JdbcKnowledgeChunkStore implements ChunkStore {
             + "JOIN knowledge_bases kb ON kb.id = c.kb_id "
             + "WHERE c.kb_id = ? AND c.generation_id = kb.active_generation_id "
             + "AND c.search_vector @@ plainto_tsquery('simple', ?) "
-            + QaSearchSql.where(filter)
+            + QaSearchSql.where(filter, true)
             + "ORDER BY raw_score DESC LIMIT ?";
     List<Object> args = new ArrayList<>();
     args.add(query);
@@ -626,7 +626,7 @@ public class JdbcKnowledgeChunkStore implements ChunkStore {
                 java.util.Collections.nCopies(
                     terms.size(), "(LOWER(c.content) LIKE ? OR LOWER(c.heading_path) LIKE ?)"))
             + ") "
-            + QaSearchSql.where(filter)
+            + QaSearchSql.where(filter, postgres)
             + "ORDER BY c.chunk_index LIMIT ?";
     try {
       return jdbc.query(
@@ -657,7 +657,7 @@ public class JdbcKnowledgeChunkStore implements ChunkStore {
     String sql =
         "SELECT c.* FROM knowledge_chunks c "
             + "WHERE c.kb_id = ? AND c.generation_id = ? "
-            + QaSearchSql.where(filter);
+            + QaSearchSql.where(filter, postgres);
     List<Object> args = new ArrayList<>();
     args.add(kbId);
     args.add(generationId);

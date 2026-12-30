@@ -173,6 +173,45 @@ class QaKnowledgeHybridRagTest {
     }
   }
 
+  @Test
+  @DisplayName("TC-Q08-02 tag 过滤只匹配 tags 数组，大小写与转义语义一致")
+  void tagFilterRestrictsToTagsArrayAndEscapes() {
+    CountingEmbedding embeddings = new CountingEmbedding(new MockEmbeddingProvider());
+    QaKnowledgeServiceImpl service = service(embeddings);
+    try (ProjectContextHolder.Scope ignored = open("tagprobe2")) {
+      service.ingest(
+          new QaDocumentIngestRequest(
+              "schema/orders.sql",
+              QaDocType.SQL_DDL,
+              "1",
+              List.of("billing"),
+              "-- invoice schema\nCREATE TABLE orders (id INT PRIMARY KEY);"));
+
+      // SQL DDL metadata 含 primaryKeys:["id"]，但 id 不是 tags 数组的元素。
+      assertThat(searchTagged(service, "id").hits()).isEmpty();
+      assertThat(searchTagged(service, "billing").hits())
+          .extracting(QaKnowledgeHit::sourceKey)
+          .containsExactly("schema/orders.sql");
+      // SQLite LIKE 曾对 ASCII 大小写不敏感；现在两种方言都按精确值比较。
+      assertThat(searchTagged(service, "BILLING").hits()).isEmpty();
+
+      service.ingest(
+          new QaDocumentIngestRequest(
+              "tag/special.md",
+              QaDocType.PRD_MARKDOWN,
+              "1",
+              List.of("line\nbreak", "tab\there", "ha%ha_"),
+              "# Special\n\ninvoice widget gamma"));
+
+      for (String tag : List.of("line\nbreak", "tab\there", "ha%ha_")) {
+        assertThat(searchTagged(service, tag).hits())
+            .extracting(QaKnowledgeHit::sourceKey)
+            .contains("tag/special.md");
+      }
+      assertThat(searchTagged(service, "line").hits()).isEmpty();
+    }
+  }
+
   private static QaKnowledgeSearchResult searchTagged(QaKnowledgeServiceImpl service, String tag) {
     return service.search(new QaKnowledgeSearchRequest("invoice", null, null, tag, 5));
   }

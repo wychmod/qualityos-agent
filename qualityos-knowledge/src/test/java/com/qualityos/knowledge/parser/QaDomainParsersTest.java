@@ -192,6 +192,86 @@ class QaDomainParsersTest {
   }
 
   @Test
+  @DisplayName("TC-Q08-01 排序修饰词只在修饰位置跳过，first/last 列名保留")
+  void sqlModifierWordsRemainColumnNames() {
+    String ddl =
+        """
+        CREATE TABLE ordered_keys (
+          id INT,
+          first INT,
+          last INT,
+          CONSTRAINT pk PRIMARY KEY (id, first, last DESC NULLS LAST)
+        );
+        CREATE TABLE first_pk (
+          first INT PRIMARY KEY
+        );
+        CREATE TABLE fk_names (
+          first INT,
+          last INT,
+          FOREIGN KEY (first, last) REFERENCES parent_orders (id)
+        );
+        """;
+
+    var chunks = router.prepare(QaDocType.SQL_DDL, ddl, "kb", "kgen", "kdoc", "schema/words.sql");
+
+    assertThat(chunks).hasSize(3);
+    assertThat(primaryKeys(chunks.get(0))).containsExactly("id", "first", "last");
+    assertThat(primaryKeys(chunks.get(1))).containsExactly("first");
+    assertThat(meta(chunks.get(2)).path("foreignKeys").get(0).path("columns"))
+        .extracting(JsonNode::asText)
+        .containsExactly("first", "last");
+    assertThat(meta(chunks.get(2)).path("foreignKeys").get(0).path("references").asText())
+        .isEqualTo("parent_orders");
+  }
+
+  @Test
+  @DisplayName("TC-Q08-01 多段 schema 前缀跳过到表名，外键引用同样处理")
+  void sqlThreePartSchemaPrefixKeepsTableAndReferences() {
+    String ddl =
+        """
+        CREATE TABLE "db"."dbo"."orders" (id INT PRIMARY KEY);
+        CREATE TABLE [catalog].[dbo].[items] ([id] INT PRIMARY KEY);
+        CREATE TABLE child (
+          order_id INT,
+          FOREIGN KEY (order_id) REFERENCES "db"."dbo"."orders" (id),
+          FOREIGN KEY (order_id) REFERENCES [catalog].[dbo].[items] ([id])
+        );
+        """;
+
+    var chunks =
+        router.prepare(QaDocType.SQL_DDL, ddl, "kb", "kgen", "kdoc", "schema/qualified.sql");
+
+    assertThat(chunks).hasSize(3);
+    assertThat(meta(chunks.get(0)).path("tableName").asText()).isEqualTo("orders");
+    assertThat(meta(chunks.get(1)).path("tableName").asText()).isEqualTo("items");
+    assertThat(meta(chunks.get(2)).path("foreignKeys").get(0).path("references").asText())
+        .isEqualTo("orders");
+    assertThat(meta(chunks.get(2)).path("foreignKeys").get(1).path("references").asText())
+        .isEqualTo("items");
+  }
+
+  @Test
+  @DisplayName("TC-Q08-01 SQL Server 方括号转义还原为单个右括号")
+  void sqlServerBracketEscapeIsUnquoted() {
+    String ddl =
+        """
+        CREATE TABLE [ord]]ers] (
+          [i]]d] INT PRIMARY KEY,
+          parent_id INT,
+          FOREIGN KEY ([parent_id]) REFERENCES [ord]]ers] ([i]]d])
+        );
+        """;
+
+    var chunks = router.prepare(QaDocType.SQL_DDL, ddl, "kb", "kgen", "kdoc", "schema/escape.sql");
+
+    assertThat(chunks).hasSize(1);
+    assertThat(meta(chunks.get(0)).path("tableName").asText()).isEqualTo("ord]ers");
+    assertThat(primaryKeys(chunks.get(0))).containsExactly("i]d");
+    assertThat(meta(chunks.get(0)).path("foreignKeys").get(0).path("references").asText())
+        .isEqualTo("ord]ers");
+  }
+
+  @Test
   @DisplayName("TC-Q08-01 缺陷、代码摘要和 PRD 各自保留结构路径")
   void defectsCodeAndPrdStayWhole() {
     String defects =

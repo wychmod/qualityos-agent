@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import com.qualityos.core.knowledge.QaDocType;
 import com.qualityos.knowledge.MarkdownAwareChunker;
+import java.nio.charset.StandardCharsets;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -64,6 +65,95 @@ class OpenApiSpecRefBudgetTest {
 
     assertThat(chunks).hasSize(1);
     assertThat(chunks.get(0).content()).contains("\"name\"").doesNotContain("$refLimitExceeded");
+  }
+
+  @Test
+  @DisplayName("TC-Q08-01 大共享 schema 多次引用按节点与字节预算截断")
+  void largeSharedSchemaReferencedManyTimesStaysBounded() {
+    String spec = sharedSchemaSpec(400, 300);
+    assertThat(spec.getBytes(StandardCharsets.UTF_8).length).isLessThan(64 * 1024);
+
+    var chunks =
+        router.prepare(
+            QaDocType.OPENAPI_SPEC, spec, "kb", "kgen", "kdoc", "openapi/bulk-shared.yaml");
+
+    assertThat(chunks).hasSize(1);
+    byte[] content = chunks.get(0).content().getBytes(StandardCharsets.UTF_8);
+    assertThat(content.length).isLessThanOrEqualTo(1024 * 1024);
+    assertThat(chunks.get(0).content()).contains("$refLimitExceeded");
+  }
+
+  @Test
+  @DisplayName("TC-Q08-01 单操作超大字段序列化结果受字节上限约束")
+  void oversizedOperationScalarIsTruncated() {
+    String spec =
+        "openapi: 3.0.3\npaths:\n  /huge:\n    get:\n      operationId: huge\n"
+            + "      description: "
+            + "x".repeat(1_500_000)
+            + "\n      responses:\n        \"200\":\n          description: ok\n";
+
+    var chunks =
+        router.prepare(QaDocType.OPENAPI_SPEC, spec, "kb", "kgen", "kdoc", "openapi/huge.yaml");
+
+    assertThat(chunks).hasSize(1);
+    assertThat(chunks.get(0).content().getBytes(StandardCharsets.UTF_8).length)
+        .isLessThanOrEqualTo(1024 * 1024);
+    assertThat(chunks.get(0).content()).contains("$truncated");
+  }
+
+  @Test
+  @DisplayName("TC-Q08-01 两万层线性 $ref 链受深度上限保护不栈溢出")
+  void deepLinearRefChainStopsAtDepthLimit() {
+    String spec = linearRefChainSpec(20_000);
+
+    var chunks =
+        router.prepare(
+            QaDocType.OPENAPI_SPEC, spec, "kb", "kgen", "kdoc", "openapi/deep-chain.yaml");
+
+    assertThat(chunks).hasSize(1);
+    assertThat(chunks.get(0).content()).contains("$refLimitExceeded");
+    assertThat(chunks.get(0).content().getBytes(StandardCharsets.UTF_8).length)
+        .isLessThanOrEqualTo(1024 * 1024);
+  }
+
+  private static String sharedSchemaSpec(int refs, int fields) {
+    StringBuilder spec = new StringBuilder();
+    spec.append("openapi: 3.0.3\npaths:\n  /bulk:\n    get:\n      operationId: bulk\n");
+    spec.append("      responses:\n        \"200\":\n          content:\n");
+    spec.append("            application/json:\n              schema:\n");
+    spec.append("                type: object\n                properties:\n");
+    for (int index = 0; index < refs; index++) {
+      spec.append("                  p")
+          .append(index)
+          .append(": { $ref: \"#/components/schemas/Wide\" }\n");
+    }
+    spec.append("components:\n  schemas:\n    Wide:\n      type: object\n      properties:\n");
+    for (int index = 0; index < fields; index++) {
+      spec.append("        f")
+          .append(index)
+          .append(": { type: string, description: \"field ")
+          .append(index)
+          .append("\" }\n");
+    }
+    return spec.toString();
+  }
+
+  private static String linearRefChainSpec(int depth) {
+    StringBuilder spec = new StringBuilder();
+    spec.append("openapi: 3.0.3\npaths:\n  /chain:\n    get:\n      operationId: chain\n");
+    spec.append("      responses:\n        \"200\":\n          content:\n");
+    spec.append("            application/json:\n              schema:\n");
+    spec.append("                $ref: \"#/components/schemas/L0\"\n");
+    spec.append("components:\n  schemas:\n");
+    for (int level = 0; level < depth; level++) {
+      spec.append("    L")
+          .append(level)
+          .append(":\n      $ref: \"#/components/schemas/L")
+          .append(level + 1)
+          .append("\"\n");
+    }
+    spec.append("    L").append(depth).append(": { type: string }\n");
+    return spec.toString();
   }
 
   private static String fanOutSpec(int depth) {
