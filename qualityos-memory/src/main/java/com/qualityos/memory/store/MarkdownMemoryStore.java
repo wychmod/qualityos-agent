@@ -57,6 +57,18 @@ public class MarkdownMemoryStore implements LongTermMemoryStore {
       Pattern.compile("^- \\[([0-9]{4}-[0-9]{2}-[0-9]{2})\\] ");
 
   private static final String META_OPEN = "<!-- qualityos:mem ";
+
+  /**
+   * 更名前写下的旧标记（Q01 前的 {@code <!-- sableos:mem ... -->}），只用于读路径兼容。
+   *
+   * <p>Q01 只改了写路径前缀，已在磁盘上的 {@code MEMORY.md} 仍带旧标记。若不识别，旧行的条目 ID、关联键、分类与有效期全部丢失：
+   * 整段注释会被原样渲染进提示词，且探针查不到关联键会误判 {@code NOT_FOUND} 后盲目追加。写路径永远只输出 {@link #META_OPEN}。
+   */
+  private static final String LEGACY_META_OPEN = "<!-- sableos:mem ";
+
+  /** 写路径输出与读路径识别的全部元信息前缀，按长度降序（先试当前标记，再退回旧标记）。 */
+  private static final String[] META_PREFIXES = {META_OPEN, LEGACY_META_OPEN};
+
   private static final String META_CLOSE = " -->";
   private static final String LINE_PREFIX_FORMAT = "- [%s] ";
   private static final String EXPIRED_MARK_FORMAT = "[已过期·待复核 expiredAt=%s] ";
@@ -483,17 +495,23 @@ public class MarkdownMemoryStore implements LongTermMemoryStore {
         }
         body = rawLine.substring(prefix.end());
       }
-      int metaStart = body.lastIndexOf(META_OPEN);
       String content = body;
       MetaJson meta = null;
-      if (metaStart >= 0 && body.endsWith(META_CLOSE)) {
+      // 从后往前试两种前缀：当前 qualityos:mem 优先，再退回历史 sableos:mem。
+      // 每个前缀都取「最后一次出现」的位置，与旧实现一致，正文里出现的同类字样不会被误判。
+      for (String metaPrefix : META_PREFIXES) {
+        int metaStart = body.lastIndexOf(metaPrefix);
+        if (metaStart < 0 || !body.endsWith(META_CLOSE)) {
+          continue;
+        }
         String json =
-            body.substring(metaStart + META_OPEN.length(), body.length() - META_CLOSE.length());
+            body.substring(metaStart + metaPrefix.length(), body.length() - META_CLOSE.length());
         meta = parseMeta(json);
         // 只有元信息真能解析时才剥离注释：JSON 非法时保留整行，避免静默吞掉用户正文。
         if (meta != null) {
           content = body.substring(0, metaStart).strip();
         }
+        break;
       }
       return new Entry(date, content, toMetadata(meta), meta == null ? null : meta.id());
     }

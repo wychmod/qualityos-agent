@@ -160,6 +160,52 @@ class ThreeBackendCompatibilityTest {
     }
 
     @Test
+    @DisplayName("Q01：历史 sableos:mem 元信息仍按完整元信息解析，且渲染时不泄露注释")
+    void legacySableosMetaMarkerStillParsed() throws Exception {
+      // Q01 把写路径标记从 <!-- sableos:mem --> 改为 <!-- qualityos:mem -->；
+      // research.md D-05 明确要求「读路径同时兼容旧标记，以防历史 markdown 记忆损坏」。
+      Path dir = tempDir.resolve("memory").resolve(PROFILE);
+      Files.createDirectories(dir);
+      String legacyJson =
+          "{\"id\":\"mem_legacy1\",\"cid\":\"cid-legacy\",\"run\":\"run-legacy\","
+              + "\"cat\":\"CONVENTION\",\"by\":\"admin-1\",\"at\":\""
+              + NOW
+              + "\"}";
+      Files.writeString(
+          dir.resolve("MEMORY.md"),
+          "## 核心记忆\n"
+              + "- [2026-10-10] Q01 前写入的核心事实 <!-- sableos:mem "
+              + legacyJson
+              + " -->\n"
+              + "## 归档记忆\n"
+              + "- [2026-10-12] Q01 前写入的归档事实 <!-- sableos:mem {\"id\":\"mem_legacy2\"} -->\n",
+          StandardCharsets.UTF_8);
+
+      MarkdownMemoryStore store = new MarkdownMemoryStore(tempDir, CLOCK);
+
+      // 1) 渲染进提示词时不能把旧注释原样泄露给模型。
+      String rendered = store.load(PROFILE);
+      assertThat(rendered).contains("Q01 前写入的核心事实").contains("Q01 前写入的归档事实");
+      assertThat(rendered).doesNotContain("sableos:mem").doesNotContain("qualityos:mem");
+
+      // 2) 元信息必须仍被解析出来：条目 ID、关联键、分类、来源运行。
+      List<MemoryEntryRecord> entries = store.loadEntries(PROFILE, true);
+      MemoryEntryRecord core =
+          entries.stream()
+              .filter(r -> r.content().contains("Q01 前写入的核心事实"))
+              .findFirst()
+              .orElseThrow();
+      assertThat(core.entryId()).isEqualTo("mem_legacy1");
+      assertThat(core.metadata().correlationId()).isEqualTo("cid-legacy");
+      assertThat(core.metadata().sourceRunId()).isEqualTo("run-legacy");
+      assertThat(core.metadata().category()).isEqualTo(MemoryCategory.CONVENTION);
+
+      // 3) 按关联键回查探针必须命中旧标记行（否则重启对账会误判 NOT_FOUND 后盲目追加）。
+      assertThat(store.probeByCorrelationId(PROFILE, MemoryScope.CORE, "cid-legacy").outcome())
+          .isEqualTo(MemoryReconciliationProbe.ProbeOutcome.FOUND);
+    }
+
+    @Test
     @DisplayName("过期核心事实保留原文并标注；过期归档不注入")
     void expiredFacts() {
       MarkdownMemoryStore store = new MarkdownMemoryStore(tempDir, CLOCK);
