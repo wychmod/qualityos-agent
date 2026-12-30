@@ -1,4 +1,6 @@
-# GitHub 只读薄适配。X-MCP-Readonly 与 scopes 不是 McpConfigLoader 的键，加载时忽略。
+# GitHub 只读薄适配。McpConfigLoader 只认识文档列出的键（name/transport/command/env/url/credential_ref/
+# auth_header/auth_scheme/enabled/connect_timeout_ms/read_timeout_ms/project_id/target_env），
+# 不支持自定义 headers / scopes 键——只读范围请在 GitHub 侧令牌或网关策略上约束。
 servers:
   - name: github-readonly
     transport: http
@@ -13,5 +15,3 @@ servers:
     read_timeout_ms: 30000
     project_id: default
     target_env: local
-    X-MCP-Readonly: "true"
-    scopes: read

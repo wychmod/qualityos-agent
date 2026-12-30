@@ -5,6 +5,7 @@ import com.qualityos.core.eval.EvalDatasetStore;
 import com.qualityos.core.eval.EvalEngine;
 import com.qualityos.core.eval.EvalRunStore;
 import com.qualityos.core.run.RunAuditReader;
+import com.qualityos.core.run.RunCoordinator;
 import com.qualityos.core.schema.QaSchemaCatalog;
 import com.qualityos.core.workflow.WorkflowEngine;
 import com.qualityos.eval.DeterministicEvalScorer;
@@ -30,6 +31,7 @@ public class QaEvalConfiguration {
       EvalDatasetStore datasets,
       EvalRunStore runs,
       RunAuditReader audits,
+      RunCoordinator coordinator,
       ObjectProvider<AgentService> agents,
       ObjectProvider<WorkflowEngine> workflows,
       ObjectProvider<LlmJudgeEvalScorer.JudgeModel> judges,
@@ -42,6 +44,7 @@ public class QaEvalConfiguration {
         new DeterministicEvalScorer(audits, schemas),
         new LlmJudgeEvalScorer(schemas, judges.getIfAvailable()),
         new SpringEvalCaseExecutor(agents, workflows),
+        coordinator,
         concurrency);
   }
 }

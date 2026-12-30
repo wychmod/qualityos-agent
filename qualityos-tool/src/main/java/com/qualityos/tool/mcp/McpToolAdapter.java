@@ -87,21 +87,9 @@ public class McpToolAdapter implements QualityTool {
 
   @Override
   public ToolExecutionAttributes executionAttributes() {
-    McpSchema.ToolAnnotations annotations = tool.annotations();
-    if (annotations == null) {
-      return ToolExecutionAttributes.DEFAULT_UNKNOWN;
-    }
-    if (readOnlySerial(annotations)) {
-      return ToolExecutionAttributes.READ_ONLY_SERIAL;
-    }
+    // AGENTS §10-C ⑩：远端 MCP 工具一律保守按 DEFAULT_UNKNOWN（串行）处理，
+    // 不信任远端 readOnlyHint 作为并行放行或 EVAL 放行依据。
     return ToolExecutionAttributes.DEFAULT_UNKNOWN;
-  }
-
-  private static boolean readOnlySerial(McpSchema.ToolAnnotations annotations) {
-    if (!Boolean.TRUE.equals(annotations.readOnlyHint())) {
-      return false;
-    }
-    return !Boolean.TRUE.equals(annotations.destructiveHint());
   }
 
   @Override

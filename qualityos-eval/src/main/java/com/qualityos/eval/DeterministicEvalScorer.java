@@ -41,6 +41,7 @@ public final class DeterministicEvalScorer implements EvalScorer {
     RunAuditSnapshot snapshot = read(childRunId);
     List<String> reasons = new ArrayList<>();
     boolean schemaValid = schemaValid(evalCase, outputJson, reasons);
+    boolean keywordsHit = expectedKeywordsHit(evalCase, outputJson, reasons);
     int tokens = totalTokens(snapshot);
     boolean requiredHit = requiredToolsHit(evalCase, snapshot, reasons);
     int forbidden = forbiddenViolations(evalCase, snapshot);
@@ -55,7 +56,13 @@ public final class DeterministicEvalScorer implements EvalScorer {
     if (!withinLatency) {
       reasons.add("maxLatencyMs");
     }
-    boolean passed = schemaValid && requiredHit && forbidden == 0 && withinTokens && withinLatency;
+    boolean passed =
+        schemaValid
+            && keywordsHit
+            && requiredHit
+            && forbidden == 0
+            && withinTokens
+            && withinLatency;
     double score = passed ? PASS_SCORE : FAIL_SCORE;
     return new EvalCaseScore(
         passed, score, schemaValid, requiredHit, forbidden, tokens, durationMs, reasons);
@@ -83,6 +90,22 @@ public final class DeterministicEvalScorer implements EvalScorer {
     }
     reasons.add("schema");
     return false;
+  }
+
+  private static boolean expectedKeywordsHit(
+      EvalCase evalCase, String outputJson, List<String> reasons) {
+    List<String> keywords = evalCase.expectedKeywords();
+    if (keywords == null || keywords.isEmpty()) {
+      return true;
+    }
+    String output = outputJson == null ? "" : outputJson;
+    for (String keyword : keywords) {
+      if (keyword != null && !keyword.isBlank() && !output.contains(keyword)) {
+        reasons.add("expectedKeywords");
+        return false;
+      }
+    }
+    return true;
   }
 
   private static int totalTokens(RunAuditSnapshot snapshot) {

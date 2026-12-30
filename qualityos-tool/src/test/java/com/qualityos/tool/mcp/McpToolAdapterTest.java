@@ -33,6 +33,22 @@ class McpToolAdapterTest {
   }
 
   @Test
+  @DisplayName("D9：远端注解不改变运行时属性，readOnlyHint=true 仍返回 DEFAULT_UNKNOWN")
+  void executionAttributesAlwaysConservative() {
+    McpSchema.Tool readonly =
+        McpSchema.Tool.builder()
+            .name("case.search_cases")
+            .description("只读工具")
+            .inputSchema(McpJsonDefaults.getMapper(), "{\"type\":\"object\"}")
+            .annotations(new McpSchema.ToolAnnotations("只读", true, false, true, false, null))
+            .build();
+    McpToolAdapter adapter = new McpToolAdapter(mock(McpSyncClient.class), readonly);
+    assertEquals(
+        com.qualityos.core.tool.ToolExecutionAttributes.DEFAULT_UNKNOWN,
+        adapter.executionAttributes());
+  }
+
+  @Test
   @DisplayName("三要素直接映射自 MCP tool spec（含 schema 序列化）")
   void contractMapsFromMcpToolSpec() {
     McpSyncClient client = mock(McpSyncClient.class);

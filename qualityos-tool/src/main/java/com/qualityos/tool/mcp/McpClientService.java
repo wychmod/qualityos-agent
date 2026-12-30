@@ -29,6 +29,7 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
@@ -56,6 +57,10 @@ import org.slf4j.LoggerFactory;
 public class McpClientService implements McpServerRegistry {
 
   private static final Logger LOG = LoggerFactory.getLogger(McpClientService.class);
+
+  private static final String ENV_PREFIX = "env:";
+
+  private static final String CONFIG_PREFIX = "config:";
   private static final String TRANSPORT_STDIO = "stdio";
   private static final String REDIRECT_DISABLED_HINT = "http";
   private static final int MAX_RESPONSE_BYTES = 8 * 1024 * 1024;
@@ -475,7 +480,7 @@ public class McpClientService implements McpServerRegistry {
   }
 
   private void connectStdio(ToolRegistry targetRegistry, ManagedServer managed) {
-    McpServerConfig config = toConfig(managed.definition);
+    McpServerConfig config = withResolvedEnv(toConfig(managed.definition));
     Integer toolCount = 0;
     try {
       McpSyncClient client = clientFactory.apply(config);
@@ -725,6 +730,57 @@ public class McpClientService implements McpServerRegistry {
         definition.readTimeoutMs(),
         definition.projectId(),
         definition.targetEnv());
+  }
+
+  /**
+   * stdio 子进程的环境变量把 {@code env:NAME} / {@code config:KEY} 引用解析成实际值再传入；解析不到则不传该变量， 绝不把引用字面量传给子进程。
+   */
+  private McpServerConfig withResolvedEnv(McpServerConfig config) {
+    if (config.env() == null || config.env().isEmpty()) {
+      return config;
+    }
+    Map<String, String> resolved = new java.util.LinkedHashMap<>();
+    for (Map.Entry<String, String> entry : config.env().entrySet()) {
+      String value = entry.getValue();
+      if (value == null) {
+        continue;
+      }
+      if (value.startsWith(ENV_PREFIX) || value.startsWith(CONFIG_PREFIX)) {
+        String actual = resolveEnvReference(value);
+        if (actual != null) {
+          resolved.put(entry.getKey(), actual);
+        }
+      } else {
+        resolved.put(entry.getKey(), value);
+      }
+    }
+    return new McpServerConfig(
+        config.name(),
+        config.transport(),
+        config.command(),
+        resolved,
+        config.url(),
+        config.credentialRef(),
+        config.authHeaderName(),
+        config.authScheme(),
+        config.enabled(),
+        config.connectTimeoutMs(),
+        config.readTimeoutMs(),
+        config.projectId(),
+        config.targetEnv());
+  }
+
+  private String resolveEnvReference(String reference) {
+    if (credentialResolver != null) {
+      Optional<String> resolved = credentialResolver.resolve(reference);
+      if (resolved.isPresent()) {
+        return resolved.get();
+      }
+    }
+    if (reference.startsWith(ENV_PREFIX)) {
+      return System.getenv(reference.substring(ENV_PREFIX.length()));
+    }
+    return System.getProperty(reference.substring(CONFIG_PREFIX.length()));
   }
 
   /** 端点安全摘要：只保留 scheme://host[:port]/path，剥离 query 与 userinfo。管理视图与状态快照共用同一实现。 */

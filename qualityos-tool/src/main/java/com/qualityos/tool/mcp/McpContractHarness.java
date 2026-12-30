@@ -47,15 +47,16 @@ public final class McpContractHarness {
 
   public McpContractReport verify(McpContractServer server) {
     List<McpContractViolation> violations = new ArrayList<>();
-    String serverName = server == null ? "" : server.name();
-    if (server != null) {
-      checkCredentials(server, violations);
-      for (McpContractTool tool : server.tools()) {
-        checkTool(tool, violations);
-      }
+    if (server == null) {
+      violations.add(violation(McpContractRule.SERVER, "", "服务快照不能为空", "提供至少一个服务定义后再校验"));
+      return new McpContractReport("", "FAIL", violations);
+    }
+    checkCredentials(server, violations);
+    for (McpContractTool tool : server.tools()) {
+      checkTool(tool, violations);
     }
     String status = violations.isEmpty() ? "PASS" : "FAIL";
-    return new McpContractReport(serverName, status, violations);
+    return new McpContractReport(server.name(), status, violations);
   }
 
   private static void checkCredentials(

@@ -57,14 +57,15 @@ class EvalRunnerAndIsolationTest {
 
     EvalRunDetail first = engine.runEval(start(dataset.datasetId(), null));
     EvalRunDetail second = engine.runEval(start(dataset.datasetId(), null));
+    Map<String, String> ids = caseIds(store, dataset.datasetId());
 
     assertThat(first.results()).hasSize(5);
-    assertThat(scoreOf(first, "pass")).isEqualTo(1.0);
-    assertThat(tokensOf(first, "pass")).isEqualTo(15);
-    assertThat(passed(first, "miss")).isFalse();
-    assertThat(passed(first, "forbidden")).isFalse();
-    assertThat(passed(first, "budget")).isFalse();
-    assertThat(passed(first, "latency")).isFalse();
+    assertThat(scoreOf(first, ids, "pass")).isEqualTo(1.0);
+    assertThat(tokensOf(first, ids, "pass")).isEqualTo(15);
+    assertThat(passed(first, ids, "miss")).isFalse();
+    assertThat(passed(first, ids, "forbidden")).isFalse();
+    assertThat(passed(first, ids, "budget")).isFalse();
+    assertThat(passed(first, ids, "latency")).isFalse();
     assertThat(first.run().gateStatus().name()).isEqualTo("GATE_FAILED");
     assertThat(scores(first)).isEqualTo(scores(second));
   }
@@ -162,25 +163,34 @@ class EvalRunnerAndIsolationTest {
         maxLatency);
   }
 
-  private static double scoreOf(EvalRunDetail detail, String caseId) {
-    return result(detail, caseId).deterministicScore();
+  private static Map<String, String> caseIds(MemoryEvalStore store, String datasetId) {
+    Map<String, String> ids = new LinkedHashMap<>();
+    for (EvalCase evalCase : store.listCases(datasetId)) {
+      ids.put(evalCase.caseKey(), evalCase.caseId());
+    }
+    return ids;
   }
 
-  private static int tokensOf(EvalRunDetail detail, String caseId) {
-    return result(detail, caseId).totalTokens();
+  private static double scoreOf(EvalRunDetail detail, Map<String, String> ids, String key) {
+    return result(detail, ids, key).deterministicScore();
   }
 
-  private static boolean passed(EvalRunDetail detail, String caseId) {
-    return result(detail, caseId).passed();
+  private static int tokensOf(EvalRunDetail detail, Map<String, String> ids, String key) {
+    return result(detail, ids, key).totalTokens();
   }
 
-  private static EvalCaseResult result(EvalRunDetail detail, String caseId) {
+  private static boolean passed(EvalRunDetail detail, Map<String, String> ids, String key) {
+    return result(detail, ids, key).passed();
+  }
+
+  private static EvalCaseResult result(EvalRunDetail detail, Map<String, String> ids, String key) {
+    String caseId = ids.get(key);
     for (EvalCaseResult result : detail.results()) {
-      if (caseId.equals(result.caseId())) {
+      if (caseId != null && caseId.equals(result.caseId())) {
         return result;
       }
     }
-    throw new AssertionError(caseId);
+    throw new AssertionError(key);
   }
 
   private static List<Double> scores(EvalRunDetail detail) {

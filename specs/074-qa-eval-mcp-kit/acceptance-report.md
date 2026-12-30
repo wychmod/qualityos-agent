@@ -110,13 +110,13 @@ Skipped 4 的构成与 Q07 相同，本 Feature 没有新增跳过：
 
 | 主题 | 决策 |
 | --- | --- |
-| **新模块** | `qualityos-eval` 只通过 core 端口工作。根 `pom.xml` 的 `<modules>` 与 `<dependencyManagement>`、`qualityos-boot` 依赖、`ArchitectureTest` 的 `NON_CORE_MODULES` 与 `MODULE_PACKAGES` 已登记。web 与 cli 不依赖 eval。`pom.xml` 按任务声明依赖 `qualityos-workflow`，Java 源码不 import `com.qualityos.workflow`。父 POM 的依赖收敛是警告，ArchUnit 只看类依赖 |
+| **新模块** | `qualityos-eval` 只通过 core 端口工作。根 `pom.xml` 的 `<modules>` 与 `<dependencyManagement>`、`qualityos-boot` 依赖、`ArchitectureTest` 的 `NON_CORE_MODULES` 与 `MODULE_PACKAGES` 已登记。web 与 cli 不依赖 eval。`pom.xml` 不声明 `qualityos-workflow`，Java 源码不 import `com.qualityos.workflow`。父 POM 的依赖收敛是警告，ArchUnit 只看类依赖 |
 | **与 059 并存** | `DefaultEvalRunner` / `EvalConfiguration` 保留。新引擎是 `QaEvalEngineImpl`，由 `QaEvalConfiguration` 在 `@Bean` 里 `new` 出来（类是 `final`，不是 `@Component`）。配置类 `@ConditionalOnBean(EvalDatasetStore.class)`。`EvalCommand` 的 `--suite` 改为非必填，缺套件时在 `call()` 里返回 059 的 `INPUT_ERROR`（3） |
 | **退出码** | 059 的 `EvalExitCode` 0/1/2/3 不动。新子命令门禁失败是 `GATE_FAILED`（4）。契约草稿里「新命令 `INPUT_ERROR=2`」让位于 059：新命令的缺参、非法 `--output`、非法并发、缺套件、缺基线、`EvalNotFoundException` 与 `IllegalArgumentException` 都是 3。运行失败是 1。`TC-Q09-02` 断言退出码 4。MCP 校验是另一套：`McpVerifyExitCode` 通过 0、违规 1、参数错误 2、连接失败 3 |
-| **隔离** | `RunMode` 增加 `EVAL`。`EvalRuns.isEval` 在模式为 EVAL 或入口为 `eval` 时为真。记忆提取与出站钩子走与 PREFLIGHT 相同的跳过。`EvalToolGuard` 拒绝非只读工具。`McpToolAdapter`：`readOnlyHint==TRUE` 且 `destructiveHint!=TRUE` 映射为 `READ_ONLY_SERIAL`，否则 `DEFAULT_UNKNOWN` |
+| **隔离** | `RunMode` 增加 `EVAL`。`EvalRuns.isEval` 在模式为 EVAL 或入口为 `eval` 时为真。记忆提取与出站钩子走与 PREFLIGHT 相同的跳过。`EvalToolGuard` 拒绝非只读工具。`McpToolAdapter`：远端工具一律返回 `DEFAULT_UNKNOWN`（不信任远端 `readOnlyHint`，见 AGENTS §10-C ⑩），注解只用于契约校验 |
 | **评分** | 确定性分从审计读 schema、必调工具、禁调次数、令牌与时延。裁判 schema 名是 `eval.judge_score.v1`，已进入 `QaSchemaCatalog`。模型为 null 或量规为空白时记 `SKIPPED`，不记 `JUDGE_ERROR`。生产路径没有装配裁判客户端 |
 | **门禁** | 通过率下降超过 0.03，或平均令牌上升超过 0.30，或 `forbiddenToolCount > 0`，即 `GATE_FAILED`。没有基线时禁调次数大于 0 也失败 |
-| **引擎** | 用例并发用方法内的 `Executors.newVirtualThreadPerTaskExecutor()` 与 `Semaphore`，提交前捕获 `RuntimeContextSnapshot`。预算超出只停止继续收集尚未计分的结果，不取消已经提交的虚拟线程。不用 `StructuredTaskScope`，也不在虚拟线程上对数据库加 `synchronized` |
+| **引擎** | 用例并发用方法内的 `Executors.newVirtualThreadPerTaskExecutor()` 与 `Semaphore`，提交前捕获 `RuntimeContextSnapshot`。预算超出后未开始的题目按 `maxTotalTokens` 跳过、不再执行。不用 `StructuredTaskScope`，也不在虚拟线程上对数据库加 `synchronized` |
 | **执行端口** | `EvalCaseExecutor` 在 core。boot 的 `SpringEvalCaseExecutor` 对非 WORKFLOW 调 `AgentService.process`，对 WORKFLOW 调 `WorkflowEngine.start`。用 `ObjectProvider`，缺 Bean 的局部测试不会在装配期炸开 |
 | **存储** | `JpaEvalStore` 不能声明为 `final`：`@Transactional` 在 Boot 默认 CGLIB 下要生成子类。写方法带 `rollbackFor = Exception.class`。PostgreSQL 时刻列是 `TIMESTAMPTZ`。数据集没有 env 列，对象级校验用数据集的 `projectId` 加上活动 env |
 | **REST** | `EvalApiController` 只依赖 core 的 `EvalEngine`。`POST/GET /api/v1/eval/datasets`、`POST /api/v1/eval/runs`、`GET /api/v1/eval/runs/{evalRunId}`。先认证，再对账作用域，读运行时做对象级项目校验。`EvalNotFoundException` 映射 404 |

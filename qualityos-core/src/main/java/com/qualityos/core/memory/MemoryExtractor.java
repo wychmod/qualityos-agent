@@ -48,6 +48,8 @@ public interface MemoryExtractor {
     SKIPPED_DISABLED,
     /** 试验运行，硬排除。 */
     SKIPPED_PREFLIGHT,
+    /** 评测运行，硬排除。 */
+    SKIPPED_EVAL,
     /** 非 COMPLETED 终态。 */
     SKIPPED_NON_COMPLETED,
     /** 渠道 / 可见性 / 敏感策略排除。 */

@@ -131,6 +131,68 @@ class EvalGateAndJudgeTest {
   }
 
   @Test
+  @DisplayName("D3/D11：CLI 透传 --project/--env/--max-total-tokens，与 REST 同一请求口径")
+  void cliForwardsProjectEnvAndBudget() {
+    java.util.concurrent.atomic.AtomicReference<EvalStartRequest> seen =
+        new java.util.concurrent.atomic.AtomicReference<>();
+    EvalRunDetail detail =
+        new EvalRunDetail(
+            copy(
+                new EvalRun(
+                    "evr-cli",
+                    "eds",
+                    "order",
+                    "fat",
+                    "AGENT",
+                    "qa",
+                    null,
+                    EvalGateStatus.GATE_PASSED,
+                    List.of(),
+                    1,
+                    1,
+                    1.0,
+                    1.0,
+                    1.0,
+                    0,
+                    STARTED,
+                    STARTED),
+                "evr-cli",
+                1.0,
+                1.0,
+                0,
+                EvalGateStatus.GATE_PASSED,
+                List.of()),
+            List.of());
+    ByteArrayOutputStream stdout = new ByteArrayOutputStream();
+    CommandLine line =
+        new CommandLine(
+            new EvalCommand.Run(
+                request -> {
+                  seen.set(request);
+                  return detail;
+                }));
+    line.setOut(new PrintWriter(stdout, true, StandardCharsets.UTF_8));
+    int exit =
+        line.execute(
+            "--dataset",
+            "eds",
+            "--target-agent",
+            "qa",
+            "--project",
+            "order",
+            "--env",
+            "fat",
+            "--max-total-tokens",
+            "123",
+            "--output",
+            "json");
+    assertThat(exit).isZero();
+    assertThat(seen.get().projectId()).isEqualTo("order");
+    assertThat(seen.get().env()).isEqualTo("fat");
+    assertThat(seen.get().maxTotalTokens()).isEqualTo(123);
+  }
+
+  @Test
   @DisplayName("TC-Q09-02 跨项目评测运行返回 403")
   void crossProjectRunIsForbidden() throws Exception {
     EvalApiController controller =

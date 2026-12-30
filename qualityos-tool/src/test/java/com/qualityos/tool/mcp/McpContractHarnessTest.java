@@ -25,6 +25,55 @@ class McpContractHarnessTest {
   }
 
   @Test
+  @DisplayName("D12：null 服务快照必须 FAIL，不能空违规 PASS")
+  void nullServerIsRejected() {
+    McpContractReport report = harness.verify(null);
+    assertThat(report.status()).isEqualTo("FAIL");
+    assertThat(report.exitCode()).isEqualTo(McpVerifyExitCode.FAIL.code());
+    assertThat(report.violations()).extracting(McpContractViolation::ruleId).contains("SERVER");
+  }
+
+  @Test
+  @DisplayName("D12：描述文本里的 image/gif 不误判为图片输出 MIME")
+  void imageMimeRegexOnlyReadsExplicitSchemaKeys() {
+    String schema =
+        "{\"type\":\"object\",\"description\":\"不要返回 image/gif 文本\","
+            + "\"properties\":{\"shot\":{\"type\":\"string\",\"contentMediaType\":\"image/png\"}}}";
+    com.qualityos.core.mcp.McpServerDefinition definition =
+        new com.qualityos.core.mcp.McpServerDefinition(
+            "playwright",
+            com.qualityos.core.mcp.McpTransportType.STDIO,
+            true,
+            "npx",
+            java.util.Map.of(),
+            null,
+            null,
+            "Authorization",
+            "Bearer",
+            1000,
+            1000,
+            com.qualityos.core.mcp.McpServerSource.DATABASE,
+            null,
+            null,
+            null,
+            "default",
+            "local");
+    com.qualityos.tool.mcp.McpContractServer snapshot =
+        McpContractSnapshots.from(
+            definition,
+            List.of(
+                io.modelcontextprotocol.spec.McpSchema.Tool.builder()
+                    .name("ui.capture_screenshot")
+                    .description("截图")
+                    .inputSchema(io.modelcontextprotocol.json.McpJsonDefaults.getMapper(), schema)
+                    .annotations(
+                        new io.modelcontextprotocol.spec.McpSchema.ToolAnnotations(
+                            "截图", true, false, true, false, null))
+                    .build()));
+    assertThat(snapshot.tools().get(0).imageMimeTypes()).containsExactly("image/png");
+  }
+
+  @Test
   @DisplayName("坏名字、缺注解、明文凭据、非法错误码和图片类型都被点名")
   void brokenServerListsViolations() {
     McpContractTool broken =

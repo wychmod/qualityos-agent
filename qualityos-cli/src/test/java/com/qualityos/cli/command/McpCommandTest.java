@@ -30,11 +30,13 @@ class McpCommandTest {
   void passAndFail() {
     Execution pass =
         execute(
-            server -> new McpContractReport(server, "PASS", List.of()), "--server", "playwright");
+            (server, projectId, env) -> new McpContractReport(server, "PASS", List.of()),
+            "--server",
+            "playwright");
     assertThat(pass.exitCode()).isEqualTo(McpVerifyExitCode.PASS.code());
     Execution fail =
         execute(
-            server ->
+            (server, projectId, env) ->
                 new McpContractReport(
                     server,
                     "FAIL",
@@ -50,7 +52,7 @@ class McpCommandTest {
   void unknownAndDisconnected() {
     Execution unknown =
         execute(
-            server -> {
+            (server, projectId, env) -> {
               throw new IllegalArgumentException("未知 MCP 服务");
             },
             "--server",
@@ -58,12 +60,33 @@ class McpCommandTest {
     assertThat(unknown.exitCode()).isEqualTo(McpVerifyExitCode.INPUT_ERROR.code());
     Execution down =
         execute(
-            server -> {
+            (server, projectId, env) -> {
               throw new IllegalStateException("MCP 服务未连接");
             },
             "--server",
             "down");
     assertThat(down.exitCode()).isEqualTo(McpVerifyExitCode.CONNECT_ERROR.code());
+  }
+
+  @Test
+  @DisplayName("--project/--env 透传给校验器，未指定时归一为 default/local")
+  void projectAndEnvForwardedToVerifier() {
+    java.util.concurrent.atomic.AtomicReference<String> seen =
+        new java.util.concurrent.atomic.AtomicReference<>();
+    Execution execution =
+        execute(
+            (server, projectId, env) -> {
+              seen.set(projectId + "/" + env);
+              return new McpContractReport(server, "PASS", List.of());
+            },
+            "--server",
+            "playwright",
+            "--project",
+            "order",
+            "--env",
+            "fat");
+    assertThat(execution.exitCode()).isEqualTo(McpVerifyExitCode.PASS.code());
+    assertThat(seen.get()).isEqualTo("order/fat");
   }
 
   private static Execution execute(McpCommand.McpVerifier verifier, String... args) {

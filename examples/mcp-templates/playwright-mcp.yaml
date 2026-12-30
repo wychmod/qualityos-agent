@@ -1,12 +1,11 @@
+# Playwright MCP 模板。env 的值支持 env:NAME / config:KEY 引用，连接时解析后传给 stdio 子进程。
+# stdio 服务不使用 HTTP 认证头；凭据请用受支持的 env 引用（如 PLAYWRIGHT_TOKEN: env:PLAYWRIGHT_TOKEN）。
 servers:
   - name: playwright
     transport: stdio
     command: npx @playwright/mcp@latest
     env:
       PLAYWRIGHT_BROWSERS_PATH: env:PLAYWRIGHT_BROWSERS_PATH
-    credential_ref: env:PLAYWRIGHT_TOKEN
-    auth_header: Authorization
-    auth_scheme: Bearer
     enabled: true
     connect_timeout_ms: 10000
     read_timeout_ms: 30000

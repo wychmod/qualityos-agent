@@ -366,8 +366,11 @@ public class EvalCommand implements Callable<Integer> {
     @Option(names = "--env", description = "环境标识")
     String env;
 
-    @Option(names = "--judge-provider", description = "裁判 Profile，可空")
+    @Option(names = "--judge-provider", description = "裁判 Profile（预留字段，当前未装配裁判客户端时忽略）")
     String judgeProvider;
+
+    @Option(names = "--max-total-tokens", description = "整轮评测 Token 总预算上限（超出后未开始题目跳过）")
+    Integer maxTotalTokens;
 
     @Option(names = "--output", defaultValue = "json", description = "输出模式，只接受 json")
     String output;
@@ -399,6 +402,9 @@ public class EvalCommand implements Callable<Integer> {
       if (targetsInvalid(targetAgent, targetWorkflow)) {
         return reject("eval run: --target-agent 与 --target-workflow 必须且只能指定一个");
       }
+      if (maxTotalTokens != null && maxTotalTokens <= 0) {
+        return reject("eval run: --max-total-tokens 必须大于 0");
+      }
       ProjectContext scope = ProjectContext.ofOrDefault(blankToNull(project), blankToNull(env));
       boolean agentSet = present(targetAgent);
       EvalStartRequest request =
@@ -410,7 +416,7 @@ public class EvalCommand implements Callable<Integer> {
               agentSet ? targetAgent.trim() : targetWorkflow.trim(),
               blankToNull(baseline),
               blankToNull(judgeProvider),
-              null);
+              maxTotalTokens);
       EvalRunDetail detail;
       try {
         detail = runner.run(request);

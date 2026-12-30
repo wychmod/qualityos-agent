@@ -20,10 +20,6 @@
       <artifactId>qualityos-core</artifactId>
     </dependency>
     <dependency>
-      <groupId>com.qualityos</groupId>
-      <artifactId>qualityos-workflow</artifactId>
-    </dependency>
-    <dependency>
       <groupId>org.slf4j</groupId>
       <artifactId>slf4j-api</artifactId>
     </dependency>

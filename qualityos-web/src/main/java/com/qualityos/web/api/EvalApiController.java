@@ -36,6 +36,10 @@ import org.springframework.web.bind.annotation.RestController;
             + "SPRING_ENDPOINT 是无认证部署前提的通用提示，不适用于本控制器。")
 public class EvalApiController {
 
+  private static final String TARGET_AGENT = "AGENT";
+
+  private static final String TARGET_WORKFLOW = "WORKFLOW";
+
   private final EvalEngine engine;
   private final AccessAuthorizer authorizer;
   private final boolean enforced;
@@ -62,6 +66,7 @@ public class EvalApiController {
       if (body.taskType() == null || body.taskType().isBlank()) {
         throw new IllegalArgumentException("评测集任务类型不能为空");
       }
+      EvalTaskType taskType = parseTaskType(body.taskType());
       ProjectContext active = ProjectContextHolder.current();
       EvalDataset dataset =
           new EvalDataset(
@@ -69,7 +74,7 @@ public class EvalApiController {
               active.projectId(),
               body.name(),
               body.version(),
-              EvalTaskType.valueOf(body.taskType()),
+              taskType,
               body.description(),
               Instant.now());
       return ApiResponse.ok(engine.importDataset(dataset, toCases(body.cases())));
@@ -90,6 +95,13 @@ public class EvalApiController {
       StartEvalBody values = body == null ? StartEvalBody.empty() : body;
       if (values.datasetId() == null || values.datasetId().isBlank()) {
         throw new IllegalArgumentException("datasetId 不能为空");
+      }
+      if (values.targetName() == null || values.targetName().isBlank()) {
+        throw new IllegalArgumentException("targetName 不能为空");
+      }
+      validateTargetType(values.targetType());
+      if (values.maxTotalTokens() != null && values.maxTotalTokens() <= 0) {
+        throw new IllegalArgumentException("maxTotalTokens 必须大于 0");
       }
       ProjectContext active = ProjectContextHolder.current();
       Principal principal = authorizer.requireAuthenticated(PrincipalContext.current());
@@ -157,12 +169,46 @@ public class EvalApiController {
     return scope;
   }
 
+  private static EvalTaskType parseTaskType(String raw) {
+    try {
+      return EvalTaskType.valueOf(raw.trim());
+    } catch (IllegalArgumentException invalid) {
+      throw new IllegalArgumentException(
+          "taskType 只能是 TEST_CASE_GEN、FAILURE_TRIAGE、AUTO_HEAL 或 RISK_GATE");
+    }
+  }
+
+  private static void validateTargetType(String targetType) {
+    if (!TARGET_AGENT.equals(targetType) && !TARGET_WORKFLOW.equals(targetType)) {
+      throw new IllegalArgumentException("targetType 只能是 AGENT 或 WORKFLOW");
+    }
+  }
+
   private static List<EvalCase> toCases(List<CaseBody> cases) {
     if (cases == null) {
       return List.of();
     }
     List<EvalCase> mapped = new ArrayList<>(cases.size());
+    java.util.Set<String> keys = new java.util.HashSet<>();
     for (CaseBody item : cases) {
+      if (item == null) {
+        throw new IllegalArgumentException("评测题不能为空");
+      }
+      if (item.caseKey() == null || item.caseKey().isBlank()) {
+        throw new IllegalArgumentException("评测题 caseKey 不能为空");
+      }
+      if (item.prompt() == null || item.prompt().isBlank()) {
+        throw new IllegalArgumentException("评测题 prompt 不能为空");
+      }
+      if (!keys.add(item.caseKey())) {
+        throw new IllegalArgumentException("评测题 caseKey 重复：" + item.caseKey());
+      }
+      if (item.maxTokens() != null && item.maxTokens() <= 0) {
+        throw new IllegalArgumentException("评测题 maxTokens 必须大于 0");
+      }
+      if (item.maxLatencyMs() != null && item.maxLatencyMs() <= 0) {
+        throw new IllegalArgumentException("评测题 maxLatencyMs 必须大于 0");
+      }
       mapped.add(
           new EvalCase(
               null,

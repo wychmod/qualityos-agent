@@ -37,7 +37,7 @@
 
 `readOnlyHint`、`destructiveHint`、`idempotentHint` 三个布尔值都必须显式出现。缺任何一个记 `ANNOTATIONS`。未注解的工具在 `RunMode.EVAL` 里按会改变状态处理，并被 `[DENIED:EVAL]` 拒绝。
 
-只读且非破坏（`readOnlyHint=true` 且 `destructiveHint` 不是 `true`）映射为 `READ_ONLY_SERIAL`。其余映射为 `DEFAULT_UNKNOWN`。
+运行时不信任远端注解：`McpToolAdapter.executionAttributes()` 对所有远端 MCP 工具一律返回 `DEFAULT_UNKNOWN`（串行、不可并行），`readOnlyHint` / `destructiveHint` 只用于本契约文档校验（`mcp verify`），**不作为并行放行或 `EVAL` 放行依据**；`EVAL` 下远端 MCP 工具默认被 `[DENIED:EVAL]` 拒绝。`McpConfigLoader` 只支持文档列出的键，不支持自定义 `headers` / `scopes`；stdio `env` 值支持 `env:` / `config:` 引用并在连接前解析，stdio 不使用 HTTP 认证头。
 
 ## 4. 错误码
 

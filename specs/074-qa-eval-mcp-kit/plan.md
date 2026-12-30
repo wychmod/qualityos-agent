@@ -65,7 +65,7 @@ qualityos-eval/                                                          # NEW M
     └── package-info.java
 
 qualityos-tool/src/main/java/com/qualityos/tool/mcp/
-├── McpToolAdapter.java                                                  # MODIFY: implement executionAttributes() (readOnlyHint==true && destructiveHint!=true -> READ_ONLY_SERIAL, else DEFAULT_UNKNOWN)
+├── McpToolAdapter.java                                                  # MODIFY: executionAttributes() 保守返回 DEFAULT_UNKNOWN（AGENTS §10-C ⑩：不信任远端 readOnlyHint）
 ├── McpContractRule.java / McpContractViolation.java / McpContractReport.java # NEW
 └── McpContractHarness.java                                              # NEW validates naming, schema, hints, error codes, creds, ImageContent
 
@@ -93,7 +93,7 @@ qualityos-boot/
 
 docs/requirements/qualityos/MCP-CONTRACT.md                              # NEW 14-domain QA MCP specification (case, design, git, ui, api, data, precision, perf, chaos, sec, obs, metrics, env, report)
 examples/mcp-templates/playwright-mcp.yaml                               # NEW benchmark config template using exact McpConfigLoader keys (servers:, project_id, target_env)
-examples/mcp-templates/github-readonly-mcp.yaml                          # NEW benchmark read-only GitHub MCP template (X-MCP-Readonly: true, repos/pull_requests/actions) + CODING adapter notes
+examples/mcp-templates/github-readonly-mcp.yaml                          # NEW benchmark read-only GitHub MCP template（只用 McpConfigLoader 支持的键；不写 headers/X-MCP-Readonly/scopes）
 ```
 
 ## Ordinary-Model Execution Guardrails

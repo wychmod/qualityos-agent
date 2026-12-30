@@ -203,7 +203,7 @@ class LlmMemoryExtractorTest {
             CLOCK);
 
     assertThat(extractor.submitAsync(request(enabledProfile(), RunMode.EVAL)))
-        .isEqualTo(MemoryExtractor.SubmitOutcome.SKIPPED_PREFLIGHT);
+        .isEqualTo(MemoryExtractor.SubmitOutcome.SKIPPED_EVAL);
     assertThat(store.inserted).isEmpty();
   }
 

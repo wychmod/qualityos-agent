@@ -38,7 +38,7 @@ public class McpCommand implements Runnable {
     new CommandLine(this).usage(System.out);
   }
 
-  static McpContractReport verifyWithSpring(String serverName) {
+  static McpContractReport verifyWithSpring(String serverName, String projectId, String env) {
     String previous = System.getProperty(LOG_TARGET_PROPERTY);
     System.setProperty(LOG_TARGET_PROPERTY, "System.err");
     try (ConfigurableApplicationContext context =
@@ -49,7 +49,8 @@ public class McpCommand implements Runnable {
             .registerShutdownHook(false)
             .properties(UNATTENDED_PROPERTY + "=true")
             .run()) {
-      return new McpContractVerifier().verify(context.getBean(McpClientService.class), serverName);
+      return new McpContractVerifier()
+          .verify(context.getBean(McpClientService.class), serverName, projectId, env);
     } finally {
       if (previous == null) {
         System.clearProperty(LOG_TARGET_PROPERTY);
@@ -103,9 +104,13 @@ public class McpCommand implements Runnable {
       if (server == null || server.isBlank()) {
         return reject("mcp verify: 缺少 --server");
       }
+      com.qualityos.core.project.ProjectContext scope =
+          com.qualityos.core.project.ProjectContext.ofOrDefault(
+              project == null || project.isBlank() ? null : project.trim(),
+              env == null || env.isBlank() ? null : env.trim());
       McpContractReport report;
       try {
-        report = verifier.verify(server.trim());
+        report = verifier.verify(server.trim(), scope.projectId(), scope.env());
       } catch (IllegalArgumentException ex) {
         return reject(ex.getMessage());
       } catch (IllegalStateException ex) {
@@ -158,6 +163,6 @@ public class McpCommand implements Runnable {
   /** 可替换的校验口。 */
   @FunctionalInterface
   public interface McpVerifier {
-    McpContractReport verify(String serverName);
+    McpContractReport verify(String serverName, String projectId, String env);
   }
 }

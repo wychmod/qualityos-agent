@@ -13,8 +13,10 @@ import com.qualityos.core.eval.EvalRunStore;
 import com.qualityos.core.eval.EvalTaskType;
 import edu.umd.cs.findbugs.annotations.SuppressFBWarnings;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 import org.springframework.stereotype.Repository;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -57,8 +59,11 @@ public class JpaEvalStore implements EvalDatasetStore, EvalRunStore {
   @Override
   @Transactional(rollbackFor = Exception.class)
   public void saveDataset(EvalDataset dataset, List<EvalCase> caseRows) {
-    EvalDatasetEntity entity =
-        datasets.findById(dataset.datasetId()).orElseGet(EvalDatasetEntity::new);
+    if (datasets.existsById(dataset.datasetId())) {
+      throw new IllegalArgumentException("评测集不可覆盖：已存在 " + dataset.datasetId());
+    }
+    validateCaseRows(dataset.datasetId(), caseRows);
+    EvalDatasetEntity entity = new EvalDatasetEntity();
     entity.setDatasetId(dataset.datasetId());
     entity.setProjectId(dataset.projectId());
     entity.setName(dataset.name());
@@ -67,13 +72,33 @@ public class JpaEvalStore implements EvalDatasetStore, EvalRunStore {
     entity.setDescription(dataset.description());
     entity.setCreatedAt(dataset.createdAt());
     datasets.save(entity);
-    cases.deleteByDatasetId(dataset.datasetId());
-    cases.flush();
     if (caseRows == null) {
       return;
     }
     for (EvalCase evalCase : caseRows) {
       cases.save(toCaseEntity(evalCase));
+    }
+  }
+
+  /** 评测集不可变：题目 ID 必须归本评测集，且同一个 caseId 不能被另一个数据集复用/改写。 */
+  private void validateCaseRows(String datasetId, List<EvalCase> caseRows) {
+    if (caseRows == null) {
+      return;
+    }
+    Set<String> seen = new HashSet<>();
+    for (EvalCase evalCase : caseRows) {
+      if (evalCase == null || evalCase.caseId() == null || evalCase.caseId().isBlank()) {
+        throw new IllegalArgumentException("评测题 caseId 不能为空");
+      }
+      if (!datasetId.equals(evalCase.datasetId())) {
+        throw new IllegalArgumentException("评测题 dataset_id 与评测集不一致：" + evalCase.caseId());
+      }
+      if (!seen.add(evalCase.caseId())) {
+        throw new IllegalArgumentException("评测题 caseId 重复：" + evalCase.caseId());
+      }
+      if (cases.existsById(evalCase.caseId())) {
+        throw new IllegalArgumentException("评测题 caseId 已存在，不能跨数据集改写：" + evalCase.caseId());
+      }
     }
   }
 

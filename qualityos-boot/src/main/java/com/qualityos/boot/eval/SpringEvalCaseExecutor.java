@@ -3,6 +3,8 @@ package com.qualityos.boot.eval;
 import com.qualityos.core.agent.AgentService;
 import com.qualityos.core.eval.EvalCaseExecutor;
 import com.qualityos.core.eval.EvalRuns;
+import com.qualityos.core.project.ProjectContext;
+import com.qualityos.core.run.RunMode;
 import com.qualityos.core.session.Session;
 import com.qualityos.core.workflow.WorkflowEngine;
 import com.qualityos.core.workflow.WorkflowRunDetail;
@@ -57,18 +59,20 @@ final class SpringEvalCaseExecutor implements EvalCaseExecutor {
       throw new IllegalStateException("工作流引擎未装配");
     }
     String vars = request.evalCase().contextJson();
+    ProjectContext scope = ProjectContext.ofOrDefault(request.projectId(), request.env());
     WorkflowRunDetail detail =
         engine.start(
             new WorkflowStartRequest(
-                request.projectId(),
-                request.env(),
+                scope.projectId(),
+                scope.env(),
                 request.targetName(),
                 vars == null || vars.isBlank() ? "{}" : vars,
                 null,
                 null,
                 null,
                 false,
-                request.evalRunId()));
+                request.evalRunId(),
+                RunMode.EVAL));
     if (detail == null || detail.run() == null || detail.run().outputJson() == null) {
       return "";
     }

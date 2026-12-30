@@ -9,15 +9,17 @@ import io.modelcontextprotocol.spec.McpSchema;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
+import java.util.Set;
 
 /** 把已连接的 MCP 工具列表收成契约快照。 */
 public final class McpContractSnapshots {
 
-  private static final Pattern IMAGE_MIME = Pattern.compile("image/[a-z0-9.+-]+");
-
   private static final ObjectMapper MAPPER = new ObjectMapper();
+
+  private static final Set<String> IMAGE_KEYS =
+      Set.of("contentMediaType", "mimeType", "mimeTypes", "outputMimeTypes");
+
+  private static final String IMAGE_PREFIX = "image/";
 
   private McpContractSnapshots() {}
 
@@ -57,37 +59,79 @@ public final class McpContractSnapshots {
   }
 
   private static List<String> errorCodes(String schema) {
+    JsonNode node = parseSchema(schema);
+    if (node == null) {
+      return null;
+    }
+    JsonNode codes = node.path("properties").path("errorCode").path("enum");
+    if (!codes.isArray()) {
+      return null;
+    }
+    List<String> values = new ArrayList<>();
+    for (JsonNode code : codes) {
+      values.add(code.asText());
+    }
+    return List.copyOf(values);
+  }
+
+  /**
+   * 只读取 Schema 中显式的 MIME 声明（{@code contentMediaType}/{@code mimeType}/{@code mimeTypes}/ {@code
+   * outputMimeTypes}），不再用正则扫整段文本——避免描述文字里的 {@code image/gif} 被误判成工具输出类型。
+   */
+  private static List<String> imageMimes(String schema) {
+    JsonNode node = parseSchema(schema);
+    if (node == null) {
+      return null;
+    }
+    List<String> found = new ArrayList<>();
+    collectImageMimes(node, found);
+    return found.isEmpty() ? null : List.copyOf(found);
+  }
+
+  private static JsonNode parseSchema(String schema) {
     if (schema == null || schema.isBlank()) {
       return null;
     }
     try {
-      JsonNode node = MAPPER.readTree(schema);
-      JsonNode codes = node.path("properties").path("errorCode").path("enum");
-      if (!codes.isArray()) {
-        return null;
-      }
-      List<String> values = new ArrayList<>();
-      for (JsonNode code : codes) {
-        values.add(code.asText());
-      }
-      return List.copyOf(values);
+      return MAPPER.readTree(schema);
     } catch (JsonProcessingException ex) {
       return null;
     }
   }
 
-  private static List<String> imageMimes(String schema) {
-    if (schema == null || schema.isBlank()) {
-      return null;
+  private static void collectImageMimes(JsonNode node, List<String> found) {
+    if (node == null) {
+      return;
     }
-    Matcher matcher = IMAGE_MIME.matcher(schema);
-    List<String> found = new ArrayList<>();
-    while (matcher.find()) {
-      found.add(matcher.group());
+    if (node.isObject()) {
+      var fields = node.fields();
+      while (fields.hasNext()) {
+        var entry = fields.next();
+        if (IMAGE_KEYS.contains(entry.getKey())) {
+          addMimes(entry.getValue(), found);
+        }
+        collectImageMimes(entry.getValue(), found);
+      }
+    } else if (node.isArray()) {
+      for (JsonNode item : node) {
+        collectImageMimes(item, found);
+      }
     }
-    if (found.isEmpty()) {
-      return null;
+  }
+
+  private static void addMimes(JsonNode value, List<String> found) {
+    if (value == null) {
+      return;
     }
-    return List.copyOf(found);
+    if (value.isTextual()) {
+      String mime = value.asText();
+      if (mime.startsWith(IMAGE_PREFIX) && !found.contains(mime)) {
+        found.add(mime);
+      }
+    } else if (value.isArray()) {
+      for (JsonNode item : value) {
+        addMimes(item, found);
+      }
+    }
   }
 }

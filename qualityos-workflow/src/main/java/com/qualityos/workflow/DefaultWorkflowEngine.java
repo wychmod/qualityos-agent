@@ -9,6 +9,7 @@ import com.qualityos.core.profile.Profile;
 import com.qualityos.core.profile.ProfileContext;
 import com.qualityos.core.project.ProjectContext;
 import com.qualityos.core.provider.ToolCallRequest;
+import com.qualityos.core.run.RunMode;
 import com.qualityos.core.run.RuntimeContextSnapshot;
 import com.qualityos.core.schema.OutputSchemaSpec;
 import com.qualityos.core.schema.QaSchemaCatalog;
@@ -186,6 +187,7 @@ public final class DefaultWorkflowEngine implements WorkflowEngine, AutoCloseabl
             null);
     store.saveRun(run);
     RunControl control = control(runId);
+    control.mode = request.mode();
     if (request.async()) {
       RuntimeContextSnapshot snapshot = RuntimeContextSnapshot.capture();
       control.asyncTask = asyncPool.submit(snapshot.wrapRunnable(() -> drive(runId)));
@@ -475,7 +477,8 @@ public final class DefaultWorkflowEngine implements WorkflowEngine, AutoCloseabl
                 run.projectId(),
                 run.env(),
                 control.cancelled::get,
-                id -> rememberChild(control, running, child, id)));
+                id -> rememberChild(control, running, child, id),
+                control.mode));
     if (outcome.childRunId() != null) {
       rememberChild(control, running, child, outcome.childRunId());
     }
@@ -1240,6 +1243,7 @@ public final class DefaultWorkflowEngine implements WorkflowEngine, AutoCloseabl
   }
 
   private static final class RunControl {
+    private RunMode mode = RunMode.NORMAL;
     private final AtomicBoolean cancelled = new AtomicBoolean();
     private final AtomicBoolean healArmed = new AtomicBoolean();
     private final ReentrantLock lock = new ReentrantLock();
