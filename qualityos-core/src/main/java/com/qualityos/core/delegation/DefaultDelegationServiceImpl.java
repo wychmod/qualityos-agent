@@ -303,6 +303,31 @@ public final class DefaultDelegationServiceImpl
   }
 
   /**
+   * 071：当前运行的委派链；内存里为空时用持久化工单行回填。
+   *
+   * <p>链只在两处：{@link RunContext} 内存与 {@code work_orders.delegation_chain_json}。022（交互挂起恢复）与
+   * 057（断点续执行）都用持久化运行行重建 {@link RunContext}，重建出来的链是空的——若只看内存，{@code A -> B -> A} 在
+   * 重启后就不再被判为回环（TC-Q06-05 要求零子模型调用直接拒绝）。
+   *
+   * <p>回填口径：只认「本运行正是该工单的子运行」这一条，链取自那张工单行；查不到就保持空链（根运行本来就是空链）。 这里只读、不写库，也绝不改动其他运行的上下文。
+   */
+  private List<String> chainOf(RunContext context) {
+    List<String> inMemory = context.delegationChain();
+    if (!inMemory.isEmpty()) {
+      return inMemory;
+    }
+    if (context.parentRunId() == null || context.parentRunId().isBlank()) {
+      // 根运行：没有任何祖先，空链就是正确值。
+      return inMemory;
+    }
+    return workOrderStore
+        .findByChildRunId(context.runId())
+        .map(WorkOrder::delegationChain)
+        .filter(chain -> !chain.isEmpty())
+        .orElse(inMemory);
+  }
+
+  /**
    * 解析目标 Agent、交互能力、三方交集授权与幂等键。
    *
    * <p>「工作区能力是否可用」只看服务装配（不查父会话），这样幂等重放路径不必先查会话就能算出同一个指纹；真正的属主在 {@link #allocateWorkspace} 落单前解析一次。
@@ -317,7 +342,7 @@ public final class DefaultDelegationServiceImpl
         (request.targetProfileName() == null || request.targetProfileName().isBlank())
             ? parent.name()
             : request.targetProfileName().trim();
-    List<String> existingChain = parentContext.delegationChain();
+    List<String> existingChain = chainOf(parentContext);
     if (!targetName.equals(parent.name()) && existingChain.contains(targetName)) {
       throw new DelegationConflictException(
           DelegationRejectionReason.CYCLE_DETECTED, "委派链出现回环，已拒绝派发");

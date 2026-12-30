@@ -25,6 +25,7 @@ import com.qualityos.core.run.RunContext;
 import com.qualityos.core.run.RunCoordinator;
 import com.qualityos.core.run.RunEventBus;
 import com.qualityos.core.run.RunMode;
+import com.qualityos.core.run.RunRecord;
 import com.qualityos.core.run.RunStatus;
 import com.qualityos.core.security.AccessAuthorizer;
 import com.qualityos.core.security.DefaultAccessAuthorizer;
@@ -974,6 +975,91 @@ class DefaultDelegationServiceTest {
       assertThat(summary)
           .contains(
               DelegationResultSummary.EVIDENCE_FOLD_PREFIX + outcome.workOrder().childSessionId());
+    }
+  }
+
+  // ---------------------------------------------------------------- 071 委派链在重启后仍可判环
+
+  @Test
+  @DisplayName("TC-Q06-05 重启恢复的子运行：链由工单行回填，A→B→A 仍是 CYCLE_DETECTED 且零子运行")
+  void cycleStillDetectedAfterRestartRebuiltContext() {
+    registry.register(crossAgentParent(PROFILE, Set.of("read_file"), OTHER_PROFILE, Set.of()));
+    registry.register(
+        new Profile(
+            OTHER_PROFILE,
+            "测试 Agent",
+            null,
+            new Profile.ProviderRef("mock", "mock-model", null),
+            List.of("read_file", "write_file", "grep", "ask_user"),
+            List.of(),
+            List.of(),
+            List.of(),
+            List.of(),
+            new Profile.Settings(5, 20),
+            Profile.ToolDiscoveryConfig.DISABLED,
+            new Profile.DelegationConfig(
+                true,
+                null,
+                false,
+                Set.of("read_file"),
+                List.of(new Profile.DelegationTargetRule(PROFILE, Set.of("read_file"), Set.of())),
+                2,
+                false)));
+    DelegationSettings crossOn =
+        new DelegationSettings(true, 2, 8, 2, 16, 1024, true, false, 60_000L, false);
+    DelegationService crossService = service(crossOn, null);
+
+    String childRunId;
+    try (RunContext.Scope ignored = openParentRun("run-chain-root");
+        ProfileScope profileScope = openProfile(PROFILE)) {
+      WorkOrderOutcome first =
+          crossService.dispatch(
+              new WorkOrderRequest(
+                  "key-chain-ab",
+                  OTHER_PROFILE,
+                  DelegationMode.SYNC,
+                  "跨 Agent",
+                  "检索",
+                  Map.of(),
+                  Set.of("read_file"),
+                  null));
+      assertThat(first.workOrder().delegationChain()).containsExactly(PROFILE, OTHER_PROFILE);
+      childRunId = first.workOrder().childRunId();
+    }
+
+    // 模拟重启：用运行行重建子运行上下文，内存里没有任何委派链（022 / 057 的真实恢复路径就是这样）。
+    RunRecord stored = coordinator.find(childRunId).orElseThrow();
+    RunContext rebuilt =
+        new RunContext(
+            stored.runId(),
+            stored.parentRunId(),
+            stored.sessionId(),
+            stored.entryPoint(),
+            RunMode.NORMAL,
+            stored.deadlineAt(),
+            new com.qualityos.core.run.CancellationToken(),
+            (type, payload) -> null);
+    assertThat(rebuilt.delegationChain()).isEmpty();
+
+    int before = childProcessCalls.get();
+    try (RunContext.Scope ignored = RunContext.open(rebuilt);
+        ProfileScope profileScope = openProfile(OTHER_PROFILE)) {
+      assertThatThrownBy(
+              () ->
+                  crossService.dispatch(
+                      new WorkOrderRequest(
+                          "key-chain-ba",
+                          PROFILE,
+                          DelegationMode.SYNC,
+                          "回到上游",
+                          "再查一次",
+                          Map.of(),
+                          Set.of("read_file"),
+                          null)))
+          .isInstanceOf(DelegationConflictException.class)
+          .extracting(error -> ((DelegationConflictException) error).reason())
+          .isEqualTo(DelegationRejectionReason.CYCLE_DETECTED);
+      assertThat(childProcessCalls.get()).isEqualTo(before);
     }
   }
 
