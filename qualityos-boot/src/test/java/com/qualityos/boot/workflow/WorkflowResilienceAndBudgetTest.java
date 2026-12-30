@@ -118,6 +118,69 @@ class WorkflowResilienceAndBudgetTest {
   }
 
   @Test
+  @DisplayName("耗尽的重试环续跑不得报成功，已成功节点不再执行")
+  void resumeOfExhaustedRetryStaysFailed() {
+    MemoryWorkflowStore store = new MemoryWorkflowStore();
+    String blocked =
+        "{\"verdict\":\"BLOCK\",\"summary\":\"blocked\",\"blockers\":[],\"metrics\":{},\"evidenceRefs\":[]}";
+    WorkflowAgentInvoker agents =
+        call -> {
+          if ("check".equals(call.nodeId())) {
+            return new WorkflowAgentOutcome(true, false, blocked, null, "child-check", 1, 0, 0);
+          }
+          return new WorkflowAgentOutcome(
+              true, false, GATE, null, "child-" + call.nodeId(), 1, 0, 0);
+        };
+    try (DefaultWorkflowEngine engine = engine(store, agents)) {
+      engine.register("order", retryYaml(), true);
+      WorkflowRunDetail failedRun =
+          engine.start(
+              new WorkflowStartRequest(
+                  "order", "fat", "retry-resume", "{}", null, null, null, false, null));
+      assertThat(failedRun.run().status()).isEqualTo(WorkflowStatus.FAILED);
+      assertThat(failedRun.run().stopReason()).isEqualTo("retry exhausted");
+      int checkRuns = count(failedRun, "check");
+      int healRuns = count(failedRun, "heal");
+      WorkflowRunDetail resumed = engine.resume(failedRun.run().workflowRunId());
+      assertThat(resumed.run().status()).isEqualTo(WorkflowStatus.FAILED);
+      assertThat(count(resumed, "check")).isEqualTo(checkRuns);
+      assertThat(count(resumed, "heal")).isEqualTo(healRuns);
+      assertThat(count(resumed, "done")).isEqualTo(1);
+      assertThat(status(resumed, "done")).isEqualTo(WorkflowNodeStatus.SKIPPED);
+    }
+  }
+
+  @Test
+  @DisplayName("续跑并行节点时跳过已经成功的分支")
+  void resumeSkipsSucceededParallelBranch() {
+    MemoryWorkflowStore store = new MemoryWorkflowStore();
+    Set<String> failed = ConcurrentHashMap.newKeySet();
+    WorkflowAgentInvoker agents =
+        call -> {
+          if ("b2".equals(call.nodeId()) && failed.add(call.nodeId())) {
+            return new WorkflowAgentOutcome(false, false, null, "boom", "child-b2", 0, 0, 0);
+          }
+          return new WorkflowAgentOutcome(
+              true, false, GATE, null, "child-" + call.nodeId(), 1, 0, 0);
+        };
+    try (DefaultWorkflowEngine engine = engine(store, agents)) {
+      engine.register("order", parallelResumeYaml(), true);
+      WorkflowRunDetail failedRun =
+          engine.start(
+              new WorkflowStartRequest(
+                  "order", "fat", "parallel-resume", "{}", null, null, null, false, null));
+      assertThat(failedRun.run().status()).isEqualTo(WorkflowStatus.FAILED);
+      assertThat(count(failedRun, "b1")).isEqualTo(1);
+      assertThat(status(failedRun, "b1")).isEqualTo(WorkflowNodeStatus.SUCCEEDED);
+      WorkflowRunDetail resumed = engine.resume(failedRun.run().workflowRunId());
+      assertThat(resumed.run().status()).isEqualTo(WorkflowStatus.SUCCEEDED);
+      assertThat(count(resumed, "b1")).isEqualTo(1);
+      assertThat(status(resumed, "b2")).isEqualTo(WorkflowNodeStatus.SUCCEEDED);
+      assertThat(status(resumed, "after")).isEqualTo(WorkflowNodeStatus.SUCCEEDED);
+    }
+  }
+
+  @Test
   @DisplayName("TC-Q07-06 令牌超过 500 后熔断，当前节点保持成功")
   void budgetStopsAfterSecondNode() {
     MemoryWorkflowStore store = new MemoryWorkflowStore();
@@ -297,6 +360,79 @@ class WorkflowResilienceAndBudgetTest {
             to: n2
           - from: n2
             to: n3
+        """;
+  }
+
+  private static String retryYaml() {
+    return """
+        name: retry-resume
+        version: 1
+        entryNode: check
+        nodes:
+          - id: check
+            type: AGENT_NODE
+            agentName: qa-gate
+            outputSchema: qa.quality_gate.v1
+            promptTemplate: check
+          - id: gate
+            type: CONDITION_GATE_NODE
+            cases:
+              - when: '$.verdict == "PASS"'
+                target: done
+            defaultTarget: heal
+          - id: heal
+            type: AGENT_NODE
+            agentName: qa-healer
+            outputSchema: qa.quality_gate.v1
+            promptTemplate: heal
+          - id: done
+            type: AGENT_NODE
+            agentName: qa-gate
+            outputSchema: qa.quality_gate.v1
+            promptTemplate: done
+        edges:
+          - from: check
+            to: gate
+        retryEdges:
+          - from: gate
+            to: heal
+            condition: '$.verdict != "PASS"'
+            maxAttempts: 1
+          - from: heal
+            to: check
+            condition: "$.summary != null"
+            maxAttempts: 1
+        """;
+  }
+
+  private static String parallelResumeYaml() {
+    return """
+        name: parallel-resume
+        version: 1
+        entryNode: fanout
+        nodes:
+          - id: fanout
+            type: PARALLEL_BRANCH_NODE
+            branches: [b1, b2]
+            maxParallelBranches: 2
+          - id: b1
+            type: AGENT_NODE
+            agentName: qa-risk
+            outputSchema: qa.quality_gate.v1
+            promptTemplate: one
+          - id: b2
+            type: AGENT_NODE
+            agentName: qa-risk
+            outputSchema: qa.quality_gate.v1
+            promptTemplate: two
+          - id: after
+            type: AGENT_NODE
+            agentName: qa-gate
+            outputSchema: qa.quality_gate.v1
+            promptTemplate: after
+        edges:
+          - from: fanout
+            to: after
         """;
   }
 }
