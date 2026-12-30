@@ -224,6 +224,44 @@ class CrossAgentDelegationSecurityTest {
   }
 
   @Test
+  @DisplayName("TC-Q06-05 子运行再同 Agent A→A 仍不是回环，链每层只加一项 [A, A] → [A, A, A]")
+  void nestedSameAgentLoopStaysBounded() {
+    support = new DelegationBootSupport(tempDir.resolve("ws-same-nested"));
+    Profile parent =
+        DelegationBootSupport.profile(
+            PARENT,
+            List.of("read_file"),
+            DelegationBootSupport.delegation(2, false, Set.of("read_file"), List.of()));
+    support.install(
+        new DelegationSettings(true, 2, 8, 2, 16, 1024, false, false, 60_000L, false),
+        null,
+        parent);
+
+    String childRunId;
+    try (RunContext.Scope ignored = support.openParent("run-same-root", PARENT);
+        DelegationBootSupport.ProfileScope profile = support.openProfile(PARENT)) {
+      WorkOrderOutcome first =
+          support.service.dispatch(
+              request("key-same-1", null, Set.of("read_file"), DelegationMode.SYNC, null));
+      assertThat(first.workOrder().delegationChain()).containsExactly(PARENT, PARENT);
+      childRunId = first.workOrder().childRunId();
+    }
+
+    // 子运行上下文里的链（生产路径由 openChildRun 装入「父链 + 目标」）再派一次同 Agent：链尾已是 A。
+    com.qualityos.core.run.RunRecord stored = support.runStore.findById(childRunId).orElseThrow();
+    RunContext childContext = rebuilt(stored, List.of(PARENT, PARENT));
+    try (RunContext.Scope ignored = RunContext.open(childContext);
+        DelegationBootSupport.ProfileScope profile = support.openProfile(PARENT)) {
+      WorkOrderOutcome nested =
+          support.service.dispatch(
+              request("key-same-2", null, Set.of("read_file"), DelegationMode.SYNC, null));
+      assertThat(nested.workOrder().delegationChain())
+          .as("同 Agent 再委派不判环；链按路径增长，末尾才是本次目标")
+          .containsExactly(PARENT, PARENT, PARENT);
+    }
+  }
+
+  @Test
   @DisplayName("TC-Q06-05 嵌套一层后链是路径 [A, B, C]，不该把父名重复成 [A, B, B, C]")
   void nestedChainDoesNotRepeatParentName() {
     support = new DelegationBootSupport(tempDir.resolve("ws-chain"));
@@ -257,19 +295,7 @@ class CrossAgentDelegationSecurityTest {
     }
 
     // 子运行上下文里的链（生产路径由 openChildRun 装入）再派一层：父名 = CHILD，目标 = C。
-    com.qualityos.core.run.RunRecord childRecord =
-        support.runStore.findById(childRunId).orElseThrow();
-    RunContext childContext =
-        new RunContext(
-            childRecord.runId(),
-            childRecord.parentRunId(),
-            childRecord.sessionId(),
-            childRecord.entryPoint(),
-            com.qualityos.core.run.RunMode.NORMAL,
-            childRecord.deadlineAt(),
-            new com.qualityos.core.run.CancellationToken(),
-            (type, payload) -> null);
-    childContext.delegationChain(List.of(PARENT, CHILD));
+    RunContext childContext = rebuilt(support.runStore.findById(childRunId).orElseThrow());
     try (RunContext.Scope ignored = RunContext.open(childContext);
         DelegationBootSupport.ProfileScope profile = support.openProfile(CHILD)) {
       WorkOrderOutcome nested =
@@ -300,6 +326,25 @@ class CrossAgentDelegationSecurityTest {
   private static Profile childWriter() {
     return DelegationBootSupport.profile(
         CHILD, List.of("read_file", "write_file"), Profile.DelegationConfig.DISABLED);
+  }
+
+  /** 由运行行重建子运行上下文，链按生产口径装入「父链 + 目标」。重启（022 / 057）后内存里没有链，正是靠工单行回填。 */
+  private static RunContext rebuilt(com.qualityos.core.run.RunRecord stored, List<String> chain) {
+    RunContext context = rebuilt(stored);
+    context.delegationChain(chain);
+    return context;
+  }
+
+  private static RunContext rebuilt(com.qualityos.core.run.RunRecord stored) {
+    return new RunContext(
+        stored.runId(),
+        stored.parentRunId(),
+        stored.sessionId(),
+        stored.entryPoint(),
+        com.qualityos.core.run.RunMode.NORMAL,
+        stored.deadlineAt(),
+        new com.qualityos.core.run.CancellationToken(),
+        (type, payload) -> null);
   }
 
   private static Profile.DelegationTargetRule rule(String name, Set<String> tools) {
