@@ -251,6 +251,77 @@ class DelegationPolicyTest {
   }
 
   @Test
+  @DisplayName("写入门禁开启但没有任务工作区：delegate_task 属于控制面动作，不按宿主写入拒绝")
+  void delegateTaskIsNotGatedAsHostWrite() {
+    DelegationSettings writeOn =
+        new DelegationSettings(true, 2, 8, 2, 16, 1024, false, false, 60_000L, true);
+    Profile parent = profile(true, Set.of("read_file", Profile.TOOL_DELEGATE_TASK));
+    WorkOrderRequest request =
+        new WorkOrderRequest(
+            "k",
+            null,
+            DelegationMode.SYNC,
+            "t",
+            "p",
+            Map.of(),
+            Set.of("read_file", Profile.TOOL_DELEGATE_TASK),
+            null);
+
+    DelegationGrant grant =
+        DelegationPolicy.resolveGrant(
+            parent,
+            parent,
+            null,
+            request,
+            catalog,
+            false,
+            writeOn,
+            false,
+            Set.of("read_file", Profile.TOOL_DELEGATE_TASK),
+            1,
+            2);
+
+    // 放行再委派，否则 max_depth=2 只是放开了名字、没放开能力。
+    assertThat(grant.effectiveTools()).contains("read_file", Profile.TOOL_DELEGATE_TASK);
+    // delegate_task 不写宿主目录，不能翻转只读标记——翻转后 allocateWorkspace 会误判成写工单。
+    assertThat(grant.readOnlyEnforced()).isTrue();
+  }
+
+  @Test
+  @DisplayName("深度用尽时 delegate_task 仍被剔除，控制面豁免不放大深度")
+  void delegateTaskStillDroppedWhenDepthExhausted() {
+    DelegationSettings writeOn =
+        new DelegationSettings(true, 2, 8, 2, 16, 1024, false, false, 60_000L, true);
+    Profile parent = profile(true, Set.of("read_file", Profile.TOOL_DELEGATE_TASK));
+    WorkOrderRequest request =
+        new WorkOrderRequest(
+            "k",
+            null,
+            DelegationMode.SYNC,
+            "t",
+            "p",
+            Map.of(),
+            Set.of("read_file", Profile.TOOL_DELEGATE_TASK),
+            null);
+
+    DelegationGrant grant =
+        DelegationPolicy.resolveGrant(
+            parent,
+            parent,
+            null,
+            request,
+            catalog,
+            false,
+            writeOn,
+            false,
+            Set.of("read_file", Profile.TOOL_DELEGATE_TASK),
+            2,
+            2);
+
+    assertThat(grant.effectiveTools()).containsExactly("read_file");
+  }
+
+  @Test
   @DisplayName("跨 Agent 数据最小化：只透传白名单字段")
   void taskDataFilteredByAllowedFields() {
     Map<String, Object> filtered =
