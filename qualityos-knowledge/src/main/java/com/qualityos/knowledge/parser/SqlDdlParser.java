@@ -103,17 +103,43 @@ public final class SqlDdlParser {
     return List.copyOf(names);
   }
 
+  /** 列级主键的列名是该列定义的第一个词。类型括号和 NOT NULL 不能当成列名。 */
   private static void addColumnKey(List<String> names, List<String> words, int primaryIndex) {
-    for (int index = primaryIndex - 1; index >= 0; index--) {
-      String token = words.get(index);
-      if (OPEN.equals(token) || COMMA.equals(token) || CLOSE.equals(token)) {
+    int index = primaryIndex - 1;
+    while (index >= 0) {
+      String current = words.get(index);
+      if (CLOSE.equals(current)) {
+        index = skipGroupBackward(words, index);
+        continue;
+      }
+      if (OPEN.equals(current) || COMMA.equals(current)) {
+        String name = token(words, index + 1);
+        if (isColumnName(name)) {
+          names.add(unquote(name));
+        }
         return;
       }
-      if (!isTypeWord(token)) {
-        names.add(unquote(token));
-        return;
+      index--;
+    }
+  }
+
+  private static int skipGroupBackward(List<String> words, int closeIndex) {
+    int depth = 0;
+    for (int index = closeIndex; index >= 0; index--) {
+      if (CLOSE.equals(words.get(index))) {
+        depth++;
+      } else if (OPEN.equals(words.get(index))) {
+        depth--;
+        if (depth == 0) {
+          return index - 1;
+        }
       }
     }
+    return -1;
+  }
+
+  private static boolean isColumnName(String name) {
+    return !name.isEmpty() && !OPEN.equals(name) && !CLOSE.equals(name) && !COMMA.equals(name);
   }
 
   private static List<Map<String, Object>> foreignKeys(List<String> words) {
@@ -174,21 +200,6 @@ public final class SqlDdlParser {
         || AsciiCase.same(token, REFERENCES)
         || AsciiCase.same(token, CREATE)
         || AsciiCase.same(token, TABLE);
-  }
-
-  private static boolean isTypeWord(String token) {
-    String upper = AsciiCase.upper(token);
-    return "INTEGER".equals(upper)
-        || "INT".equals(upper)
-        || "TEXT".equals(upper)
-        || "BLOB".equals(upper)
-        || "REAL".equals(upper)
-        || "NUMERIC".equals(upper)
-        || "BOOLEAN".equals(upper)
-        || "DATE".equals(upper)
-        || "TIMESTAMP".equals(upper)
-        || "VARCHAR".equals(upper)
-        || "CHAR".equals(upper);
   }
 
   private static boolean keyword(List<String> words, int index, String expected) {

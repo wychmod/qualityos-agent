@@ -92,6 +92,30 @@ class QaDomainParsersTest {
   }
 
   @Test
+  @DisplayName("TC-Q08-01 列级主键在 NOT NULL 和带括号类型后仍是列名")
+  void sqlColumnPrimaryKeySurvivesModifiers() {
+    String ddl =
+        """
+        CREATE TABLE orders (
+          id INTEGER NOT NULL PRIMARY KEY
+        );
+        CREATE TABLE payments (
+          code VARCHAR(32) PRIMARY KEY
+        );
+        """;
+
+    var chunks = router.prepare(QaDocType.SQL_DDL, ddl, "kb", "kgen", "kdoc", "schema/keys.sql");
+
+    assertThat(chunks).hasSize(2);
+    assertThat(chunks.get(0).content()).contains("INTEGER NOT NULL PRIMARY KEY");
+    assertThat(meta(chunks.get(0)).path("tableName").asText()).isEqualTo("orders");
+    assertThat(meta(chunks.get(0)).path("primaryKeys").get(0).asText()).isEqualTo("id");
+    assertThat(chunks.get(1).content()).contains("VARCHAR(32) PRIMARY KEY");
+    assertThat(meta(chunks.get(1)).path("tableName").asText()).isEqualTo("payments");
+    assertThat(meta(chunks.get(1)).path("primaryKeys").get(0).asText()).isEqualTo("code");
+  }
+
+  @Test
   @DisplayName("TC-Q08-01 缺陷、代码摘要和 PRD 各自保留结构路径")
   void defectsCodeAndPrdStayWhole() {
     String defects =
