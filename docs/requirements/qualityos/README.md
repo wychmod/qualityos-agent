@@ -2,7 +2,7 @@
 
 > **全局架构蓝图**：见 [ARCHITECTURE-BLUEPRINT.md](./ARCHITECTURE-BLUEPRINT.md)（已纳入 `qualityos-design` / 原 `test-generator` 能力资产包定位与全栈路线图）。
 >
-> **本总索引是干什么的**：将原 `SableOS`（含上游 041–063 全量增强）改造为 **QualityOS 全栈测开体系的智能体引擎（`qualityos-agent`，以测试与质量保障为主业、兼容普通通用 Agent 并保留 Vue 调试控制台）** 的全部工作，拆分为 **9 份独立、串行有序、带强 Harness 验收门槛的 PRD（`Q01` – `Q09`）**。每一份 PRD 必须通过其定义的 **H1–H5 Harness 全部验证项**，才能勾选完成并进入下一阶段。
+> **本总索引是干什么的**：将原 `SableOS`（含上游 041–063 全量增强）改造为 **QualityOS 全栈测开体系的智能体引擎（`qualityos-agent`，以测试与质量保障为主业、兼容普通通用 Agent 并保留 Vue 调试控制台）** 的全部工作，拆分为 **11 份独立、串行有序、带强 Harness 验收门槛的 PRD（`Q01` – `Q11`）**（其中 `Q01`–`Q09` 为后端内核与测开业务闭环，`Q10`–`Q11` 为 Vue 3 调试控制台功能补齐与现代设计系统重构）。每一份 PRD 必须通过其定义的 **H1–H5 Harness 全部验证项**，才能勾选完成并进入下一阶段。
 
 ---
 
@@ -27,6 +27,11 @@ flowchart LR
     Q03 --> Q09["Q09 Agent 评测引擎 qualityos-eval 与 MCP 接入规范 (V31)"]
     Q04 --> Q09
     Q07 --> Q09
+
+    Q07 --> Q10["Q10 Vue 测开控制台全功能补齐"]
+    Q08 --> Q10
+    Q09 --> Q10
+    Q10 --> Q11["Q11 Vue 控制台视觉重构 (DESIGN.md: Stripe + Linear + Warp)"]
 ```
 
 | 序号 | PRD 文档 | 阶段 | 一句话定位 | 前置依赖 | Flyway 迁移 | Spec-Kit 包 | 状态 |
@@ -40,6 +45,8 @@ flowchart LR
 | **Q08** | [Q08-qa-knowledge-rag.md](./Q08-qa-knowledge-rag.md) | Phase 2 | 在既有 `qualityos-knowledge`（V23）基础上增强测开专属解析（OpenAPI/DDL/Diff/历史缺陷）与项目隔离 | Q02 | **V29** | [073](../../../specs/073-qa-knowledge-rag/) | `[x]` 已交付（[验收报告](../../../specs/073-qa-knowledge-rag/acceptance-report.md)） |
 | **Q07** | [Q07-deterministic-qa-workflow.md](./Q07-deterministic-qa-workflow.md) | Phase 2 | 新增 `qualityos-workflow` 确定性 DAG/状态机编排与 6 条测开流水线（含纯 MCP 零克隆 `PR-CaseGen`） | Q03, Q04, Q05, Q06, Q08 | **V30** | [072](../../../specs/072-deterministic-qa-workflow/) | `[x]` 已交付（[验收报告](../../../specs/072-deterministic-qa-workflow/acceptance-report.md)） |
 | **Q09** | [Q09-agent-eval-and-mcp-kit.md](./Q09-agent-eval-and-mcp-kit.md) | Phase 3–4 | 在既有 `evals/`（059）基础上扩展 `qualityos-eval` 退化门禁与 14 大测试域（含 `case`/`design`/`git`/`metrics`/`env`）MCP 契约自检器 | Q03, Q04, Q07 | **V31** | [074](../../../specs/074-qa-eval-mcp-kit/) | `[x]` 已交付（[验收报告](../../../specs/074-qa-eval-mcp-kit/acceptance-report.md)） |
+| **Q10** | [Q10-vue-qa-console-features.md](./Q10-vue-qa-console-features.md) | Phase 4 | 将工作流交互、评测中心、测开领域知识库、异步 Webhook/证据及对话 Schema 补齐到 Vue 控制台（含 2 个轻量后端只读接口） | Q05, Q07, Q08, Q09 | 无（复用 V27–V31） | [075](../../../specs/075-vue-qa-console-features/) | `[ ]` Spec-Kit 已就绪 |
+| **Q11** | [Q11-vue-console-ui-redesign.md](./Q11-vue-console-ui-redesign.md) | Phase 4 | 深度 RE 现有暗黑单主题样式并落地全局 [DESIGN.md](../../../DESIGN.md)（Stripe + Linear + Warp 亮/暗双主题 Design Token 与交互体系） | Q10（可并行设计底座） | 无 | [076](../../../specs/076-vue-console-ui-redesign/) | `[ ]` Spec-Kit 已就绪 |
 
 ---
 
