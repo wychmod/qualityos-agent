@@ -1,0 +1,66 @@
+:root {
+  --font-ui: Inter, "SF Pro Text", "PingFang SC", "Segoe UI", "Microsoft YaHei", system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", "SFMono-Regular", Menlo, Consolas, monospace;
+
+  --fs-11: 12px;
+  --fs-12: 12px;
+  --fs-13: 13px;
+  --fs-14: 14px;
+  --fs-15: 15px;
+  --fs-16: 16px;
+  --fs-20: 20px;
+  --fs-24: 24px;
+  --fs-28: 28px;
+  --fs-36: 36px;
+
+  --lh-16: 18px;
+  --lh-18: 18px;
+  --lh-20: 20px;
+  --lh-22: 22px;
+  --lh-24: 24px;
+  --lh-28: 28px;
+  --lh-32: 32px;
+  --lh-40: 40px;
+
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+  --space-7: 28px;
+  --space-8: 32px;
+  --space-10: 40px;
+  --space-12: 48px;
+  --space-16: 64px;
+
+  --qos-radius-xs: 4px;
+  --qos-radius-sm: 6px;
+  --qos-radius-md: 8px;
+  --qos-radius-lg: 12px;
+  --qos-radius-pill: 999px;
+
+  --radius-sm: var(--qos-radius-sm);
+  --radius-md: var(--qos-radius-md);
+  --radius-lg: var(--qos-radius-lg);
+  --radius-pill: var(--qos-radius-pill);
+
+  --nav-width: 236px;
+  --nav-width-compact: 64px;
+  --topbar-height: 56px;
+  --content-max: 1440px;
+
+  --z-base: 0;
+  --z-sticky: 10;
+  --z-sidebar: 30;
+  --z-topbar: 40;
+  --z-drawer: 50;
+  --z-palette: 60;
+  --z-toast: 70;
+
+  --duration-fast: 140ms;
+  --duration-base: 160ms;
+  --duration-drawer: 220ms;
+  --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+  --ease-in: cubic-bezier(0.7, 0, 0.84, 0);
+}

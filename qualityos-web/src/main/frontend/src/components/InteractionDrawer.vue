@@ -472,13 +472,13 @@ function handleKeydown(event: KeyboardEvent): void {
   border: 0;
   border-left: 1px solid var(--border-strong);
   border-radius: 0;
-  background: #0b0b0b;
+  background: var(--qos-surface);
   color: var(--text);
   box-shadow: var(--shadow-overlay);
 }
 
 .interaction-drawer::backdrop {
-  background: rgba(0, 0, 0, 0.62);
+  background: var(--qos-overlay);
 }
 
 .interaction-drawer__head {
@@ -491,7 +491,7 @@ function handleKeydown(event: KeyboardEvent): void {
   gap: var(--space-4);
   padding: var(--space-5);
   border-bottom: 1px solid var(--border);
-  background: #0b0b0b;
+  background: var(--qos-surface);
 }
 
 .interaction-drawer__title {
@@ -528,7 +528,7 @@ function handleKeydown(event: KeyboardEvent): void {
 }
 
 .interaction-expiry--expired {
-  color: #fca5a5;
+  color: var(--qos-danger);
 }
 
 .interaction-error-actions {
@@ -564,7 +564,7 @@ function handleKeydown(event: KeyboardEvent): void {
   padding: 9px 10px;
   border: 1px solid var(--border-strong);
   border-radius: var(--radius-sm);
-  background: #080808;
+  background: var(--qos-surface-subtle);
   color: var(--text-secondary);
   cursor: pointer;
   font-size: var(--fs-13);
@@ -577,7 +577,7 @@ function handleKeydown(event: KeyboardEvent): void {
 }
 
 .option-item:hover:not(:disabled) {
-  border-color: #484848;
+  border-color: var(--qos-border-strong);
   color: var(--text);
 }
 
@@ -604,7 +604,7 @@ function handleKeydown(event: KeyboardEvent): void {
 
 .option-item--selected .option-item__mark {
   border-color: var(--accent);
-  box-shadow: inset 0 0 0 3px #080808;
+  box-shadow: inset 0 0 0 3px var(--qos-surface-subtle);
   background: var(--accent);
 }
 
@@ -655,7 +655,7 @@ function handleKeydown(event: KeyboardEvent): void {
   padding: var(--space-3) var(--space-4);
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
-  background: #080808;
+  background: var(--qos-surface-subtle);
 }
 
 .interaction-target__label {
@@ -687,7 +687,7 @@ function handleKeydown(event: KeyboardEvent): void {
   padding: var(--space-3) var(--space-4);
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
-  background: #080808;
+  background: var(--qos-surface-subtle);
 }
 
 .interaction-diff__head {
@@ -714,8 +714,8 @@ function handleKeydown(event: KeyboardEvent): void {
 }
 
 .interaction-diff__badge--warn {
-  border-color: #7c4a12;
-  color: #f0b46c;
+  border-color: var(--qos-warning-border);
+  color: var(--qos-warning);
 }
 
 .interaction-diff__body {
@@ -724,7 +724,7 @@ function handleKeydown(event: KeyboardEvent): void {
   padding: var(--space-2) 0;
   overflow: auto;
   border-radius: var(--radius-sm);
-  background: #040404;
+  background: var(--qos-surface);
   font-family: var(--font-mono);
   font-size: var(--fs-11);
   line-height: 1.5;
@@ -738,15 +738,15 @@ function handleKeydown(event: KeyboardEvent): void {
 }
 
 .interaction-diff__line--add {
-  border-left: 2px solid #2f7d4f;
-  background: rgba(47, 125, 79, 0.14);
-  color: #8fd6a8;
+  border-left: 2px solid var(--qos-success);
+  background: var(--qos-success-soft);
+  color: var(--qos-success);
 }
 
 .interaction-diff__line--remove {
-  border-left: 2px solid #8f3a3a;
-  background: rgba(143, 58, 58, 0.14);
-  color: #f0a0a0;
+  border-left: 2px solid var(--qos-danger);
+  background: var(--qos-danger-soft);
+  color: var(--qos-danger);
 }
 
 .interaction-diff__line--meta {
@@ -786,7 +786,7 @@ function handleKeydown(event: KeyboardEvent): void {
   padding: var(--space-4);
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-sm);
-  background: #080808;
+  background: var(--qos-surface-subtle);
 }
 
 .interaction-actions {

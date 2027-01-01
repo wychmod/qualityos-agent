@@ -440,7 +440,7 @@ onMounted(() => {
 }
 
 .schedule-row--open td {
-  background: #0c0c0c;
+  background: var(--qos-surface-subtle);
 }
 
 .schedule-name {
@@ -491,7 +491,7 @@ onMounted(() => {
 
 .schedule-history-row td {
   padding: 0;
-  background: #080808;
+  background: var(--qos-surface-subtle);
 }
 
 .schedule-history {
@@ -529,7 +529,7 @@ onMounted(() => {
 .schedule-history-table {
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-sm);
-  background: #0b0b0b;
+  background: var(--qos-surface);
 }
 
 .schedule-history__detail {
@@ -541,7 +541,7 @@ onMounted(() => {
 }
 
 .schedule-history__error {
-  color: #fca5a5;
+  color: var(--qos-danger);
 }
 
 .schedule-skeleton {

@@ -266,7 +266,7 @@ watch(refreshTick, () => {
 <template>
   <div class="page-shell page-stack audit-page">
     <PageHeader
-      eyebrow="Audit query / 6.4"
+      eyebrow="Audit & Trace"
       :title="t('审计查询')"
       :description="t('按会话或 traceId 分页查询模型调用与工具调用审计，附本页 Token 用量汇总。')"
     >
@@ -672,7 +672,7 @@ watch(refreshTick, () => {
   padding: 3px;
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
-  background: #080808;
+  background: var(--qos-surface-subtle);
 }
 
 .mode-tab {
@@ -777,8 +777,8 @@ watch(refreshTick, () => {
   gap: 4px;
   padding: var(--space-3);
   border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-sm);
-  background: #090909;
+  border-radius: var(--radius-md);
+  background: var(--qos-surface-subtle);
 }
 
 .usage-cell dt {
@@ -843,6 +843,10 @@ watch(refreshTick, () => {
 }
 
 .data-table th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--qos-surface-subtle);
   color: var(--text-faint);
   font-size: 10px;
   font-weight: 500;
@@ -856,12 +860,13 @@ watch(refreshTick, () => {
 }
 
 .data-table tbody tr:hover {
-  background: #0f0f0f;
+  background: var(--qos-surface-subtle);
 }
 
 .is-numeric {
   text-align: right;
   white-space: nowrap;
+  font-variant-numeric: tabular-nums;
 }
 
 .id-cell {
@@ -892,7 +897,7 @@ watch(refreshTick, () => {
 
 .error-cell {
   max-width: 280px;
-  color: #fca5a5;
+  color: var(--qos-danger);
   overflow-wrap: anywhere;
 }
 

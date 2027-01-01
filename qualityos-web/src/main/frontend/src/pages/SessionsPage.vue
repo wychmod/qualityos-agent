@@ -11,6 +11,7 @@ import MarkdownMessage from '../components/MarkdownMessage.vue'
 import PageHeader from '../components/PageHeader.vue'
 import SkeletonBlock from '../components/SkeletonBlock.vue'
 import StatusChip from '../components/StatusChip.vue'
+import UiCodeBlock from '../components/UiCodeBlock.vue'
 import RunProgressPanel, {
   type RunStage,
   type ToolOutputState,
@@ -30,6 +31,7 @@ import {
   searchSessions,
   sendSessionMessage,
   streamSessionRun,
+  submitAsyncRun,
 } from '../api/endpoints'
 import { loadProfiles, profiles, profilesError, profilesLoading } from '../composables/useProfiles'
 import { refreshTick } from '../composables/useRefreshSignal'
@@ -48,6 +50,7 @@ import type {
 } from '../types/api'
 import { t } from '../i18n'
 import { formatDateTime } from '../utils/format'
+import { QA_SCHEMAS } from '../utils/qaConsole'
 
 const MAX_HISTORY = 100
 const MAX_MESSAGE_CHARS = 32_768
@@ -115,6 +118,9 @@ let sessionEpoch = 0
 
 const messageDraft = ref('')
 const interactiveEnabled = ref(false)
+const selectedSchema = ref('')
+const submittingAsync = ref(false)
+const rawViewMessages = ref<Record<string, boolean>>({})
 const sending = ref(false)
 const sendError = shallowRef<ApiError | null>(null)
 const liveText = ref('')
@@ -676,6 +682,7 @@ async function streamInteractiveRun(
     await streamSessionRun(sessionId, content, applyLiveEvent, undefined, {
       interactive,
       mediaIds,
+      outputSchema: selectedSchema.value || undefined,
     })
   } catch (error) {
     const apiError = normalizeError(error)
@@ -687,7 +694,53 @@ async function streamInteractiveRun(
     await streamSessionRun(sessionId, content, applyLiveEvent, undefined, {
       interactive: false,
       mediaIds,
+      outputSchema: selectedSchema.value || undefined,
     })
+  }
+}
+
+async function submitAsyncFromComposer(): Promise<void> {
+  if (!canSend.value || !currentSession.value || submittingAsync.value) return
+  submittingAsync.value = true
+  sendError.value = null
+  try {
+    const accepted = await submitAsyncRun({
+      message: messageDraft.value,
+      profile: currentSession.value.profileName,
+      outputSchema: selectedSchema.value || undefined,
+    })
+    messageDraft.value = ''
+    clearPendingImages()
+    pushToast(t('已提交异步长任务：{runId}', { runId: accepted.runId }), 'success')
+    void router.push({ name: 'operations', query: { runId: accepted.runId } })
+  } catch (error) {
+    const apiError = normalizeError(error)
+    sendError.value = apiError
+    reportError(apiError, { toast: true })
+  } finally {
+    submittingAsync.value = false
+  }
+}
+
+function parseJsonMessage(content: string | null): string | null {
+  if (!content) return null
+  const trimmed = content.trim()
+  if (!trimmed.startsWith('{') && !trimmed.startsWith('[')) return null
+  try {
+    return JSON.stringify(JSON.parse(trimmed), null, 2)
+  } catch {
+    return null
+  }
+}
+
+function isRawMessage(key: string): boolean {
+  return rawViewMessages.value[key] === true
+}
+
+function toggleMessageJsonView(key: string): void {
+  rawViewMessages.value = {
+    ...rawViewMessages.value,
+    [key]: !isRawMessage(key),
   }
 }
 
@@ -1069,9 +1122,9 @@ onMounted(async () => {
 <template>
   <div class="page-shell page-stack sessions-page">
     <PageHeader
-      eyebrow="Session workspace / 02"
+      eyebrow="Session workspace"
       :title="t('会话工作台')"
-      :description="t('打开既有会话或创建新会话，查看最近历史并向 Agent 发送消息。')"
+      :description="t('打开既有会话或创建新会话，支持 QA 结构化契约输出、JSON 格式化预览与异步长任务提交。')"
     >
       <template #actions>
         <span class="history-note">{{ t('历史接口最多返回最近 {count} 条', { count: MAX_HISTORY }) }}</span>
@@ -1491,12 +1544,31 @@ onMounted(async () => {
                     </template>
                   </div>
                   <template v-if="message.role !== 'TOOL'">
-                    <!-- 只有助手回复走 Markdown；用户消息保持纯文本 -->
+                    <!-- 只有助手回复走 Markdown 或 JSON 格式化；用户消息保持纯文本 -->
                     <div
                       v-if="message.role === 'ASSISTANT' && message.content !== null && message.content !== ''"
                       class="message-text message-text--markdown"
                     >
-                      <MarkdownMessage :text="message.content" />
+                      <template v-if="parseJsonMessage(message.content)">
+                        <div class="json-toggle-bar">
+                          <span class="chip mono">JSON</span>
+                          <button
+                            type="button"
+                            class="btn btn--ghost btn--sm"
+                            @click="toggleMessageJsonView(`${message.role}-${index}`)"
+                          >
+                            {{ isRawMessage(`${message.role}-${index}`) ? t('格式化 JSON') : t('原始视图') }}
+                          </button>
+                        </div>
+                        <UiCodeBlock
+                          v-if="!isRawMessage(`${message.role}-${index}`)"
+                          :code="parseJsonMessage(message.content) || ''"
+                          language="json"
+                          max-height="360px"
+                        />
+                        <MarkdownMessage v-else :text="message.content" />
+                      </template>
+                      <MarkdownMessage v-else :text="message.content" />
                     </div>
                     <p
                       v-else-if="message.role !== 'ASSISTANT' && message.content !== null && message.content !== ''"
@@ -1534,9 +1606,24 @@ onMounted(async () => {
           >
             <div class="composer-head">
               <label class="form-label" for="session-message-input">{{ t('发送消息') }}</label>
-              <span class="char-count mono" :class="{ 'char-count--over': overLimit }">
-                {{ charCount.toLocaleString('zh-CN') }} / {{ MAX_MESSAGE_CHARS.toLocaleString('zh-CN') }}
-              </span>
+              <div class="composer-head__right">
+                <label class="schema-select-wrap">
+                  <span class="schema-select-label">{{ t('结构化契约') }}</span>
+                  <select
+                    v-model="selectedSchema"
+                    class="select schema-select mono"
+                    :disabled="sending || submittingAsync"
+                    :aria-label="t('选择结构化输出契约')"
+                  >
+                    <option v-for="schema in QA_SCHEMAS" :key="schema.value || 'free'" :value="schema.value">
+                      {{ schema.label }}
+                    </option>
+                  </select>
+                </label>
+                <span class="char-count mono" :class="{ 'char-count--over': overLimit }">
+                  {{ charCount.toLocaleString('zh-CN') }} / {{ MAX_MESSAGE_CHARS.toLocaleString('zh-CN') }}
+                </span>
+              </div>
             </div>
             <div v-if="pendingImages.length > 0 || uploadingImages" class="media-strip">
               <div
@@ -1608,20 +1695,31 @@ onMounted(async () => {
             </div>
             <div class="composer-footer">
               <label class="opt-in">
-                <input v-model="interactiveEnabled" type="checkbox" :disabled="sending" />
+                <input v-model="interactiveEnabled" type="checkbox" :disabled="sending || submittingAsync" />
                 <span>{{ t('启用交互问答与审批') }}</span>
               </label>
               <span id="message-limit-help" class="field-help">{{ t('Ctrl / ⌘ + Enter 发送') }}</span>
-              <button type="button" class="btn btn--primary" :disabled="!canSend" @click="sendMessage">
-                <AppIcon name="send" size="14" />
-                {{
-                  waitingForInteraction
-                    ? t('等待交互响应')
-                    : sending
-                      ? t('Agent 处理中')
-                      : t('发送')
-                }}
-              </button>
+              <div class="button-row">
+                <button
+                  type="button"
+                  class="btn btn--secondary"
+                  :disabled="!canSend || submittingAsync"
+                  @click="submitAsyncFromComposer"
+                >
+                  <AppIcon name="clock" size="14" />
+                  {{ submittingAsync ? t('提交中…') : t('提交为异步长任务') }}
+                </button>
+                <button type="button" class="btn btn--primary" :disabled="!canSend || submittingAsync" @click="sendMessage">
+                  <AppIcon name="send" size="14" />
+                  {{
+                    waitingForInteraction
+                      ? t('等待交互响应')
+                      : sending
+                        ? t('Agent 处理中')
+                        : t('发送')
+                  }}
+                </button>
+              </div>
             </div>
           </footer>
         </template>
@@ -1758,10 +1856,10 @@ onMounted(async () => {
   align-items: flex-start;
   gap: var(--space-2);
   padding: 8px 10px;
-  border: 1px solid rgba(34, 197, 94, 0.28);
+  border: 1px solid var(--qos-success-border);
   border-radius: var(--radius-sm);
-  background: var(--success-soft);
-  color: #86efac;
+  background: var(--qos-success-soft);
+  color: var(--qos-success);
   font-size: var(--fs-12);
   line-height: var(--lh-18);
   overflow-wrap: anywhere;
@@ -1849,8 +1947,8 @@ onMounted(async () => {
 }
 
 .recent-item--active {
-  border-color: var(--border-strong);
-  background: #141414;
+  border-color: var(--qos-brand-border);
+  background: var(--qos-brand-soft);
   color: var(--text);
 }
 
@@ -1956,7 +2054,7 @@ onMounted(async () => {
   padding: 9px 10px;
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
-  background: #080808;
+  background: var(--qos-surface-subtle);
 }
 
 .session-id-line code {
@@ -2081,7 +2179,7 @@ onMounted(async () => {
   height: 72px;
   border-radius: 6px;
   overflow: hidden;
-  border: 1px solid rgba(0, 0, 0, 0.08);
+  border: 1px solid var(--qos-border);
 }
 
 .media-thumb img {
@@ -2098,8 +2196,8 @@ onMounted(async () => {
   height: 18px;
   border: none;
   border-radius: 50%;
-  background: rgba(0, 0, 0, 0.6);
-  color: #fff;
+  background: var(--qos-overlay);
+  color: var(--qos-brand-fg);
   line-height: 1;
   cursor: pointer;
 }
@@ -2125,7 +2223,7 @@ onMounted(async () => {
   max-width: 240px;
   max-height: 180px;
   border-radius: 6px;
-  border: 1px solid rgba(0, 0, 0, 0.08);
+  border: 1px solid var(--qos-border);
 }
 
 .message-attachment--pending {
@@ -2149,14 +2247,14 @@ onMounted(async () => {
   height: 22px;
   border: 1px solid var(--border-strong);
   border-radius: 3px;
-  background: #080808;
+  background: var(--qos-surface-subtle);
   color: var(--text-muted);
   font-size: 10px;
   place-items: center;
 }
 
 .message-row--user .message-role__mark {
-  border-color: #4a4a4a;
+  border-color: var(--qos-border-strong);
   color: var(--text);
 }
 
@@ -2187,12 +2285,20 @@ onMounted(async () => {
 }
 
 .message-row--assistant .message-text {
-  color: #ededed;
+  color: var(--qos-text-primary);
 }
 
 /* Markdown 渲染的助手回复：块级结构自己控制白空格，不再整体 pre-wrap */
 .message-text--markdown {
   white-space: normal;
+}
+
+.json-toggle-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  margin-bottom: var(--space-2);
 }
 
 .message-placeholder {
@@ -2208,15 +2314,15 @@ onMounted(async () => {
   overflow: hidden;
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
-  background: #080808;
+  background: var(--qos-surface-subtle);
 }
 
 .tool-result--success {
-  border-color: rgba(34, 197, 94, 0.26);
+  border-color: var(--qos-success-border);
 }
 
 .tool-result--failure {
-  border-color: rgba(239, 68, 68, 0.28);
+  border-color: var(--qos-danger-border);
 }
 
 .tool-result__head {
@@ -2226,7 +2332,7 @@ onMounted(async () => {
   gap: var(--space-3);
   padding: 7px 10px;
   border-bottom: 1px solid var(--border-subtle);
-  background: #0b0b0b;
+  background: var(--qos-surface-elevated);
 }
 
 .tool-result__name {
@@ -2255,7 +2361,7 @@ onMounted(async () => {
   gap: var(--space-2);
   padding: var(--space-4) var(--space-5) var(--space-5);
   border-top: 1px solid var(--border);
-  background: #0a0a0a;
+  background: var(--qos-surface-subtle);
 }
 
 .composer-head {
@@ -2263,6 +2369,32 @@ onMounted(async () => {
   align-items: center;
   justify-content: space-between;
   gap: var(--space-3);
+  flex-wrap: wrap;
+}
+
+.composer-head__right {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  flex-wrap: wrap;
+}
+
+.schema-select-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.schema-select-label {
+  color: var(--qos-text-muted);
+  font-size: var(--fs-11);
+  white-space: nowrap;
+}
+
+.schema-select {
+  height: 28px;
+  padding: 0 26px 0 8px;
+  font-size: var(--fs-11);
 }
 
 .composer-input {
@@ -2277,7 +2409,7 @@ onMounted(async () => {
 }
 
 .char-count--over {
-  color: #fca5a5;
+  color: var(--qos-danger);
 }
 
 .composer-progress {

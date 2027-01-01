@@ -194,7 +194,7 @@ function statusTone(status: string): 'success' | 'accent' | 'neutral' {
   margin-top: 1px;
   border: 1px solid var(--border-strong);
   border-radius: 3px;
-  background: #080808;
+  background: var(--qos-surface-subtle);
   color: var(--text-faint);
   font-size: 10px;
   line-height: 1;
@@ -208,9 +208,9 @@ function statusTone(status: string): 'success' | 'accent' | 'neutral' {
 }
 
 .todo-item--completed .todo-item__mark {
-  border-color: rgba(34, 197, 94, 0.32);
+  border-color: var(--qos-success-border);
   background: var(--success-soft);
-  color: #86efac;
+  color: var(--qos-success);
 }
 
 .todo-item__body {
@@ -252,7 +252,7 @@ function statusTone(status: string): 'success' | 'accent' | 'neutral' {
   padding: 1px 7px;
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
-  background: #090909;
+  background: var(--qos-surface-subtle);
   color: var(--text-secondary);
   font-size: var(--fs-11);
   font-weight: 550;
@@ -261,9 +261,9 @@ function statusTone(status: string): 'success' | 'accent' | 'neutral' {
 }
 
 .todo-item__status--success {
-  border-color: rgba(34, 197, 94, 0.32);
+  border-color: var(--qos-success-border);
   background: var(--success-soft);
-  color: #86efac;
+  color: var(--qos-success);
 }
 
 .todo-item__status--accent {

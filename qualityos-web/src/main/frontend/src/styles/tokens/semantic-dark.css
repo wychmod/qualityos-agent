@@ -1,0 +1,53 @@
+[data-theme='dark'] {
+  color-scheme: dark;
+
+  --qos-bg-canvas: #0e131f;
+  --qos-bg-chrome: #131a29;
+  --qos-surface-1: #172033;
+  --qos-surface-2: #1e2940;
+  --qos-surface-hover: #26334f;
+
+  --qos-border-subtle: #1f2b42;
+  --qos-border-default: #273552;
+  --qos-border-strong: #384b70;
+
+  --qos-text-primary: #f1f5f9;
+  --qos-text-secondary: #a3b3cc;
+  --qos-text-muted: #8899b5;
+  --qos-text-inverse: #ffffff;
+
+  --qos-brand: #8b85ff;
+  --qos-brand-hover: #6d66f2;
+  --qos-brand-active: #5850ec;
+  --qos-brand-btn-bg: #5850ec;
+  --qos-brand-soft: rgba(139, 133, 255, 0.18);
+  --qos-brand-soft-strong: rgba(139, 133, 255, 0.26);
+  --qos-brand-border: rgba(139, 133, 255, 0.42);
+
+  --qos-signal-pass: #34d399;
+  --qos-signal-pass-soft: rgba(52, 211, 153, 0.14);
+  --qos-signal-pass-border: rgba(52, 211, 153, 0.34);
+
+  --qos-signal-fail: #fb7185;
+  --qos-signal-fail-soft: rgba(251, 113, 133, 0.14);
+  --qos-signal-fail-border: rgba(251, 113, 133, 0.34);
+
+  --qos-signal-warn: #fbbf24;
+  --qos-signal-warn-soft: rgba(251, 191, 36, 0.14);
+  --qos-signal-warn-border: rgba(251, 191, 36, 0.34);
+
+  --qos-signal-ai: #c084fc;
+  --qos-signal-ai-soft: rgba(192, 132, 252, 0.16);
+  --qos-signal-ai-border: rgba(192, 132, 252, 0.36);
+
+  --qos-signal-info: #38bdf8;
+  --qos-signal-info-soft: rgba(56, 189, 248, 0.14);
+  --qos-signal-info-border: rgba(56, 189, 248, 0.34);
+
+  --qos-scrim: rgba(4, 8, 16, 0.68);
+  --qos-selection: rgba(139, 133, 255, 0.28);
+  --qos-shadow-card: inset 0 1px 0 rgba(255, 255, 255, 0.05);
+  --qos-shadow-popover: 0 16px 40px rgba(0, 0, 0, 0.48);
+  --qos-shadow-drawer: -10px 0 36px rgba(0, 0, 0, 0.54);
+  --qos-focus-ring: 0 0 0 2px var(--qos-surface-1), 0 0 0 4px var(--qos-brand);
+}

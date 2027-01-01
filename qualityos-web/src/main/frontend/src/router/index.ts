@@ -98,7 +98,13 @@ const router = createRouter({
       path: '/workflows',
       name: 'workflows',
       component: () => import('../pages/WorkflowsPage.vue'),
-      meta: { title: '工作流' },
+      meta: { title: '工作流', group: '测开流水线' },
+    },
+    {
+      path: '/evals',
+      name: 'evals',
+      component: () => import('../pages/EvalPage.vue'),
+      meta: { title: '评测中心', group: '测开流水线' },
     },
     {
       path: '/:pathMatch(.*)*',

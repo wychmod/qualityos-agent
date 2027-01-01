@@ -1000,7 +1000,7 @@ onMounted(() => {
   padding: var(--space-3);
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
-  background: #080808;
+  background: var(--qos-surface-subtle);
 }
 
 .file-node {
@@ -1059,7 +1059,7 @@ onMounted(() => {
   padding: var(--space-3);
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
-  background: #080808;
+  background: var(--qos-surface-subtle);
   color: var(--text-secondary);
   font-family: var(--font-mono);
   font-size: var(--fs-12);
@@ -1080,7 +1080,7 @@ onMounted(() => {
   padding: var(--space-3);
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-sm);
-  background: #080808;
+  background: var(--qos-surface-subtle);
 }
 
 .message--user {

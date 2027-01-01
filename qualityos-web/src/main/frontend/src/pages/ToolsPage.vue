@@ -6,12 +6,14 @@ import EmptyState from '../components/EmptyState.vue'
 import ErrorState from '../components/ErrorState.vue'
 import PageHeader from '../components/PageHeader.vue'
 import SkeletonBlock from '../components/SkeletonBlock.vue'
+import StatusChip from '../components/StatusChip.vue'
 import { normalizeError, type ApiError } from '../api/client'
-import { listTools } from '../api/endpoints'
+import { listMcpServers, listTools, type McpServerAdminView } from '../api/endpoints'
 import { refreshTick } from '../composables/useRefreshSignal'
 import { openDiagnostics, pushToast, reportError } from '../composables/useUiFeedback'
 import { t } from '../i18n'
 import type { ToolView } from '../types/api'
+import { detectMcpDomain, maskMcpHeaderValue } from '../utils/qaConsole'
 
 interface SchemaView {
   ok: boolean
@@ -20,6 +22,7 @@ interface SchemaView {
 }
 
 const tools = ref<ToolView[]>([])
+const mcpServers = ref<McpServerAdminView[]>([])
 const loading = ref(false)
 const refreshing = ref(false)
 const error = shallowRef<ApiError | null>(null)
@@ -49,7 +52,12 @@ async function load(force = false): Promise<void> {
   loading.value = true
   error.value = null
   try {
-    tools.value = await listTools()
+    const [toolItems, serverItems] = await Promise.all([
+      listTools(),
+      listMcpServers().catch(() => [] as McpServerAdminView[]),
+    ])
+    tools.value = toolItems
+    mcpServers.value = serverItems
   } catch (caught) {
     error.value = normalizeError(caught)
     reportError(error.value, { toast: force })
@@ -116,9 +124,9 @@ onMounted(() => {
 <template>
   <div class="page-shell page-stack tools-page">
     <PageHeader
-      eyebrow="Tool registry / 04"
+      eyebrow="Tool & MCP registry"
       :title="t('工具')"
-      :description="t('工作区注册的工具能力与入参 Schema。筛选仅作用于当前已加载清单，不发起额外请求。')"
+      :description="t('工作区注册的内置工具、远端 MCP 服务（含项目作用域与脱敏认证头）以及 14 域测开协议标识。')"
     >
       <template #actions>
         <span class="tools-caption mono">{{ filtered.length }} / {{ tools.length }}</span>
@@ -133,6 +141,38 @@ onMounted(() => {
         </button>
       </template>
     </PageHeader>
+
+    <section v-if="mcpServers.length > 0" class="panel mcp-servers-panel">
+      <div class="panel__head">
+        <div>
+          <span class="eyebrow">MCP Servers</span>
+          <h2 class="panel__title">{{ t('已配置 MCP 服务（{count}）', { count: mcpServers.length }) }}</h2>
+        </div>
+      </div>
+      <div class="mcp-grid">
+        <article v-for="srv in mcpServers" :key="srv.name" class="mcp-card">
+          <div class="mcp-card__head">
+            <span class="mcp-card__name mono">{{ srv.name }}</span>
+            <StatusChip :label="srv.enabled ? t('已启用') : t('已停用')" :tone="srv.enabled ? 'success' : 'neutral'" />
+          </div>
+          <div class="mcp-card__meta">
+            <span class="chip mono">{{ srv.transport || 'stdio' }}</span>
+            <span class="chip mono">scope: {{ srv.projectId || '*' }} / {{ srv.targetEnv || '*' }}</span>
+          </div>
+          <p v-if="srv.endpointSummary" class="mcp-card__endpoint mono">
+            {{ srv.endpointSummary }}
+          </p>
+          <div v-if="srv.headers && Object.keys(srv.headers).length > 0" class="mcp-card__headers">
+            <span class="eyebrow">{{ t('自定义 HTTP Headers（已脱敏）') }}</span>
+            <div class="mcp-header-list">
+              <span v-for="(val, key) in srv.headers" :key="key" class="chip mono">
+                {{ key }}: {{ maskMcpHeaderValue(String(key), String(val)) }}
+              </span>
+            </div>
+          </div>
+        </article>
+      </div>
+    </section>
 
     <div class="tool-toolbar">
       <div class="tool-search">
@@ -231,6 +271,11 @@ onMounted(() => {
               </span>
             </span>
             <span class="tool-row__meta">
+              <StatusChip
+                v-if="detectMcpDomain(tool.name)"
+                :label="`MCP · ${detectMcpDomain(tool.name)}`"
+                tone="ai"
+              />
               <span class="chip">{{ schemaFor(tool).ok ? 'JSON' : 'RAW' }}</span>
               <AppIcon
                 name="chevron-down"
@@ -361,8 +406,65 @@ onMounted(() => {
   transition: background-color var(--duration-fast) var(--ease-out);
 }
 
+.mcp-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+  gap: var(--space-3);
+  padding: var(--space-4) var(--space-5);
+}
+
+.mcp-card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-3);
+  border: 1px solid var(--qos-border);
+  border-radius: var(--radius-md);
+  background: var(--qos-surface-subtle);
+}
+
+.mcp-card__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+
+.mcp-card__name {
+  font-size: var(--fs-13);
+  font-weight: 600;
+  color: var(--qos-text-primary);
+}
+
+.mcp-card__meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.mcp-card__endpoint {
+  margin: 0;
+  font-size: var(--fs-11);
+  color: var(--qos-text-muted);
+  overflow-wrap: anywhere;
+}
+
+.mcp-card__headers {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding-top: var(--space-2);
+  border-top: 1px solid var(--qos-border-subtle);
+}
+
+.mcp-header-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
 .tool-row__trigger:hover {
-  background: #101010;
+  background: var(--qos-surface-subtle);
 }
 
 .tool-row__trigger:focus-visible {
@@ -372,7 +474,7 @@ onMounted(() => {
 }
 
 .tool-row--open .tool-row__trigger {
-  background: #0c0c0c;
+  background: var(--qos-surface-subtle);
 }
 
 .tool-row__main {
@@ -415,7 +517,7 @@ onMounted(() => {
 
 .tool-schema {
   border-top: 1px solid var(--border-subtle);
-  background: #080808;
+  background: var(--qos-surface-subtle);
 }
 
 .tool-schema__head {
@@ -437,7 +539,7 @@ onMounted(() => {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  color: #fcd34d;
+  color: var(--qos-warning);
   font-size: var(--fs-11);
   white-space: nowrap;
 }

@@ -108,7 +108,7 @@ defineProps<{
   margin: var(--space-2) 0;
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
-  background: #080808;
+  background: var(--qos-surface-subtle);
 }
 
 .md-code__lang {

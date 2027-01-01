@@ -1072,7 +1072,7 @@ watch(
   padding: 3px 8px;
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
-  background: #090909;
+  background: var(--qos-surface-subtle);
   color: var(--text-muted);
   font-size: var(--fs-11);
   white-space: nowrap;
@@ -1223,7 +1223,7 @@ watch(
   padding: 10px 12px;
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
-  background: #080808;
+  background: var(--qos-surface-subtle);
 }
 
 .candidate-item__main {
@@ -1280,8 +1280,8 @@ watch(
 }
 
 .chip--warn {
-  border-color: rgba(245, 158, 11, 0.4);
-  color: #fcd34d;
+  border-color: var(--qos-warning-border);
+  color: var(--qos-warning);
 }
 
 .form-stack {
@@ -1297,7 +1297,7 @@ watch(
   padding: 8px 10px;
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
-  background: #090909;
+  background: var(--qos-surface-subtle);
   color: var(--text-muted);
   font-size: var(--fs-12);
   line-height: var(--lh-18);
@@ -1561,7 +1561,7 @@ watch(
   padding: var(--space-3);
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-sm);
-  background: #080808;
+  background: var(--qos-surface-subtle);
   color: var(--text-secondary);
   font-family: var(--font-mono);
   font-size: var(--fs-12);
@@ -1576,7 +1576,7 @@ watch(
   gap: var(--space-2);
   padding: var(--space-3) var(--space-5);
   border-top: 1px solid var(--border);
-  background: #0a0a0a;
+  background: var(--qos-surface-subtle);
   color: var(--text-faint);
   font-size: var(--fs-11);
 }

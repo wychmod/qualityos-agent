@@ -56,9 +56,9 @@ function iconFor(tone: string): 'check' | 'alert' | 'info' {
   gap: var(--space-3);
   padding: 11px 12px;
   border: 1px solid var(--border-strong);
-  border-radius: var(--radius-sm);
-  background: #111111;
-  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.38);
+  border-radius: var(--radius-md);
+  background: var(--qos-surface-elevated);
+  box-shadow: var(--qos-shadow-lg);
   color: var(--text-secondary);
   font-size: var(--fs-12);
   line-height: var(--lh-18);
@@ -66,11 +66,11 @@ function iconFor(tone: string): 'check' | 'alert' | 'info' {
 }
 
 .toast--success {
-  border-color: rgba(34, 197, 94, 0.38);
+  border-color: var(--qos-success-border);
 }
 
 .toast--error {
-  border-color: rgba(239, 68, 68, 0.48);
+  border-color: var(--qos-danger-border);
 }
 
 .toast__icon {

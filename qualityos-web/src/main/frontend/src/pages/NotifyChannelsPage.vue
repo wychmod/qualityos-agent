@@ -623,7 +623,7 @@ onMounted(() => {
 }
 
 .data-table tbody tr:hover {
-  background: #0f0f0f;
+  background: var(--qos-surface-subtle);
 }
 
 .data-table .is-actions {
@@ -675,7 +675,7 @@ onMounted(() => {
   padding: 8px 10px;
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
-  background: #090909;
+  background: var(--qos-surface-subtle);
   color: var(--text-muted);
   font-size: var(--fs-12);
   line-height: var(--lh-18);

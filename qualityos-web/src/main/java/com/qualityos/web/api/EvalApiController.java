@@ -3,6 +3,7 @@ package com.qualityos.web.api;
 import com.qualityos.core.eval.EvalCase;
 import com.qualityos.core.eval.EvalDataset;
 import com.qualityos.core.eval.EvalEngine;
+import com.qualityos.core.eval.EvalRun;
 import com.qualityos.core.eval.EvalRunDetail;
 import com.qualityos.core.eval.EvalStartRequest;
 import com.qualityos.core.eval.EvalTaskType;
@@ -25,6 +26,7 @@ import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 /** 持久化评测的导入、列表、启动和查询。 */
@@ -35,6 +37,10 @@ import org.springframework.web.bind.annotation.RestController;
         "本组端点先过 AccessAuthorizer.requireAuthenticated，再按主体 permitsProject 与对象级项目范围拒绝越权；"
             + "SPRING_ENDPOINT 是无认证部署前提的通用提示，不适用于本控制器。")
 public class EvalApiController {
+
+  private static final int DEFAULT_RUN_LIMIT = 50;
+
+  private static final int MAX_RUN_LIMIT = 200;
 
   private final EvalEngine engine;
   private final AccessAuthorizer authorizer;
@@ -80,6 +86,36 @@ public class EvalApiController {
   public ApiResponse<List<EvalDataset>> listDatasets(HttpServletRequest request) {
     try (ProjectContextHolder.Scope ignored = authorize(request, null)) {
       return ApiResponse.ok(engine.listDatasets(ProjectContextHolder.current().projectId()));
+    }
+  }
+
+  @GetMapping("/api/v1/eval/datasets/{datasetId}")
+  public ApiResponse<EvalDatasetDetailView> getDataset(
+      HttpServletRequest request, @PathVariable String datasetId) {
+    try (ProjectContextHolder.Scope ignored = authorize(request, null)) {
+      ProjectContext active = ProjectContextHolder.current();
+      Principal principal = authorizer.requireAuthenticated(PrincipalContext.current());
+      EvalDataset dataset = engine.getDataset(datasetId);
+      if (!visible(principal, dataset.projectId(), active.env())) {
+        throw new ForbiddenException("无权访问该评测集");
+      }
+      return ApiResponse.ok(new EvalDatasetDetailView(dataset, engine.listCases(datasetId)));
+    }
+  }
+
+  @GetMapping("/api/v1/eval/runs")
+  public ApiResponse<List<EvalRun>> listRuns(
+      HttpServletRequest request,
+      @RequestParam(required = false) String datasetId,
+      @RequestParam(required = false) Integer limit) {
+    try (ProjectContextHolder.Scope ignored = authorize(request, null)) {
+      ProjectContext active = ProjectContextHolder.current();
+      int effectiveLimit =
+          limit == null || limit.intValue() <= 0
+              ? DEFAULT_RUN_LIMIT
+              : Math.min(limit.intValue(), MAX_RUN_LIMIT);
+      return ApiResponse.ok(
+          engine.listRuns(active.projectId(), active.env(), datasetId, effectiveLimit));
     }
   }
 
@@ -179,6 +215,14 @@ public class EvalApiController {
               item.maxLatencyMs()));
     }
     return mapped;
+  }
+
+  /** 评测集元信息与题目明细视图（PRD-Q10）。 */
+  public record EvalDatasetDetailView(EvalDataset dataset, List<EvalCase> cases) {
+
+    public EvalDatasetDetailView {
+      cases = cases == null ? List.of() : List.copyOf(cases);
+    }
   }
 
   /** 导入请求。题目列表可以是空。 */

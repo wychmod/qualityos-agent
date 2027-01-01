@@ -10,9 +10,9 @@
   align-items: center;
   justify-content: space-between;
   gap: var(--space-3);
-  color: var(--text-secondary);
+  color: var(--qos-text-secondary);
   font-size: var(--fs-12);
-  font-weight: 550;
+  font-weight: 500;
   line-height: var(--lh-18);
 }
 
@@ -21,7 +21,7 @@
   align-items: center;
   gap: 8px;
   margin: 0;
-  color: var(--text-secondary);
+  color: var(--qos-text-secondary);
   font-size: var(--fs-12);
   font-weight: 500;
   line-height: var(--lh-18);
@@ -33,7 +33,7 @@
   width: 14px;
   height: 14px;
   margin: 0;
-  accent-color: var(--accent);
+  accent-color: var(--qos-brand);
   cursor: pointer;
 }
 
@@ -42,10 +42,10 @@
 .select {
   width: 100%;
   min-width: 0;
-  border: 1px solid var(--border-strong);
-  border-radius: var(--radius-sm);
-  background: #080808;
-  color: var(--text);
+  border: 1px solid var(--qos-border-strong);
+  border-radius: var(--qos-radius-sm);
+  background: var(--qos-surface-1);
+  color: var(--qos-text-primary);
   font-size: var(--fs-13);
   line-height: var(--lh-20);
   transition:
@@ -69,29 +69,29 @@
 
 .input::placeholder,
 .textarea::placeholder {
-  color: var(--text-faint);
-  opacity: 1;
+  color: var(--qos-text-muted);
+  opacity: 0.85;
 }
 
 .input:hover,
 .textarea:hover,
 .select:hover {
-  border-color: #454545;
+  border-color: var(--qos-brand-border);
 }
 
 .input:focus,
 .textarea:focus,
 .select:focus {
-  border-color: var(--accent);
-  background: #0b0b0b;
+  border-color: var(--qos-brand);
+  background: var(--qos-surface-1);
   outline: none;
-  box-shadow: 0 0 0 3px rgba(249, 115, 22, 0.12);
+  box-shadow: 0 0 0 3px var(--qos-brand-soft);
 }
 
 .input[aria-invalid='true'],
 .textarea[aria-invalid='true'],
 .select[aria-invalid='true'] {
-  border-color: var(--failure);
+  border-color: var(--qos-signal-fail);
 }
 
 .input:disabled,
@@ -102,13 +102,13 @@
 }
 
 .field-help {
-  color: var(--text-muted);
+  color: var(--qos-text-muted);
   font-size: var(--fs-12);
   line-height: var(--lh-18);
 }
 
 .field-error {
-  color: #fca5a5;
+  color: var(--qos-signal-fail);
   font-size: var(--fs-12);
   line-height: var(--lh-18);
 }

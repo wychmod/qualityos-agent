@@ -949,7 +949,7 @@ onMounted(() => {
 }
 
 .data-table tbody tr:hover {
-  background: #0f0f0f;
+  background: var(--qos-surface-subtle);
 }
 
 .data-table .is-actions {
@@ -985,7 +985,7 @@ onMounted(() => {
   padding: 1px 6px;
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
-  background: #090909;
+  background: var(--qos-surface-subtle);
   color: var(--text-muted);
   font-size: 10px;
   line-height: 16px;
@@ -1076,7 +1076,7 @@ onMounted(() => {
   padding: var(--space-4);
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
-  background: #050505;
+  background: var(--qos-surface-subtle);
   color: var(--text-secondary);
   font-family: var(--font-mono);
   font-size: var(--fs-11);
@@ -1114,7 +1114,7 @@ onMounted(() => {
 .warning-list {
   margin: 0;
   padding-left: 18px;
-  color: #fcd34d;
+  color: var(--qos-warning);
   font-size: var(--fs-11);
 }
 

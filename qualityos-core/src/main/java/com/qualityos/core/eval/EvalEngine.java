@@ -11,7 +11,17 @@ public interface EvalEngine {
 
   EvalDataset getDataset(String datasetId);
 
+  /** 读取评测集下的全部题目明细。 */
+  default List<EvalCase> listCases(String datasetId) {
+    return List.of();
+  }
+
   EvalRunDetail runEval(EvalStartRequest request);
 
   EvalRunDetail getRun(String evalRunId);
+
+  /** 按项目与环境倒序分页列出历史评测运行；{@code datasetId} 为空时不过滤评测集。 */
+  default List<EvalRun> listRuns(String projectId, String env, String datasetId, int limit) {
+    return List.of();
+  }
 }

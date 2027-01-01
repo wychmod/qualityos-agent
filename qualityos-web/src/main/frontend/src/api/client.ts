@@ -1,5 +1,8 @@
+import { ref } from 'vue'
 import { t } from '../i18n'
 import type { ApiEnvelope } from '../types/api'
+
+export const authUnauthorized = ref(false)
 
 const TOKEN_KEY = 'qualityos.admin.token'
 const PROJECT_KEY = 'qualityos.projectId'
@@ -117,6 +120,7 @@ interface RequestOptions {
   method?: HttpMethod
   body?: unknown
   form?: FormData
+  headers?: Record<string, string>
   timeoutMs?: number
   base?: string
 }
@@ -170,7 +174,11 @@ export async function request<T>(path: string, options: RequestOptions = {}): Pr
   }, timeoutMs)
 
   try {
-    const headers: Record<string, string> = { ...authHeaders(), ...scopeHeaders() }
+    const headers: Record<string, string> = {
+      ...authHeaders(),
+      ...scopeHeaders(),
+      ...(options.headers ?? {}),
+    }
     // FormData must let the browser set the multipart boundary; never set Content-Type here.
     if (options.form === undefined && options.body !== undefined) {
       headers['Content-Type'] = 'application/json'
@@ -210,6 +218,12 @@ export async function request<T>(path: string, options: RequestOptions = {}): Pr
       )
     }
 
+    if (response.status === 401) {
+      authUnauthorized.value = true
+    } else if (response.ok) {
+      authUnauthorized.value = false
+    }
+
     if (response.ok && payload.code === 0) {
       return payload.data as T
     }
@@ -232,6 +246,39 @@ export async function request<T>(path: string, options: RequestOptions = {}): Pr
       throw new ApiError(t('请求超时（{seconds} 秒）', { seconds: Math.round(timeoutMs / 1000) }))
     }
     throw new ApiError(error instanceof Error ? error.message : t('网络请求失败'))
+  } finally {
+    window.clearTimeout(timer)
+  }
+}
+
+export async function requestBlob(
+  path: string,
+  timeoutMs = 30_000,
+): Promise<{ blob: Blob; contentType: string }> {
+  const controller = new AbortController()
+  const timer = window.setTimeout(() => controller.abort(), timeoutMs)
+  try {
+    const response = await fetch(`${API_BASE}${path}`, {
+      method: 'GET',
+      headers: { ...authHeaders(), ...scopeHeaders() },
+      signal: controller.signal,
+      credentials: 'same-origin',
+    })
+    if (response.status === 401) {
+      authUnauthorized.value = true
+      throw new ApiError(t('鉴权失败，请配置有效的 Bearer 访问令牌'), { httpStatus: 401 })
+    }
+    if (!response.ok) {
+      throw new ApiError(t('下载失败（HTTP {status}）', { status: response.status }), {
+        httpStatus: response.status,
+      })
+    }
+    authUnauthorized.value = false
+    const blob = await response.blob()
+    return {
+      blob,
+      contentType: response.headers.get('Content-Type') || blob.type || 'application/octet-stream',
+    }
   } finally {
     window.clearTimeout(timer)
   }

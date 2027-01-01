@@ -34,6 +34,7 @@ export interface WorkflowNodeExecutionView {
   attempt: number
   status: string
   childRunId: string | null
+  outputJson?: string | null
   errorMessage: string | null
   durationMs: number
 }
@@ -43,19 +44,68 @@ export interface WorkflowRunDetailView {
   nodeExecutions: WorkflowNodeExecutionView[]
 }
 
+export interface WorkflowStartPayload {
+  vars?: string
+  async?: boolean
+  maxTotalTokens?: number | null
+  maxTimeoutSeconds?: number | null
+  callbackUrl?: string | null
+}
+
 const RUN_LIMIT = 50
 
 export function listWorkflowDefinitions(): Promise<WorkflowDefinitionView[]> {
   return request<WorkflowDefinitionView[]>('/workflows', { timeoutMs: 15_000 })
 }
 
-export function listWorkflowRuns(): Promise<WorkflowRunView[]> {
-  return request<WorkflowRunView[]>(`/workflow-runs?limit=${RUN_LIMIT}`, { timeoutMs: 15_000 })
+export function registerWorkflow(document: string): Promise<WorkflowDefinitionView> {
+  return request<WorkflowDefinitionView>('/workflows', {
+    method: 'POST',
+    body: { document },
+    timeoutMs: 15_000,
+  })
+}
+
+export function startWorkflow(
+  name: string,
+  payload: WorkflowStartPayload,
+): Promise<WorkflowRunDetailView> {
+  return request<WorkflowRunDetailView>(`/workflows/${encodeURIComponent(name)}/runs`, {
+    method: 'POST',
+    body: payload,
+    timeoutMs: payload.async ? 20_000 : 120_000,
+  })
+}
+
+export function listWorkflowRuns(filters?: {
+  status?: string
+  workflowName?: string
+  limit?: number
+}): Promise<WorkflowRunView[]> {
+  const params = new URLSearchParams()
+  params.set('limit', String(filters?.limit ?? RUN_LIMIT))
+  if (filters?.status) params.set('status', filters.status)
+  if (filters?.workflowName) params.set('workflowName', filters.workflowName)
+  return request<WorkflowRunView[]>(`/workflow-runs?${params.toString()}`, { timeoutMs: 15_000 })
 }
 
 export function getWorkflowRun(workflowRunId: string): Promise<WorkflowRunDetailView> {
   return request<WorkflowRunDetailView>(
     `/workflow-runs/${encodeURIComponent(workflowRunId)}`,
     { timeoutMs: 15_000 },
+  )
+}
+
+export function cancelWorkflowRun(workflowRunId: string): Promise<WorkflowRunDetailView> {
+  return request<WorkflowRunDetailView>(
+    `/workflow-runs/${encodeURIComponent(workflowRunId)}/cancel`,
+    { method: 'POST', timeoutMs: 15_000 },
+  )
+}
+
+export function resumeWorkflowRun(workflowRunId: string): Promise<WorkflowRunDetailView> {
+  return request<WorkflowRunDetailView>(
+    `/workflow-runs/${encodeURIComponent(workflowRunId)}/resume`,
+    { method: 'POST', timeoutMs: 120_000 },
   )
 }

@@ -6,7 +6,7 @@
 
 html {
   min-width: 320px;
-  background: var(--bg);
+  background: var(--qos-bg-canvas);
   scroll-behavior: smooth;
 }
 
@@ -15,8 +15,8 @@ body {
   min-height: 100vh;
   margin: 0;
   overflow-x: hidden;
-  background: var(--bg);
-  color: var(--text);
+  background: var(--qos-bg-canvas);
+  color: var(--qos-text-primary);
   font-family: var(--font-ui);
   font-size: var(--fs-14);
   line-height: var(--lh-22);
@@ -37,23 +37,23 @@ button {
 }
 
 a {
-  color: var(--accent);
+  color: var(--qos-brand);
   text-decoration-thickness: 1px;
   text-underline-offset: 3px;
 }
 
 a:hover {
-  color: var(--accent-hover);
+  color: var(--qos-brand-hover);
 }
 
 ::selection {
-  background: rgba(249, 115, 22, 0.28);
-  color: var(--text);
+  background: var(--qos-selection);
+  color: var(--qos-text-primary);
 }
 
 :focus-visible {
   outline: none;
-  box-shadow: var(--focus-ring);
+  box-shadow: var(--qos-focus-ring);
 }
 
 p,
@@ -105,6 +105,10 @@ svg {
 .mono {
   font-family: var(--font-mono);
   font-variant-ligatures: none;
+}
+
+.tabular {
+  font-variant-numeric: tabular-nums;
 }
 
 .truncate {

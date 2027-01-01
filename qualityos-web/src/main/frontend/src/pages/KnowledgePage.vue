@@ -5,8 +5,10 @@ import ConfirmDialog from '../components/ConfirmDialog.vue'
 import EmptyState from '../components/EmptyState.vue'
 import ErrorState from '../components/ErrorState.vue'
 import PageHeader from '../components/PageHeader.vue'
+import QaKnowledgePanel from '../components/QaKnowledgePanel.vue'
 import SkeletonBlock from '../components/SkeletonBlock.vue'
 import StatusChip from '../components/StatusChip.vue'
+import UiSegmented from '../components/UiSegmented.vue'
 import { normalizeError, type ApiError } from '../api/client'
 import {
   createKnowledgeBase,
@@ -36,6 +38,12 @@ import {
   isKnowledgeBaseInUse,
   knowledgeStatusTone,
 } from '../utils/knowledge'
+
+const activeTab = ref<'qa' | 'generic'>('qa')
+const tabOptions = computed(() => [
+  { value: 'qa', label: t('测开领域知识库 (QA RAG)') },
+  { value: 'generic', label: t('通用知识库') },
+])
 
 const bases = ref<KnowledgeBaseView[]>([])
 const loading = ref(false)
@@ -337,27 +345,33 @@ async function runSearch(): Promise<void> {
 <template>
   <div class="page-shell page-stack knowledge-page">
     <PageHeader
-      eyebrow="Knowledge / 063"
+      eyebrow="Knowledge"
       :title="t('知识库')"
-      :description="t('管理共享文档语料、索引代与调试检索。重建期间检索持续读取 ACTIVE 代。')"
+      :description="t('测开领域知识库（PRD / OpenAPI / 故障复盘 / 历史缺陷 / 测试规范）与通用文档语料双视图管理。')"
     >
       <template #actions>
-        <button
-          type="button"
-          class="btn btn--secondary btn--sm"
-          :disabled="refreshing || loading"
-          @click="refreshAll"
-        >
-          <AppIcon name="refresh" size="14" :class="{ spinning: refreshing || loading }" />
-          {{ refreshing || loading ? t('刷新中') : t('刷新') }}
-        </button>
-        <button type="button" class="btn btn--primary btn--sm" @click="openCreate">
-          <AppIcon name="plus" size="14" />
-          {{ t('新建知识库') }}
-        </button>
+        <UiSegmented v-model="activeTab" :options="tabOptions" :aria-label="t('知识库视图切换')" />
+        <template v-if="activeTab === 'generic'">
+          <button
+            type="button"
+            class="btn btn--secondary btn--sm"
+            :disabled="refreshing || loading"
+            @click="refreshAll"
+          >
+            <AppIcon name="refresh" size="14" :class="{ spinning: refreshing || loading }" />
+            {{ refreshing || loading ? t('刷新中') : t('刷新') }}
+          </button>
+          <button type="button" class="btn btn--primary btn--sm" @click="openCreate">
+            <AppIcon name="plus" size="14" />
+            {{ t('新建知识库') }}
+          </button>
+        </template>
       </template>
     </PageHeader>
 
+    <QaKnowledgePanel v-if="activeTab === 'qa'" />
+
+    <template v-else>
     <div v-if="loading && bases.length === 0" class="knowledge-skeleton" :aria-label="t('知识库加载中')">
       <SkeletonBlock v-for="index in 4" :key="index" width="100%" height="64px" />
     </div>
@@ -778,6 +792,7 @@ async function runSearch(): Promise<void> {
         <button type="button" class="btn btn--secondary" @click="blockedOpen = false">{{ t('关闭') }}</button>
       </div>
     </dialog>
+    </template>
   </div>
 </template>
 
@@ -961,7 +976,7 @@ async function runSearch(): Promise<void> {
 
 .knowledge-error {
   margin-top: 2px;
-  color: var(--failure, #fca5a5);
+  color: var(--qos-danger);
   font-size: var(--fs-11);
   overflow-wrap: anywhere;
 }
@@ -1049,7 +1064,7 @@ async function runSearch(): Promise<void> {
   padding: var(--space-3);
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-sm);
-  background: #080808;
+  background: var(--qos-surface-subtle);
   color: var(--text-secondary);
   font-family: var(--font-mono);
   font-size: var(--fs-12);

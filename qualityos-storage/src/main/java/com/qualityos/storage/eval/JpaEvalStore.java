@@ -19,6 +19,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Repository;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -33,6 +34,10 @@ public class JpaEvalStore implements EvalDatasetStore, EvalRunStore {
   private static final ObjectMapper MAPPER = new ObjectMapper();
 
   private static final TypeReference<List<String>> STRING_LIST = new TypeReference<>() {};
+
+  private static final int DEFAULT_RUN_LIMIT = 50;
+
+  private static final int MAX_RUN_LIMIT = 200;
 
   private static final String EMPTY_LIST = "[]";
 
@@ -226,6 +231,23 @@ public class JpaEvalStore implements EvalDatasetStore, EvalRunStore {
     List<EvalCaseResult> listed = new ArrayList<>();
     for (EvalCaseResultEntity entity : results.findByEvalRunIdOrderByCaseIdAsc(evalRunId)) {
       listed.add(toResult(entity));
+    }
+    return List.copyOf(listed);
+  }
+
+  @Override
+  @Transactional(readOnly = true)
+  public List<EvalRun> listRuns(String projectId, String env, String datasetId, int limit) {
+    int bounded = limit <= 0 ? DEFAULT_RUN_LIMIT : Math.min(limit, MAX_RUN_LIMIT);
+    PageRequest page = PageRequest.of(0, bounded);
+    List<EvalRunEntity> rows =
+        (datasetId == null || datasetId.isBlank())
+            ? runs.findByProjectIdAndEnvOrderByStartedAtDesc(projectId, env, page)
+            : runs.findByProjectIdAndEnvAndDatasetIdOrderByStartedAtDesc(
+                projectId, env, datasetId.trim(), page);
+    List<EvalRun> listed = new ArrayList<>(rows.size());
+    for (EvalRunEntity entity : rows) {
+      listed.add(toRun(entity));
     }
     return List.copyOf(listed);
   }

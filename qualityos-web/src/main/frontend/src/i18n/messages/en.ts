@@ -942,4 +942,31 @@ export const en: Record<string, string> = {
   '入口': 'Entry',
   '节点执行': 'Node executions',
   '选择一次运行查看节点。': 'Select a run to see its nodes.',
+  // ---------------------------------------------------------------- Q10 & Q11 Console Features & Redesign
+  '测开领域知识库 (QA RAG)': 'QA Domain Knowledge (RAG)',
+  '通用知识库': 'Generic Knowledge Base',
+  '测开领域知识库（PRD / OpenAPI / 故障复盘 / 历史缺陷 / 测试规范）与通用文档语料双视图管理。':
+    'Manage QA domain RAG corpora (PRD / OpenAPI / Postmortem / Bug / Test Spec) alongside generic knowledge bases.',
+  '知识库视图切换': 'Switch knowledge view',
+  'Agent 评测': 'Agent Evals',
+  '测开工作流流水线': 'QA Workflow Pipelines',
+  '结构化契约': 'Output Schema',
+  '提交为异步长任务': 'Submit Async Run',
+  '格式化 JSON': 'Formatted JSON',
+  '原始视图': 'Raw View',
+  '自由文本输出': 'Free-form text',
+  '已配置 MCP 服务（{count}）': 'Configured MCP Servers ({count})',
+  '自定义 HTTP Headers（已脱敏）': 'Custom HTTP Headers (Masked)',
+  'Webhook 投递': 'Webhook Deliveries',
+  '测试证据归档': 'Test Evidence Archive',
+  '连通健康度': 'Connectivity',
+  '多模型路由通道': 'Multi-provider routing',
+  '启动 6 条内置 YAML 质量流水线并实时追踪步骤进度':
+    'Launch 6 built-in YAML QA pipelines and track live step progress',
+  '导入黄金题库、运行回归门禁与基线对比':
+    'Import golden datasets, run regression gates and compare baselines',
+  '上传 PRD / OpenAPI / 故障复盘并调试混合召回':
+    'Upload PRD / OpenAPI / Postmortem docs and debug hybrid retrieval',
+  '选择 Profile、QA 结构化契约或提交异步长任务':
+    'Pick a Profile, QA output schema, or submit an async long run',
 }

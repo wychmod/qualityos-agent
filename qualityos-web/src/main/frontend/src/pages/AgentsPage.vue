@@ -693,8 +693,8 @@ onUnmounted(() => {
   grid-template-columns: repeat(3, minmax(0, 150px)) minmax(0, 1fr);
   overflow: hidden;
   border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
-  background: #0a0a0a;
+  border-radius: var(--radius-md);
+  background: var(--qos-surface);
 }
 
 .registry-cell {
@@ -803,7 +803,7 @@ onUnmounted(() => {
   align-items: center;
   flex: 0 0 auto;
   gap: 6px;
-  color: #86efac;
+  color: var(--qos-success);
   font-size: var(--fs-11);
   white-space: nowrap;
 }
@@ -835,7 +835,7 @@ onUnmounted(() => {
   padding: 8px 10px;
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-sm);
-  background: #080808;
+  background: var(--qos-surface-subtle);
 }
 
 .profile-meta__item dt {
@@ -916,10 +916,10 @@ onUnmounted(() => {
 
 .preflight-status__badge {
   padding: 2px 8px;
-  border: 1px solid var(--border-strong);
+  border: 1px solid var(--qos-success-border);
   border-radius: var(--radius-sm);
-  background: #080808;
-  color: #86efac;
+  background: var(--qos-success-soft);
+  color: var(--qos-success);
   font-size: var(--fs-11);
   letter-spacing: 0.04em;
 }
@@ -940,7 +940,7 @@ onUnmounted(() => {
   padding: 10px 12px;
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
-  background: #080808;
+  background: var(--qos-surface-subtle);
   color: var(--text);
   font-size: var(--fs-13);
   line-height: var(--lh-20);
@@ -962,7 +962,7 @@ onUnmounted(() => {
   padding: 8px 10px;
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-sm);
-  background: #080808;
+  background: var(--qos-surface-subtle);
 }
 
 .preflight-grid__item dt {
@@ -1020,7 +1020,7 @@ onUnmounted(() => {
   padding: 8px 10px;
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
-  background: #090909;
+  background: var(--qos-surface-subtle);
   color: var(--text-secondary);
   font-size: var(--fs-12);
   line-height: var(--lh-18);
@@ -1067,7 +1067,7 @@ onUnmounted(() => {
   overflow: hidden;
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
-  background: #080808;
+  background: var(--qos-surface-subtle);
 }
 
 .invoke-reply__head {

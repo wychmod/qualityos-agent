@@ -1,36 +1,36 @@
 .btn--accent-ghost {
-  border-color: var(--accent-border);
-  background: var(--accent-soft);
-  color: var(--accent);
+  border-color: var(--qos-brand-border);
+  background: var(--qos-brand-soft);
+  color: var(--qos-brand);
 }
 
 .btn--accent-ghost:hover:not(:disabled) {
-  border-color: var(--accent);
-  background: rgba(249, 115, 22, 0.18);
-  color: #ff9a55;
+  border-color: var(--qos-brand);
+  background: var(--qos-brand-soft-strong);
+  color: var(--qos-brand);
 }
 
 .btn--danger {
-  border-color: rgba(239, 68, 68, 0.45);
-  background: var(--failure-soft);
-  color: #fca5a5;
+  border-color: var(--qos-signal-fail-border);
+  background: var(--qos-signal-fail-soft);
+  color: var(--qos-signal-fail);
 }
 
 .btn--danger:hover:not(:disabled) {
-  border-color: var(--failure);
-  background: rgba(239, 68, 68, 0.18);
-  color: #fecaca;
+  border-color: var(--qos-signal-fail);
+  background: var(--qos-signal-fail-soft);
+  color: var(--qos-signal-fail);
 }
 
 .btn--sm {
-  height: 28px;
+  height: 30px;
   padding: 0 10px;
   font-size: var(--fs-12);
 }
 
 .btn:disabled {
   cursor: not-allowed;
-  opacity: 0.45;
+  opacity: 0.48;
 }
 
 .icon-button {
@@ -41,9 +41,9 @@
   height: 32px;
   padding: 0;
   border: 1px solid transparent;
-  border-radius: var(--radius-sm);
+  border-radius: var(--qos-radius-sm);
   background: transparent;
-  color: var(--text-secondary);
+  color: var(--qos-text-secondary);
   cursor: pointer;
   transition:
     background-color var(--duration-fast) var(--ease-out),
@@ -52,12 +52,12 @@
 }
 
 .icon-button:hover:not(:disabled) {
-  border-color: var(--border);
-  background: var(--hover);
-  color: var(--text);
+  border-color: var(--qos-border-default);
+  background: var(--qos-surface-hover);
+  color: var(--qos-text-primary);
 }
 
 .icon-button:disabled {
   cursor: not-allowed;
-  opacity: 0.45;
+  opacity: 0.48;
 }

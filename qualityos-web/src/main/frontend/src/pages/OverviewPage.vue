@@ -85,9 +85,9 @@ function openSession(): void {
 <template>
   <div class="page-shell page-stack overview-page">
     <PageHeader
-      eyebrow="System overview / 01"
+      eyebrow="QualityOS Control Plane"
       :title="t('系统总览')"
-      :description="t('QualityOS 运行控制面：查看应用身份、Provider 连通态势与常用操作入口。')"
+      :description="t('QualityOS 测开智能体控制面：实时观测实例状态、Provider 连通态势与高频测开流水线入口。')"
     >
       <template #actions>
         <StatusChip :label="healthLabel" :tone="healthTone" />
@@ -106,43 +106,43 @@ function openSession(): void {
 
     <section class="summary-strip" :aria-label="t('系统摘要')">
       <article class="summary-card">
-        <span class="summary-card__index">01 / INSTANCE</span>
+        <span class="summary-card__index">{{ t('应用实例') }}</span>
         <template v-if="infoLoading && !systemInfo">
           <SkeletonBlock width="72%" height="30px" />
           <SkeletonBlock width="52%" height="12px" />
         </template>
         <template v-else>
           <strong class="summary-card__value truncate">{{ systemInfo?.app || '—' }}</strong>
-          <span class="summary-card__note">{{ t('应用实例') }}</span>
+          <span class="summary-card__note">QualityOS Runtime</span>
         </template>
       </article>
 
       <article class="summary-card">
-        <span class="summary-card__index">02 / BUILD</span>
+        <span class="summary-card__index">{{ t('后端版本') }}</span>
         <template v-if="infoLoading && !systemInfo">
           <SkeletonBlock width="82%" height="30px" />
           <SkeletonBlock width="44%" height="12px" />
         </template>
         <template v-else>
           <strong class="summary-card__value mono truncate">{{ systemInfo?.version || '—' }}</strong>
-          <span class="summary-card__note">{{ t('后端版本') }}</span>
+          <span class="summary-card__note">JDK 21 · Spring Boot</span>
         </template>
       </article>
 
       <article class="summary-card">
-        <span class="summary-card__index">03 / PROVIDERS</span>
+        <span class="summary-card__index">{{ t('已配置 Provider') }}</span>
         <template v-if="infoLoading && !systemInfo">
           <SkeletonBlock width="36%" height="30px" />
           <SkeletonBlock width="56%" height="12px" />
         </template>
         <template v-else>
           <strong class="summary-card__value mono">{{ providerCount }}</strong>
-          <span class="summary-card__note">{{ t('已配置 Provider') }}</span>
+          <span class="summary-card__note">{{ t('多模型路由通道') }}</span>
         </template>
       </article>
 
       <article class="summary-card summary-card--accent">
-        <span class="summary-card__index">04 / REACHABLE</span>
+        <span class="summary-card__index">{{ t('连通健康度') }}</span>
         <template v-if="infoLoading && !systemInfo">
           <SkeletonBlock width="46%" height="30px" />
           <SkeletonBlock width="64%" height="12px" />
@@ -281,27 +281,35 @@ function openSession(): void {
           </form>
 
           <div class="quick-links">
+            <RouterLink :to="{ name: 'workflows' }" class="quick-link">
+              <span class="quick-link__icon"><AppIcon name="layers" size="16" /></span>
+              <span class="quick-link__copy">
+                <strong>{{ t('测开工作流流水线') }}</strong>
+                <span>{{ t('启动 6 条内置 YAML 质量流水线并实时追踪步骤进度') }}</span>
+              </span>
+              <AppIcon name="arrow-right" size="15" class="quick-link__arrow" />
+            </RouterLink>
+            <RouterLink :to="{ name: 'evals' }" class="quick-link">
+              <span class="quick-link__icon"><AppIcon name="eval" size="16" /></span>
+              <span class="quick-link__copy">
+                <strong>{{ t('Agent 质量评测') }}</strong>
+                <span>{{ t('导入黄金题库、运行回归门禁与基线对比') }}</span>
+              </span>
+              <AppIcon name="arrow-right" size="15" class="quick-link__arrow" />
+            </RouterLink>
+            <RouterLink :to="{ name: 'knowledge' }" class="quick-link">
+              <span class="quick-link__icon"><AppIcon name="memory" size="16" /></span>
+              <span class="quick-link__copy">
+                <strong>{{ t('测开领域知识库') }}</strong>
+                <span>{{ t('上传 PRD / OpenAPI / 故障复盘并调试混合召回') }}</span>
+              </span>
+              <AppIcon name="arrow-right" size="15" class="quick-link__arrow" />
+            </RouterLink>
             <RouterLink :to="{ name: 'sessions', query: { action: 'new' } }" class="quick-link">
               <span class="quick-link__icon"><AppIcon name="plus" size="16" /></span>
               <span class="quick-link__copy">
                 <strong>{{ t('新建会话') }}</strong>
-                <span>{{ t('选择 profile 与用户标识') }}</span>
-              </span>
-              <AppIcon name="arrow-right" size="15" class="quick-link__arrow" />
-            </RouterLink>
-            <RouterLink :to="{ name: 'tools' }" class="quick-link">
-              <span class="quick-link__icon"><AppIcon name="tools" size="16" /></span>
-              <span class="quick-link__copy">
-                <strong>{{ t('查看工具') }}</strong>
-                <span>{{ t('浏览已注册工具与入参 Schema') }}</span>
-              </span>
-              <AppIcon name="arrow-right" size="15" class="quick-link__arrow" />
-            </RouterLink>
-            <RouterLink :to="{ name: 'memory' }" class="quick-link">
-              <span class="quick-link__icon"><AppIcon name="memory" size="16" /></span>
-              <span class="quick-link__copy">
-                <strong>{{ t('查看记忆') }}</strong>
-                <span>{{ t('读取 Agent 的长期记忆全文') }}</span>
+                <span>{{ t('选择 Profile、QA 结构化契约或提交异步长任务') }}</span>
               </span>
               <AppIcon name="arrow-right" size="15" class="quick-link__arrow" />
             </RouterLink>
@@ -349,41 +357,48 @@ function openSession(): void {
 .summary-strip {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
-  overflow: hidden;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
-  background: #0a0a0a;
+  gap: var(--space-4);
 }
 
 .summary-card {
   display: flex;
   min-width: 0;
-  min-height: 148px;
+  min-height: 132px;
   flex-direction: column;
   justify-content: space-between;
-  gap: var(--space-4);
+  gap: var(--space-3);
   padding: var(--space-5);
-  border-right: 1px solid var(--border);
+  border: 1px solid var(--qos-border);
+  border-radius: var(--radius-lg);
+  background: var(--qos-surface);
+  box-shadow: var(--qos-shadow-sm);
+  transition: border-color var(--duration-fast) var(--ease-out), box-shadow var(--duration-fast) var(--ease-out);
 }
 
-.summary-card:last-child {
-  border-right: 0;
+.summary-card:hover {
+  border-color: var(--qos-border-strong);
+  box-shadow: var(--qos-shadow-md);
+}
+
+.summary-card--accent {
+  border-color: var(--qos-brand-border);
+  background: var(--qos-surface);
 }
 
 .summary-card__index {
-  color: var(--text-faint);
-  font-family: var(--font-mono);
-  font-size: 10px;
-  letter-spacing: 0.1em;
+  color: var(--qos-text-muted);
+  font-size: var(--fs-12);
+  font-weight: 500;
   white-space: nowrap;
 }
 
 .summary-card__value {
   display: block;
   font-size: var(--fs-28);
-  font-weight: 600;
-  letter-spacing: -0.035em;
+  font-weight: 650;
+  letter-spacing: -0.03em;
   line-height: var(--lh-32);
+  font-variant-numeric: tabular-nums;
 }
 
 .summary-card--accent .summary-card__value {
@@ -434,7 +449,7 @@ function openSession(): void {
   min-height: 36px;
   padding: 0 var(--space-5);
   border-bottom: 1px solid var(--border);
-  background: #090909;
+  background: var(--qos-surface-subtle);
   color: var(--text-faint);
   font-family: var(--font-mono);
   font-size: 10px;
@@ -454,7 +469,7 @@ function openSession(): void {
 }
 
 .provider-row:hover {
-  background: #101010;
+  background: var(--qos-surface-subtle);
 }
 
 .provider-cell {
@@ -484,7 +499,7 @@ function openSession(): void {
 }
 
 .provider-error {
-  color: #fca5a5;
+  color: var(--qos-danger);
   font-size: var(--fs-11);
   overflow-wrap: anywhere;
 }
@@ -555,7 +570,7 @@ function openSession(): void {
   height: 30px;
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
-  background: #080808;
+  background: var(--qos-surface-subtle);
   color: var(--text-muted);
   place-items: center;
 }
@@ -611,14 +626,6 @@ function openSession(): void {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
-  .summary-card:nth-child(2) {
-    border-right: 0;
-  }
-
-  .summary-card:nth-child(-n + 2) {
-    border-bottom: 1px solid var(--border);
-  }
-
   .provider-table__head {
     display: none;
   }
@@ -662,7 +669,7 @@ function openSession(): void {
 
   .provider-error {
     flex: 1 0 100%;
-    color: #fca5a5;
+    color: var(--qos-danger);
   }
 
   .provider-error--none {

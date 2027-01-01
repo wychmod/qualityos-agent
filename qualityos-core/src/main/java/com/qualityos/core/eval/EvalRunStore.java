@@ -11,4 +11,9 @@ public interface EvalRunStore {
   Optional<EvalRun> findRun(String evalRunId);
 
   List<EvalCaseResult> listResults(String evalRunId);
+
+  /** 按项目与环境倒序分页列出历史评测运行；{@code datasetId} 为空时不过滤评测集。 */
+  default List<EvalRun> listRuns(String projectId, String env, String datasetId, int limit) {
+    return List.of();
+  }
 }

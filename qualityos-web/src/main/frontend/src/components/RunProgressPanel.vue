@@ -220,9 +220,9 @@ const showText = computed(() => props.textVisible !== false)
 .run-progress {
   margin: 0 0 12px;
   padding: 12px;
-  border: 1px solid var(--line, #d7d2c8);
-  border-radius: 12px;
-  background: var(--bg-raised, #fff);
+  border: 1px solid var(--qos-border);
+  border-radius: var(--radius-md);
+  background: var(--qos-surface);
 }
 
 .run-progress__head {
@@ -232,28 +232,28 @@ const showText = computed(() => props.textVisible !== false)
 }
 
 .run-progress__partial {
-  color: var(--danger, #9a3412);
+  color: var(--qos-danger);
 }
 
 .run-progress__stage {
   font-size: 12px;
-  color: var(--muted, #6b655c);
+  color: var(--qos-text-muted);
 }
 
 .run-progress__truncated {
   font-size: 12px;
-  color: var(--muted, #6b655c);
-  border: 1px dashed var(--line, #d7d2c8);
+  color: var(--qos-text-muted);
+  border: 1px dashed var(--qos-border);
   border-radius: 4px;
   padding: 0 4px;
 }
 
 .run-progress__denied {
-  color: var(--danger, #9a3412);
+  color: var(--qos-danger);
 }
 
 .run-progress__approved {
-  color: var(--success, #15803d);
+  color: var(--qos-success);
 }
 
 .run-progress__text {
@@ -277,7 +277,7 @@ const showText = computed(() => props.textVisible !== false)
   gap: 16px;
   margin: 12px 0 0;
   padding: 8px 0 0;
-  border-top: 1px solid var(--line, #d7d2c8);
+  border-top: 1px solid var(--qos-border);
 }
 
 .run-progress__detail {
@@ -285,8 +285,8 @@ const showText = computed(() => props.textVisible !== false)
   padding: 6px 8px;
   font-size: 12px;
   line-height: 1.5;
-  color: var(--muted, #6b655c);
-  background: var(--surface-sunken, rgba(0, 0, 0, 0.03));
+  color: var(--qos-text-muted);
+  background: var(--qos-surface-subtle);
   border-radius: 4px;
   word-break: break-word;
 }
@@ -299,7 +299,7 @@ const showText = computed(() => props.textVisible !== false)
 .run-progress__output summary {
   cursor: pointer;
   font-size: 12px;
-  color: var(--muted, #6b655c);
+  color: var(--qos-text-muted);
 }
 
 .run-progress__output pre {
@@ -311,13 +311,13 @@ const showText = computed(() => props.textVisible !== false)
   line-height: 1.4;
   white-space: pre-wrap;
   word-break: break-all;
-  background: var(--surface-sunken, rgba(0, 0, 0, 0.03));
+  background: var(--qos-surface-subtle);
   border-radius: 4px;
 }
 
 .run-progress__summary dt {
   font-size: 12px;
-  color: var(--muted, #6b655c);
+  color: var(--qos-text-muted);
 }
 
 .run-progress__summary dd {

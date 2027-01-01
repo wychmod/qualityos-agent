@@ -86,13 +86,13 @@ function close(): void {
   border: 0;
   border-left: 1px solid var(--border-strong);
   border-radius: 0;
-  background: #0b0b0b;
+  background: var(--qos-surface);
   color: var(--text);
   box-shadow: var(--shadow-overlay);
 }
 
 .diagnostic-dialog::backdrop {
-  background: rgba(0, 0, 0, 0.62);
+  background: var(--qos-overlay);
 }
 
 .diagnostic-dialog__head {
@@ -105,7 +105,7 @@ function close(): void {
   gap: var(--space-4);
   padding: var(--space-5);
   border-bottom: 1px solid var(--border);
-  background: #0b0b0b;
+  background: var(--qos-surface);
 }
 
 .diagnostic-dialog__title {
@@ -155,10 +155,10 @@ function close(): void {
 
 .diagnostic-block__message {
   padding: var(--space-3);
-  border: 1px solid var(--border);
+  border: 1px solid var(--qos-danger-border);
   border-radius: var(--radius-sm);
-  background: #080808;
-  color: #fca5a5;
+  background: var(--qos-danger-soft);
+  color: var(--qos-danger);
   font-size: var(--fs-13);
   line-height: var(--lh-20);
   overflow-wrap: anywhere;
@@ -172,7 +172,7 @@ function close(): void {
   padding: 6px 8px 6px 10px;
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
-  background: #080808;
+  background: var(--qos-surface-subtle);
 }
 
 .diagnostic-trace code {

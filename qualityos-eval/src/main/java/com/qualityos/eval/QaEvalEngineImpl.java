@@ -116,9 +116,22 @@ public final class QaEvalEngineImpl implements EvalEngine {
   }
 
   @Override
+  public List<EvalCase> listCases(String datasetId) {
+    getDataset(datasetId);
+    return datasets.listCases(datasetId);
+  }
+
+  @Override
   public EvalRunDetail getRun(String evalRunId) {
     EvalRun run = runs.findRun(evalRunId).orElseThrow(() -> new EvalNotFoundException("评测运行不存在"));
     return new EvalRunDetail(run, runs.listResults(evalRunId));
+  }
+
+  @Override
+  public List<EvalRun> listRuns(String projectId, String env, String datasetId, int limit) {
+    String effectiveProject = blank(projectId) ? ProjectContext.DEFAULT.projectId() : projectId;
+    String effectiveEnv = blank(env) ? ProjectContext.DEFAULT.env() : env;
+    return runs.listRuns(effectiveProject, effectiveEnv, datasetId, limit);
   }
 
   @Override

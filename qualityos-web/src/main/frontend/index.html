@@ -1,12 +1,33 @@
 <!doctype html>
-<html lang="zh-CN">
+<html lang="zh-CN" data-theme="light">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta name="theme-color" content="#000000" />
-    <meta name="description" content="QualityOS 管理台 — Agent OS 运行控制面" />
+    <meta name="theme-color" content="#f7f9fc" />
+    <meta name="description" content="QualityOS 管理台 — 测开智能体运行控制面" />
     <link rel="icon" type="image/svg+xml" href="/admin/favicon.svg" />
     <title>QualityOS 管理台</title>
+    <script>
+      (function () {
+        try {
+          var pref = localStorage.getItem('qualityos.theme') || 'light';
+          var resolved =
+            pref === 'system'
+              ? window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches
+                ? 'dark'
+                : 'light'
+              : pref === 'dark'
+                ? 'dark'
+                : 'light';
+          document.documentElement.dataset.theme = resolved;
+          document.documentElement.style.colorScheme = resolved;
+          var meta = document.querySelector('meta[name="theme-color"]');
+          if (meta) meta.setAttribute('content', resolved === 'dark' ? '#0e131f' : '#f7f9fc');
+        } catch (e) {
+          document.documentElement.dataset.theme = 'light';
+        }
+      })();
+    </script>
   </head>
   <body>
     <div id="app"></div>

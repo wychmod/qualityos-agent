@@ -5,6 +5,7 @@ export type IconName =
   | 'overview'
   | 'sessions'
   | 'agents'
+  | 'personas'
   | 'tools'
   | 'memory'
   | 'refresh'
@@ -15,6 +16,7 @@ export type IconName =
   | 'alert'
   | 'chevron-down'
   | 'chevron-right'
+  | 'chevron-left'
   | 'arrow-right'
   | 'plus'
   | 'play'
@@ -29,11 +31,22 @@ export type IconName =
   | 'language'
   | 'bell'
   | 'shield'
+  | 'eval'
+  | 'sun'
+  | 'moon'
+  | 'monitor'
+  | 'command'
+  | 'layers'
+  | 'download'
+  | 'upload'
+  | 'trash'
+  | 'eye'
+  | 'lock'
+  | 'spark'
 
 const props = withDefaults(
   defineProps<{
     name: IconName
-    /** 纯数字（或纯数字字符串）按 px 处理；带单位的字符串（如 `1.25em`）原样保留。 */
     size?: string | number
     label?: string
   }>(),
@@ -54,6 +67,10 @@ const paths: Record<IconName, string[]> = {
     'M9 18v2',
     'M15 18v2',
   ],
+  personas: [
+    'M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8Z',
+    'M5 20a7 7 0 0 1 14 0',
+  ],
   tools: ['M14 6a4 4 0 0 0-4 4c0 .6.1 1.1.3 1.6L4 18l2 2 6.4-6.3c.5.2 1 .3 1.6.3a4 4 0 0 0 4-4l-2.3 2.3-2-2L14 6Z'],
   memory: [
     'M4 7c0-1.7 3.6-3 8-3s8 1.3 8 3-3.6 3-8 3-8-1.3-8-3Z',
@@ -68,6 +85,7 @@ const paths: Record<IconName, string[]> = {
   alert: ['M12 3l9 17H3L12 3Z', 'M12 9v5', 'M12 17h.01'],
   'chevron-down': ['M6 9l6 6 6-6'],
   'chevron-right': ['M9 6l6 6-6 6'],
+  'chevron-left': ['M15 6l-6 6 6 6'],
   'arrow-right': ['M5 12h14', 'M13 6l6 6-6 6'],
   plus: ['M12 5v14', 'M5 12h14'],
   play: ['M8 5v14l11-7L8 5Z'],
@@ -79,33 +97,53 @@ const paths: Record<IconName, string[]> = {
   terminal: ['M4 5h16v14H4z', 'M8 9l2 2-2 2', 'M13 14h3'],
   send: ['M21 3 10 14', 'M21 3l-7 18-4-7-7-4 18-7Z'],
   external: ['M14 4h6v6', 'M20 4l-9 9', 'M19 13v6H5V5h6'],
-  // 地球 + 经线：语言 / 地区切换的通用符号
   language: [
     'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18Z',
     'M3.5 9h17',
     'M3.5 15h17',
     'M12 3c2.4 2.4 3.6 5.4 3.6 9s-1.2 6.6-3.6 9c-2.4-2.4-3.6-5.4-3.6-9S9.6 5.4 12 3Z',
   ],
-  // 铃铛：通知渠道
   bell: ['M12 3a5 5 0 0 0-5 5v4l-2 3h14l-2-3V8a5 5 0 0 0-5-5Z', 'M10 19a2 2 0 0 0 4 0'],
-  // 盾牌：沙箱白名单
   shield: ['M12 3 5 6v6c0 4 3 7 7 9 4-2 7-5 7-9V6l-7-3Z', 'M9 12l2 2 4-4'],
+  eval: [
+    'M9 5H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-3',
+    'M9 3h6v4H9z',
+    'M9 13l2 2 4-4',
+  ],
+  sun: [
+    'M12 16a4 4 0 1 0 0-8 4 4 0 0 0 0 8Z',
+    'M12 2v2',
+    'M12 20v2',
+    'M4.9 4.9l1.4 1.4',
+    'M17.7 17.7l1.4 1.4',
+    'M2 12h2',
+    'M20 12h2',
+    'M4.9 19.1l1.4-1.4',
+    'M17.7 6.3l1.4-1.4',
+  ],
+  moon: ['M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5Z'],
+  monitor: ['M3 5h18v12H3z', 'M8 21h8', 'M12 17v4'],
+  command: [
+    'M7 7a2 2 0 1 1 2 2H7V7Z',
+    'M17 7a2 2 0 1 0-2 2h2V7Z',
+    'M7 17a2 2 0 1 0 2-2H7v2Z',
+    'M17 17a2 2 0 1 1-2-2h2v2Z',
+    'M9 9h6v6H9z',
+  ],
+  layers: ['M12 3 3 8l9 5 9-5-9-5Z', 'M3 13l9 5 9-5', 'M3 17.5l9 5 9-5'],
+  download: ['M12 4v11', 'M8 11l4 4 4-4', 'M4 19h16'],
+  upload: ['M12 15V4', 'M8 8l4-4 4 4', 'M4 19h16'],
+  trash: ['M4 7h16', 'M9 7V4h6v3', 'M6 7l1 13h10l1-13'],
+  eye: ['M2 12s4-6 10-6 10 6 10 6-4 6-10 6-10-6-10-6Z', 'M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6Z'],
+  lock: ['M6 11h12v9H6z', 'M8 11V8a4 4 0 0 1 8 0v3'],
+  spark: ['M12 3l2.2 6.8L21 12l-6.8 2.2L12 21l-2.2-6.8L3 12l6.8-2.2L12 3Z'],
 }
 
-/**
- * 图标尺寸归一化。
- *
- * <p>模板里 `size="14"` 传进来的是**字符串** `'14'`（不是数字 14），若直接拼进 CSS 变量会得到
- * `--od-icon-size: 14` —— 无单位，`width: var(...)` 在标准模式下整条声明失效、回退 `auto`，
- * SVG 于是撑满父容器，表现为「图标过大／错位」。这里统一兜住：纯数字（含纯数字字符串）补 `px`，
- * 已带单位（`1em` / `1.5rem` / `50%`）原样透传。
- */
 function normalizeSize(value: string | number): string {
   if (typeof value === 'number') {
     return `${value}px`
   }
   const trimmed = value.trim()
-  // 纯数字（可含小数、正负号）→ 视为 px
   return /^-?\d+(\.\d+)?$/.test(trimmed) ? `${trimmed}px` : trimmed
 }
 

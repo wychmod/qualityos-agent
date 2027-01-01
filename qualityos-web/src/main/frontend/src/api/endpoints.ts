@@ -47,6 +47,8 @@ export interface StreamRunOptions {
   waitTimeoutSeconds?: number
   /** PRD-Q04：本轮附带的受管图片标识。 */
   mediaIds?: string[]
+  /** PRD-Q03 / Q10：可选内置或自定义结构化输出契约名。 */
+  outputSchema?: string
 }
 
 function runStreamBody(content: string, options: StreamRunOptions): Record<string, unknown> {
@@ -61,7 +63,62 @@ function runStreamBody(content: string, options: StreamRunOptions): Record<strin
   if (options.mediaIds !== undefined && options.mediaIds.length > 0) {
     body.mediaIds = options.mediaIds
   }
+  if (options.outputSchema && options.outputSchema.trim().length > 0) {
+    body.outputSchema = { name: options.outputSchema.trim() }
+  }
   return body
+}
+
+export interface AsyncRunAcceptedView {
+  runId: string
+  sessionId?: string
+  status: string
+}
+
+export function submitAsyncRun(payload: {
+  profile: string
+  message: string
+  outputSchema?: string
+  timeoutSeconds?: number
+  maxIterations?: number
+  idempotencyKey?: string
+}): Promise<AsyncRunAcceptedView> {
+  const body: Record<string, unknown> = {
+    profile: payload.profile,
+    message: payload.message,
+    timeoutSeconds: payload.timeoutSeconds ?? 300,
+    maxIterations: payload.maxIterations ?? 15,
+  }
+  if (payload.outputSchema && payload.outputSchema.trim().length > 0) {
+    body.outputSchema = { name: payload.outputSchema.trim() }
+  }
+  const key =
+    payload.idempotencyKey?.trim() ||
+    `console-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
+  return request<AsyncRunAcceptedView>('/runs/async', {
+    method: 'POST',
+    body,
+    headers: { 'Idempotency-Key': key },
+    timeoutMs: 20_000,
+  })
+}
+
+export interface McpServerAdminView {
+  name: string
+  transport: string
+  enabled: boolean
+  source?: string
+  endpointSummary?: string
+  status?: string
+  loadedToolCount?: number
+  loadedToolNames?: string[]
+  projectId?: string
+  targetEnv?: string
+  headers?: Record<string, string>
+}
+
+export function listMcpServers(): Promise<McpServerAdminView[]> {
+  return request<McpServerAdminView[]>('/mcp/servers', { timeoutMs: 15_000 })
 }
 
 const sessionPath = (id: string) => `/sessions/${encodeURIComponent(id)}`
