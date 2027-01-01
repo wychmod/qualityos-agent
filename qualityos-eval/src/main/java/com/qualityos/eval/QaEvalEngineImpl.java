@@ -260,7 +260,10 @@ public final class QaEvalEngineImpl implements EvalEngine {
       // 工作流目标把模型调用落在各节点子运行上，必须把那份 runId 集合一并交给评分器。
       List<String> auditRunIds = execution == null ? List.of() : execution.auditRunIds();
       EvalCaseScore score = scorer.score(evalCase, auditRunIds, childRunId, output, duration);
-      JudgeOutcome judged = judge == null ? JudgeOutcome.skipped() : judge.judge(evalCase, output);
+      JudgeOutcome judged =
+          judge == null
+              ? JudgeOutcome.skipped()
+              : judge.judge(evalCase, output, request.judgeProfile());
       return toResult(evalRunId, evalCase, childRunId, score, judged);
     } catch (RuntimeException failure) {
       LOG.warn("评测用例失败：{}", sanitize(failure.getMessage()));

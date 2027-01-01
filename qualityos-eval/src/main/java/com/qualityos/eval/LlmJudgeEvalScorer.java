@@ -39,14 +39,29 @@ public final class LlmJudgeEvalScorer {
   }
 
   public JudgeOutcome judge(EvalCase evalCase, String outputJson) {
-    if (model == null || evalCase.rubricJson() == null || evalCase.rubricJson().isBlank()) {
+    return judge(evalCase, outputJson, null);
+  }
+
+  /**
+   * 按指定裁判 Profile 执行一次语义打分。
+   *
+   * <p>生产装配的裁判模型会在 {@code judgeProfile} 与默认配置均为空时返回 {@code supports == false}（记 {@code
+   * SKIPPED}，不产生额外模型调用）； 轻量测试直接注入 lambda {@link JudgeModel} 时 {@code supports} 默认返回 {@code
+   * true}，既有测试行为不变。
+   */
+  public JudgeOutcome judge(EvalCase evalCase, String outputJson, String judgeProfile) {
+    if (model == null
+        || !model.supports(judgeProfile)
+        || evalCase.rubricJson() == null
+        || evalCase.rubricJson().isBlank()) {
       return JudgeOutcome.skipped();
     }
     OutputSchemaSpec spec = schemas.resolve(SCHEMA);
-    String first = model.complete(prompt(evalCase, outputJson, null));
+    String first = model.complete(judgeProfile, prompt(evalCase, outputJson, null));
     StructuredOutputValidationResult result = validator.validate(spec, first);
     if (!result.valid()) {
-      String second = model.complete(prompt(evalCase, outputJson, result.errors().toString()));
+      String second =
+          model.complete(judgeProfile, prompt(evalCase, outputJson, result.errors().toString()));
       result = validator.validate(spec, second);
     }
     if (!result.valid() || result.parsedJson() == null) {
@@ -79,6 +94,16 @@ public final class LlmJudgeEvalScorer {
   @FunctionalInterface
   public interface JudgeModel {
     String complete(String prompt);
+
+    /** 是否接受本次评测指定的 {@code judgeProfile}；默认接受以兼容无状态测试桩。 */
+    default boolean supports(String judgeProfile) {
+      return true;
+    }
+
+    /** 按指定 {@code judgeProfile} 调用裁判模型；默认退回单参 {@link #complete(String)}。 */
+    default String complete(String judgeProfile, String prompt) {
+      return complete(prompt);
+    }
   }
 
   public record JudgeOutcome(String status, Double score, String detailsJson) {

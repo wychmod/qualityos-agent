@@ -66,7 +66,7 @@ public class McpConfigLoader {
         asString(entry.get("name")),
         asString(entry.get("transport")),
         asString(entry.get("command")),
-        asStringMap(entry.get("env")),
+        asStringMap(entry.get("env"), "env"),
         asString(entry.get("url")),
         asString(entry.get("credential_ref")),
         asString(entry.get("auth_header")),
@@ -75,7 +75,8 @@ public class McpConfigLoader {
         asInt(entry.get("connect_timeout_ms"), 10_000),
         asInt(entry.get("read_timeout_ms"), 30_000),
         asString(entry.get("project_id")),
-        asString(entry.get("target_env")));
+        asString(entry.get("target_env")),
+        asStringMap(entry.get("headers"), "headers"));
   }
 
   private static String asStringOrEmpty(Object value) {
@@ -114,18 +115,18 @@ public class McpConfigLoader {
     return value == null ? null : String.valueOf(value);
   }
 
-  /** env 缺省 → 空 Map；显式写了但非映射 → 点名报错。 */
-  private static Map<String, String> asStringMap(Object value) {
+  /** env / headers 缺省 → 空 Map；显式写了但非映射 → 点名报错。 */
+  private static Map<String, String> asStringMap(Object value, String fieldName) {
     if (value == null) {
       return Map.of();
     }
     if (!(value instanceof Map<?, ?> map)) {
-      throw new IllegalArgumentException("MCP 配置 env 必须是映射: " + value);
+      throw new IllegalArgumentException("MCP 配置 " + fieldName + " 必须是映射: " + value);
     }
-    Map<String, String> env = new LinkedHashMap<>();
+    Map<String, String> parsed = new LinkedHashMap<>();
     for (Map.Entry<?, ?> entry : map.entrySet()) {
-      env.put(String.valueOf(entry.getKey()), String.valueOf(entry.getValue()));
+      parsed.put(String.valueOf(entry.getKey()), String.valueOf(entry.getValue()));
     }
-    return Map.copyOf(env);
+    return Map.copyOf(parsed);
   }
 }

@@ -4,6 +4,8 @@ import com.qualityos.core.agent.AgentService;
 import com.qualityos.core.eval.EvalDatasetStore;
 import com.qualityos.core.eval.EvalEngine;
 import com.qualityos.core.eval.EvalRunStore;
+import com.qualityos.core.profile.ProfileRegistry;
+import com.qualityos.core.provider.ProviderService;
 import com.qualityos.core.run.RunAuditReader;
 import com.qualityos.core.run.RunCoordinator;
 import com.qualityos.core.schema.QaSchemaCatalog;
@@ -34,16 +36,22 @@ public class QaEvalConfiguration {
       ObjectProvider<AgentService> agents,
       ObjectProvider<WorkflowEngine> workflows,
       ObjectProvider<RunCoordinator> coordinators,
+      ObjectProvider<ProfileRegistry> profiles,
+      ObjectProvider<ProviderService> providers,
       ObjectProvider<LlmJudgeEvalScorer.JudgeModel> judges,
       com.qualityos.boot.run.RunProperties runProperties,
       Environment environment) {
     int concurrency = environment.getProperty("qualityos.eval.concurrency", Integer.class, 1);
+    String defaultJudgeProfile = environment.getProperty("qualityos.eval.judge-profile");
     QaSchemaCatalog schemas = QaSchemaCatalog.shared();
+    LlmJudgeEvalScorer.JudgeModel judgeModel =
+        judges.getIfAvailable(
+            () -> new ProviderJudgeModel(profiles, providers, schemas, defaultJudgeProfile));
     return new QaEvalEngineImpl(
         datasets,
         runs,
         new DeterministicEvalScorer(audits, schemas),
-        new LlmJudgeEvalScorer(schemas, judges.getIfAvailable()),
+        new LlmJudgeEvalScorer(schemas, judgeModel),
         new SpringEvalCaseExecutor(
             agents, workflows, coordinators, runProperties.maxAsyncTimeoutSeconds()),
         concurrency);

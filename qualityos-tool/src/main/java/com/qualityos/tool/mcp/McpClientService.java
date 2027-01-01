@@ -539,13 +539,13 @@ public class McpClientService implements McpServerRegistry {
       managed.client = client;
       int toolCount = 0;
       if (targetRegistry != null) {
-        // env: 凭据只在连接时才能解析出明文；把本服务的 secret 追加进脱敏集合，
-        // 保证远端 401/500 回显的 token 也会被替换成 [REDACTED]。
+        // env: 凭据只在连接时才能解析出明文；把本服务的 secret（含自定义头里的 env:/config: 引用）
+        // 追加进脱敏集合，保证远端 401/500 回显的 token 也会被替换成 [REDACTED]。
         com.qualityos.core.security.SensitiveDataSanitizer effectiveSanitizer = sanitizer;
         if (sanitizer != null && credentialResolver != null) {
-          Optional<String> secret = resolveSecret(managed.definition);
-          if (secret.isPresent()) {
-            effectiveSanitizer = sanitizer.withAdditionalSecrets(List.of(secret.get()));
+          List<String> resolvedSecrets = resolveAllSecrets(managed.definition);
+          if (!resolvedSecrets.isEmpty()) {
+            effectiveSanitizer = sanitizer.withAdditionalSecrets(resolvedSecrets);
           }
         }
         List<com.qualityos.core.tool.QualityTool> adapters = new ArrayList<>(tools.size());
@@ -639,6 +639,23 @@ public class McpClientService implements McpServerRegistry {
     return credentialResolver.inspectStatus(definition.credentialRef());
   }
 
+  private List<String> resolveAllSecrets(McpServerDefinition definition) {
+    List<String> secrets = new ArrayList<>();
+    resolveSecret(definition).ifPresent(secrets::add);
+    if (credentialResolver != null && definition.headers() != null) {
+      for (String rawValue : definition.headers().values()) {
+        if (isCredentialRef(rawValue)) {
+          credentialResolver.resolve(rawValue).ifPresent(secrets::add);
+        }
+      }
+    }
+    return secrets;
+  }
+
+  private static boolean isCredentialRef(String value) {
+    return value != null && (value.startsWith("env:") || value.startsWith("config:"));
+  }
+
   private Optional<String> resolveSecret(McpServerDefinition definition) {
     if (credentialResolver == null
         || definition.credentialRef() == null
@@ -707,7 +724,8 @@ public class McpClientService implements McpServerRegistry {
         now,
         now,
         config.projectId(),
-        config.targetEnv());
+        config.targetEnv(),
+        config.headers());
   }
 
   private static McpServerConfig toConfig(McpServerDefinition definition) {
@@ -724,7 +742,8 @@ public class McpClientService implements McpServerRegistry {
         definition.connectTimeoutMs(),
         definition.readTimeoutMs(),
         definition.projectId(),
-        definition.targetEnv());
+        definition.targetEnv(),
+        definition.headers());
   }
 
   /** 端点安全摘要：只保留 scheme://host[:port]/path，剥离 query 与 userinfo。管理视图与状态快照共用同一实现。 */
@@ -857,7 +876,7 @@ public class McpClientService implements McpServerRegistry {
       return builder.build();
     }
 
-    /** 每次出站请求时按需注入认证头；无凭据则不注入。 */
+    /** 每次出站请求时按需注入自定义请求头与认证头；自定义头里的 env:/config: 引用同样瞬时解析。 */
     private static McpSyncHttpClientRequestCustomizer credentialCustomizer(
         McpServerDefinition definition, CredentialResolver credentialResolver) {
       return new McpSyncHttpClientRequestCustomizer() {
@@ -868,24 +887,79 @@ public class McpClientService implements McpServerRegistry {
             URI endpoint,
             String body,
             McpTransportContext context) {
-          if (credentialResolver == null
-              || definition.credentialRef() == null
-              || definition.credentialRef().isBlank()) {
+          boolean hasAuthCredential =
+              credentialResolver != null
+                  && definition.credentialRef() != null
+                  && !definition.credentialRef().isBlank();
+          String authHeader =
+              definition.authHeaderName() == null || definition.authHeaderName().isBlank()
+                  ? McpServerDefinition.DEFAULT_AUTH_HEADER
+                  : definition.authHeaderName();
+          applyCustomHeaders(
+              builder, definition, credentialResolver, hasAuthCredential, authHeader);
+          if (!hasAuthCredential) {
             return;
           }
           Optional<String> secret = credentialResolver.resolve(definition.credentialRef());
           if (secret.isEmpty()) {
             return;
           }
-          String headerName =
-              definition.authHeaderName() == null || definition.authHeaderName().isBlank()
-                  ? McpServerDefinition.DEFAULT_AUTH_HEADER
-                  : definition.authHeaderName();
           String scheme = definition.authScheme() == null ? "" : definition.authScheme();
           String value = scheme.isBlank() ? secret.get() : scheme + " " + secret.get();
-          builder.header(headerName, value);
+          builder.header(authHeader, value);
         }
       };
+    }
+
+    private static void applyCustomHeaders(
+        HttpRequest.Builder builder,
+        McpServerDefinition definition,
+        CredentialResolver credentialResolver,
+        boolean hasAuthCredential,
+        String authHeader) {
+      if (definition.headers() == null || definition.headers().isEmpty()) {
+        return;
+      }
+      for (java.util.Map.Entry<String, String> entry : definition.headers().entrySet()) {
+        String key = entry.getKey();
+        if (hasAuthCredential && asciiEqualsIgnoreCase(key, authHeader)) {
+          continue;
+        }
+        String raw = entry.getValue();
+        String resolved = raw;
+        if (isCredentialRef(raw)) {
+          if (credentialResolver == null) {
+            continue;
+          }
+          Optional<String> secret = credentialResolver.resolve(raw);
+          if (secret.isEmpty()) {
+            continue;
+          }
+          resolved = secret.get();
+        }
+        builder.header(key, resolved);
+      }
+    }
+
+    private static boolean asciiEqualsIgnoreCase(String left, String right) {
+      if (left == null || right == null || left.length() != right.length()) {
+        return false;
+      }
+      for (int i = 0; i < left.length(); i++) {
+        char a = left.charAt(i);
+        char b = right.charAt(i);
+        if (a == b) {
+          continue;
+        }
+        if (toAsciiLower(a) != toAsciiLower(b)) {
+          return false;
+        }
+      }
+      return true;
+    }
+
+    private static char toAsciiLower(char ch) {
+      return ch >= 'A' && ch <= 'Z' ? (char) (ch + ('a' - 'A')) : ch;
     }
   }
 }

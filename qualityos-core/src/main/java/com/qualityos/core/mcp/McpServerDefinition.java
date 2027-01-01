@@ -3,6 +3,8 @@ package com.qualityos.core.mcp;
 import com.qualityos.core.project.ProjectContext;
 import java.time.Instant;
 import java.util.Map;
+import java.util.Set;
+import java.util.regex.Pattern;
 
 /**
  * 一个 MCP 服务的配置定义（028 + PRD-Q02，不可变）。只保存受控凭据引用 {@code credentialRef}，<b>零明文</b>。
@@ -24,6 +26,7 @@ import java.util.Map;
  * @param updatedAt 更新时间
  * @param projectId 所属项目标识（{@code *} 表示 SHARED 全局共享）
  * @param targetEnv 所属环境标识（{@code *} 表示 SHARED 全局共享）
+ * @param headers 远端 Streamable HTTP 透传的附加请求头（如 {@code X-MCP-Readonly}、{@code X-MCP-Toolsets}）
  */
 public record McpServerDefinition(
     String name,
@@ -42,7 +45,8 @@ public record McpServerDefinition(
     Instant createdAt,
     Instant updatedAt,
     String projectId,
-    String targetEnv) {
+    String targetEnv,
+    Map<String, String> headers) {
 
   /** 默认连接超时。 */
   public static final int DEFAULT_CONNECT_TIMEOUT_MS = 10_000;
@@ -56,6 +60,13 @@ public record McpServerDefinition(
   /** 默认认证前缀。 */
   public static final String DEFAULT_AUTH_SCHEME = "Bearer";
 
+  private static final Pattern SAFE_HEADER_NAME = Pattern.compile("^[A-Za-z0-9-]+$");
+
+  private static final Set<String> FORBIDDEN_HEADERS =
+      Set.of("host", "content-length", "transfer-encoding", "connection", "upgrade");
+
+  private static final int ASCII_CASE_OFFSET = 'a' - 'A';
+
   public McpServerDefinition {
     env = (env == null) ? Map.of() : Map.copyOf(env);
     authHeaderName =
@@ -65,9 +76,51 @@ public record McpServerDefinition(
     source = (source == null) ? McpServerSource.DATABASE : source;
     projectId = ProjectContext.validateScopeOrWildcard("projectId", projectId);
     targetEnv = ProjectContext.validateScopeOrWildcard("env", targetEnv);
+    validateHeaders(headers);
+    headers = (headers == null || headers.isEmpty()) ? Map.of() : Map.copyOf(headers);
   }
 
-  /** 067 前既有 15 参构造：默认 SHARED（* / *）。 */
+  /** 既有 17 参构造：无自定义附加头。 */
+  public McpServerDefinition(
+      String name,
+      McpTransportType transport,
+      boolean enabled,
+      String command,
+      Map<String, String> env,
+      String url,
+      String credentialRef,
+      String authHeaderName,
+      String authScheme,
+      int connectTimeoutMs,
+      int readTimeoutMs,
+      McpServerSource source,
+      String createdBy,
+      Instant createdAt,
+      Instant updatedAt,
+      String projectId,
+      String targetEnv) {
+    this(
+        name,
+        transport,
+        enabled,
+        command,
+        env,
+        url,
+        credentialRef,
+        authHeaderName,
+        authScheme,
+        connectTimeoutMs,
+        readTimeoutMs,
+        source,
+        createdBy,
+        createdAt,
+        updatedAt,
+        projectId,
+        targetEnv,
+        Map.of());
+  }
+
+  /** 067 前既有 15 参构造：默认 SHARED（* / *）且无自定义附加头。 */
   public McpServerDefinition(
       String name,
       McpTransportType transport,
@@ -101,7 +154,40 @@ public record McpServerDefinition(
         createdAt,
         updatedAt,
         ProjectContext.WILDCARD,
-        ProjectContext.WILDCARD);
+        ProjectContext.WILDCARD,
+        Map.of());
+  }
+
+  private static void validateHeaders(Map<String, String> raw) {
+    if (raw == null || raw.isEmpty()) {
+      return;
+    }
+    for (Map.Entry<String, String> entry : raw.entrySet()) {
+      String key = entry.getKey();
+      String value = entry.getValue();
+      if (key == null || !SAFE_HEADER_NAME.matcher(key).matches()) {
+        throw new IllegalArgumentException("MCP 自定义请求头名称非法: " + key);
+      }
+      if (FORBIDDEN_HEADERS.contains(asciiLower(key))) {
+        throw new IllegalArgumentException("MCP 自定义请求头禁止覆盖保留头: " + key);
+      }
+      if (value == null || containsCrLf(value)) {
+        throw new IllegalArgumentException("MCP 自定义请求头取值非法（不可为空或含换行）: " + key);
+      }
+    }
+  }
+
+  private static boolean containsCrLf(String value) {
+    return value.indexOf('\r') >= 0 || value.indexOf('\n') >= 0;
+  }
+
+  private static String asciiLower(String value) {
+    StringBuilder out = new StringBuilder(value.length());
+    for (int i = 0; i < value.length(); i++) {
+      char ch = value.charAt(i);
+      out.append(ch >= 'A' && ch <= 'Z' ? (char) (ch + ASCII_CASE_OFFSET) : ch);
+    }
+    return out.toString();
   }
 
   /** 是否在指定活动项目上下文下可见：SHARED（全通配）或严格匹配 (projectId, env)。 */

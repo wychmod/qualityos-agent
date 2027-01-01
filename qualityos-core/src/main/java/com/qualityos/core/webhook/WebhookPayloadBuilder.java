@@ -5,8 +5,12 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.qualityos.core.artifact.EvidenceSummaryReader;
+import com.qualityos.core.run.DefaultSingleRunService;
+import com.qualityos.core.run.RunAuditReader;
 import com.qualityos.core.run.RunRecord;
 import com.qualityos.core.run.RunSummary;
+import com.qualityos.core.run.SingleRunUsage;
+import edu.umd.cs.findbugs.annotations.SuppressFBWarnings;
 
 /**
  * 回调载荷的唯一组装点（契约 §2）。
@@ -24,11 +28,29 @@ public final class WebhookPayloadBuilder {
 
   private final EvidenceSummaryReader evidenceReader;
 
+  private final RunAuditReader auditReader;
+
   /**
    * @param evidenceReader 证据摘要读取口；null 表示本部署没有证据模块（载荷不带 {@code evidenceSummary}）
    */
   public WebhookPayloadBuilder(EvidenceSummaryReader evidenceReader) {
+    this(evidenceReader, null);
+  }
+
+  /**
+   * 完整装配：同时注入证据摘要与审计读取口，使回调载荷的 {@code usage.promptTokens / completionTokens} 返回真实聚合值。
+   *
+   * @param evidenceReader 证据摘要读取口；null 表示不带 {@code evidenceSummary}
+   * @param auditReader 审计读取口；null 表示 token 字段维持 {@code null}（未统计）
+   */
+  @SuppressFBWarnings(
+      value = "EI_EXPOSE_REP2",
+      justification =
+          "确认误报：EvidenceSummaryReader 与 RunAuditReader 是注入的共享协作者，本类不返回它们。"
+              + "撤销条件：新增暴露这些字段的 getter。")
+  public WebhookPayloadBuilder(EvidenceSummaryReader evidenceReader, RunAuditReader auditReader) {
     this.evidenceReader = evidenceReader == null ? EvidenceSummaryReader.NONE : evidenceReader;
+    this.auditReader = auditReader;
   }
 
   /** 只用 runId 的简化装配（无证据模块）。 */
@@ -67,15 +89,14 @@ public final class WebhookPayloadBuilder {
       payload.set("evidenceSummary", evidence);
     }
     ObjectNode usage = MAPPER.createObjectNode();
+    SingleRunUsage aggregated = aggregateTokens(record.runId());
+    putNullableInt(usage, "promptTokens", aggregated == null ? null : aggregated.promptTokens());
+    putNullableInt(
+        usage, "completionTokens", aggregated == null ? null : aggregated.completionTokens());
     if (summary == null) {
-      usage.putNull("promptTokens");
-      usage.putNull("completionTokens");
       usage.put("llmCallCount", 0);
       usage.put("toolExecutedCount", 0);
     } else {
-      // 035 的 RunSummary 只有计数、不拆 prompt / completion：null 表示「未统计」而不是 0（028 的三态口径）。
-      usage.putNull("promptTokens");
-      usage.putNull("completionTokens");
       usage.put("llmCallCount", summary.llmCallCount());
       usage.put("attemptCount", summary.attemptCount());
       usage.put("toolExecutedCount", summary.toolExecutedCount());
@@ -86,6 +107,29 @@ public final class WebhookPayloadBuilder {
     } catch (JsonProcessingException failure) {
       // 载荷字段全部来自受控值，序列化失败只可能是运行环境异常；抛出去让投递标记为失败，绝不发半截 JSON。
       throw new IllegalStateException("回调载荷序列化失败", failure);
+    }
+  }
+
+  private SingleRunUsage aggregateTokens(String runId) {
+    if (auditReader == null || runId == null || runId.isBlank()) {
+      return null;
+    }
+    try {
+      RunAuditReader.RunAuditSnapshot snapshot = auditReader.readByRunId(runId);
+      if (snapshot == null || snapshot.llmCalls() == null || snapshot.llmCalls().isEmpty()) {
+        return null;
+      }
+      return DefaultSingleRunService.aggregateUsage(snapshot.llmCalls());
+    } catch (RuntimeException unreadable) {
+      return null;
+    }
+  }
+
+  private static void putNullableInt(ObjectNode node, String field, Integer value) {
+    if (value == null) {
+      node.putNull(field);
+    } else {
+      node.put(field, value);
     }
   }
 

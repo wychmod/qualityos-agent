@@ -1,17 +1,17 @@
-# GitHub 只读薄适配。X-MCP-Readonly 与 scopes 不是 McpConfigLoader 的键，加载时忽略。
+# GitHub 官方 Remote MCP 只读配置样例（直接放入 .qualityos/mcp_servers.yaml）
+# 需先设置环境变量 GITHUB_TOKEN（建议细粒度 PAT，仅授予 Contents/Pull requests/Actions Read-only 权限）
 servers:
   - name: github-readonly
-    transport: http
+    transport: streamable_http
     url: https://api.githubcopilot.com/mcp/
-    env:
-      GITHUB_TOKEN: env:GITHUB_TOKEN
     credential_ref: env:GITHUB_TOKEN
     auth_header: Authorization
     auth_scheme: Bearer
+    headers:
+      X-MCP-Readonly: "true"
+      X-MCP-Toolsets: "repos,pull_requests,actions"
     enabled: true
     connect_timeout_ms: 10000
     read_timeout_ms: 30000
     project_id: default
     target_env: local
-    X-MCP-Readonly: "true"
-    scopes: read

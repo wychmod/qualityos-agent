@@ -1,0 +1,35 @@
+# QualityOS 测开实机开测配置模板（复制到运行目录即可使用）
+# 1) 真实模型：设置环境变量 MODEL_BASE_URL、MODEL_API_KEY，并在下方各 AGENT.md 中确认 provider.model
+# 2) 本地离线冒烟：将 AGENT.md 中的 provider.name 改为 mock，无需任何 API Key
+server:
+  address: 127.0.0.1
+  port: 8080
+
+qualityos:
+  providers:
+    - name: default-llm
+      type: openai
+      base-url: ${MODEL_BASE_URL:https://api.openai.com/v1}
+      api-key: ${MODEL_API_KEY:replace-me}
+    - name: mock
+      type: mock
+
+  run:
+    default-timeout: 120s
+    max-async-timeout-seconds: 1800
+    max-iterations: 30
+    heartbeat-interval-seconds: 15
+    orphan-timeout-seconds: 60
+
+  eval:
+    concurrency: 2
+    judge-profile: qa-judge
+
+  webhooks:
+    signing-secret: ${QUALITYOS_WEBHOOK_SECRET:local-dev-webhook-secret}
+
+  sandbox:
+    shell:
+      backend: local   # 生产跑 AI 生成脚本切 docker 并配置 image-allowlist
+    admin:
+      enabled: true

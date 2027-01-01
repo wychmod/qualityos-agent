@@ -2,6 +2,7 @@ package com.qualityos.boot.webhook;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.qualityos.core.artifact.EvidenceSummaryReader;
+import com.qualityos.core.run.RunAuditReader;
 import com.qualityos.core.run.RunRecord;
 import com.qualityos.core.run.RunStore;
 import com.qualityos.core.run.RunSummary;
@@ -110,12 +111,14 @@ public class WebhookConfiguration {
     return new JpaWebhookDeliveryStore(repository);
   }
 
-  /** 载荷组装：证据摘要读取口缺失时载荷不带 {@code evidenceSummary}。 */
+  /** 载荷组装：证据摘要与审计读取口均按可选注入，存在时自动填充 {@code evidenceSummary} 与真实 token 统计。 */
   @Bean
   public WebhookPayloadBuilder webhookPayloadBuilder(
-      ObjectProvider<EvidenceSummaryReader> evidenceProvider) {
+      ObjectProvider<EvidenceSummaryReader> evidenceProvider,
+      ObjectProvider<RunAuditReader> auditProvider) {
     EvidenceSummaryReader reader = evidenceProvider.getIfAvailable();
-    return new WebhookPayloadBuilder(reader == null ? EvidenceSummaryReader.NONE : reader);
+    return new WebhookPayloadBuilder(
+        reader == null ? EvidenceSummaryReader.NONE : reader, auditProvider.getIfAvailable());
   }
 
   /**
