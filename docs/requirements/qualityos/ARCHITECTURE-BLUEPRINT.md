@@ -24,9 +24,11 @@
 | **端侧三类轻量物理代理** | **`qualityos-edge-agents`**（`device-agent` / `perf-agent` / `ops-agent`） | 解决服务端够不到真机/内网测试机的痛点：`device-agent`（Android/iOS 真机 + `scrcpy` 投屏 + **`mitmweb` 手机代理抓包直转接口用例** + `cdp_bridge` 小程序/WebView 调试 + APK/IPA 库）、`perf-agent`（分布式施压机节点 + 结果汇总）、`ops-agent`（测试机主机/服务探针 + 日志取证 + 辅助自愈） |
 | **统一文档、原型与 OCR 解析服务** | **`qualityos-doc-ocr`** | 面向国内测开高频输入底座：支持 **Axure 原型解析**、Tika 千种办公文档（PDF/Word/Excel/PPT）解析，以及 **PaddleOCR / Tesseract + 在线视觉大模型自动降级 + 文本纠错**，为需求评审、Q08 知识库与移动端文字识别供粮 |
 | **测试设计资产包（已有仓库）** | **`qualityos-design`**（原 `test-generator`） | **L5-T1 能力供给方**：保留既有 26 宿主 Skill 与技能市场包不动，向体系输出 **AI 需求评审**（左移拦烂需求）与 Phase 0～5 分角色资产、质量权重及确定性解析/验收脚本（可封装 `design.*` MCP） |
-| **精准测试平台** | **`qualityos-precision`** | **变更影响面与最小回归集引擎**：AST 静态调用链（Call Graph）+ 动态覆盖率采集（JaCoCo / Go cover / Istanbul）+ 线上真实流量录制回放 Diff；实现“改 1 行代码 → 精准定位受影响接口/存量用例 + 精准提示未覆盖高危变更去补测”（暴露 `precision.*` MCP） |
+| **精准测试 / 代码覆盖率平台** | **`qualityos-precision`** | **代码覆盖率与变更影响面系统**：聚焦全量覆盖率与 **增量代码覆盖率（基于 Git Diff 精确到行与分支）**，支持多语言插桩采集（JaCoCo / Go cover / coverage.py / Istanbul）、**`方法/代码行 ↔ 用例 ID` 双向映射**、AST 静态调用链反查最小回归集与覆盖率门禁，并把未覆盖的高危新增代码行精准推给 AI 补用例（暴露 `precision.*` MCP） |
+| **AI 流量录制与回放平台** | **`qualityos-replay`** | **零依赖真实流量回归平台**：录制线上入口流量及全量子调用（DB / Redis / MQ / 下游 RPC 返回值 Mock），回放不污染测试库；结合 **AI 语义聚类去重**（百万流量筛出黄金集）、**AI 智能 Diff 降噪**（告别手写动态字段白名单）与流量逆向反演接口用例/契约/压测配比 |
+| **AI 自主探索与录屏复现平台** | **`qualityos-explorer`** | **无脚本仿真用户群测 + 线上操作录屏复现**：派出多画像 AI 虚拟用户（小白/羊毛党/弱网/狂点提交）自主漫游抓死链/白屏/逻辑死胡同并输出最小复现脚本；同时将线上报错前 30 秒用户操作录屏（rrweb 脱敏）一键转 Playwright 复现用例 |
 | **AI 智能压测平台** | **`qualityos-perf`** | **AI 建模 + 确定性施压熔断 + AI 瓶颈诊断**：基于线上流量/OpenAPI 自动生成混合配比压测脚本（k6 / JMeter / Locust），联动造数铺底；由确定性引擎施压并执行毫秒级硬熔断停压（绝不由 LLM 决策停压）；压后 AI 联查监控/慢 SQL/火焰图/GC/Trace 输出根因报告与基线对比（暴露 `perf.*` MCP） |
-| **AI 评测平台** | **`qualityos-eval-platform`** | **Test-for-AI 独立评测平台**（基于引擎 Q09 `qualityos-eval` 内核向上扩展）：既评测测开 Agent 自身，也评测公司内部业务 LLM/RAG/Agent；提供黄金评测集版本管理、多模型/多 Prompt A/B 盲测横评、确定性指标 + LLM-as-a-Judge 裁判矩阵、幻觉与安全红队评测、基线趋势大盘与 CI 卡点 |
+| **AI 评测与红队对抗平台** | **`qualityos-eval-platform`** | **Test-for-AI 独立评测与安全红队平台**（基于引擎 Q09 `qualityos-eval` 内核向上扩展）：既评测测开 Agent 自身，也评测公司内部业务 LLM/RAG/Agent；提供黄金集版本管理、多模型/多 Prompt A/B 盲测、双层裁判矩阵、**AI 红队对抗（Prompt 越狱/注入/RAG 投毒/越权调用）**与 CI 门禁 |
 | **UI 自动化测试平台** | **`qualityos-ui`** | **Web / 移动端 / 小程序全栈 UI 自动化平台**：无障碍树优先（Playwright）+ Vision 视觉兜底（Canvas/小程序/非标控件）+ 分布式浏览器/真机池零 Token 并发回放（全量 Trace/录屏/HAR/截图入 Q05 永久证据）+ 视觉回归 Diff + 定位器自愈（只修定位器不改业务断言）+ Core Web Vitals 体验监测（暴露 `ui.*` MCP） |
 | **混沌工程与故障演练平台（捣蛋演练）** | **`qualityos-chaos`** | **全链路韧性验证与红蓝演练（GameDay）平台**：基于 ChaosBlade / Chaos Mesh / JVM-Sandbox 实现基础设施、网络、中间件与应用方法级故障注入；内置爆炸半径硬限制、稳态假设校验与代码级秒级自动止损（绝不由 LLM 决定撤故障）；联动 AI 自动编排演练剧本、校验熔断/降级/告警并复盘反哺知识库（暴露 `chaos.*` MCP） |
 | **造数工厂、挡板与时间穿越平台** | **`qualityos-data`** | **测试数据与服务虚拟化基础设施**：场景化一键造数编排、第三方服务虚拟化（支付/短信/风控挡板与异常注入）、数据脱敏与**时间穿越/时钟漂移工具**（测 7 天自动确认、跨月出账、活动秒杀等时间强依赖逻辑，暴露 `data.*` MCP） |
@@ -94,23 +96,24 @@ flowchart TB
     subgraph L5["L5 · 测开专业能力子平台矩阵 (确定性核心引擎 + 暴露标准 MCP)"]
         direction LR
         subgraph D1["左移设计与代码智能"]
-            T1["1. 测试设计资产 (qualityos-design: 6角色 MBT / 26宿主 Skill)"]
-            T2["2. 代码平台与白盒 (GitHub 官方 MCP / CODING 薄封装 git.* / 单测 / 静态扫描)"]
+            T1["1. 测试设计资产 (qualityos-design: AI 需求评审 / 6角色 MBT / 26宿主 Skill)"]
+            T2["2. 代码平台与白盒 (GitHub/CODING git.* MCP / AI 变异测试防绿色幻觉 / 静态扫描)"]
         end
-        subgraph D2["精准测试与自动化执行"]
-            T3["3. 精准测试平台 (qualityos-precision: AST 调用链 / 动态覆盖率 / 流量回放 Diff)"]
-            T4["4. 接口与契约平台 (qualityos-api: HTTP/gRPC/OpenAPI Breaking Change)"]
-            T5["5. UI 与端到端平台 (qualityos-ui: Playwright 无障碍树 + Vision + 真机云)"]
-            T6["6. 造数工厂与 Mock (qualityos-data: 场景造数 / 脱敏 / 依赖 Stub)"]
+        subgraph D2["覆盖率、流量回放与自动化执行"]
+            T3["3. 精准覆盖率平台 (qualityos-precision: 全量/增量 Git Diff 覆盖率 / 代码行↔用例映射 / AST 调用链)"]
+            T4["4. AI 流量回放平台 (qualityos-replay: 子调用 Mock / AI 语义去重 / 智能 Diff 降噪)"]
+            T5["5. 接口、契约与 Fuzz (qualityos-api: HTTP/gRPC/MQ/Pact 契约/DDL 仿真/LLM 智能 Fuzz)"]
+            T6["6. UI 与自主探索平台 (qualityos-ui + qualityos-explorer: Playwright+Vision / 仿真用户漫游 / 线上录屏转脚本)"]
+            T7["7. 造数工厂与 Mock (qualityos-data: 场景造数 / 挡板 / 时间穿越 / 50+ 百宝箱)"]
         end
         subgraph D3["AI 压测、混沌与安全"]
-            T7["7. AI 智能压测平台 (qualityos-perf: AI 流量建模 / 确定性施压与硬熔断 / AI 瓶颈归因)"]
-            T8["8. 混沌工程平台 (qualityos-chaos: 故障注入 / 弱网 / 熔断降级验证)"]
-            T9["9. 安全合规平台 (qualityos-sec: 越权 / 注入 / 依赖 CVE / 敏感扫描)"]
+            T8["8. AI 智能压测平台 (qualityos-perf: AI 流量建模 / 确定性施压硬熔断 / AI 瓶颈归因)"]
+            T9["9. 混沌捣蛋演练平台 (qualityos-chaos: 三层故障注入 / 爆炸半径与秒级止损 / GameDay 复盘)"]
+            T10["10. 安全与数据对账 (qualityos-sec IAST+越权防刷 / qualityos-recon 跨库与资金对账)"]
         end
-        subgraph D4["右移观测、度量与 AI 评测"]
-            T10["10. 线上观测与事故反哺 (qualityos-obs: 日志/Trace RCA -> 沉淀缺陷库 & 补回归用例)"]
-            T11["11. AI 评测平台 (qualityos-eval-platform: 黄金集 / 多模型 A/B / 红队 / 质量门禁)"]
+        subgraph D4["右移观测、灰度与 AI 评测红队"]
+            T11["11. 线上拨测与观测反哺 (qualityos-canary 灰度验收 / qualityos-obs Trace RCA -> 沉淀缺陷库)"]
+            T12["12. AI 评测与红队平台 (qualityos-eval-platform: 黄金集 / 多模型 A/B / AI 红队对抗 / 门禁)"]
         end
     end
 
@@ -132,23 +135,39 @@ flowchart TB
     L2 -->|"确定性批量执行 (零 Token)"| L5
     L5 --> L6
     L3 -->|"容器跑测 / 自愈 / 证据归档"| L6
-    T10 -.->|"线上事故反哺飞轮: 沉淀 DEFECT_HISTORY + 触发 PR-CaseGen"| BRAIN
+    T11 -.->|"线上事故反哺飞轮: 沉淀 DEFECT_HISTORY + 触发 PR-CaseGen"| BRAIN
 ```
 
 ---
 
-## 3. 六大核心高阶子平台设计细化
+## 3. 核心专项子平台设计细化
 
-### 3.1 精准测试平台（`qualityos-precision`）
+### 3.1 精准测试 / 代码覆盖率平台（`qualityos-precision`）
 
-- **解决什么痛点**：全量回归太慢太贵、不知道改了哪行代码会影响哪些核心业务、也不知道哪些高危代码变更根本没有被任何测试用例覆盖。
-- **三层确定性能力 + AI 协同**：
-  1. **静态代码影响面（AST Call Graph）**：解析 Git Diff 精确到变更类/方法，沿静态调用图向上追溯到受影响的 Controller API、MQ Consumer、定时任务与前端页面入口。
-  2. **动态覆盖率与用例映射（JaCoCo / Go cover / Istanbul）**：在测试环境采集每条自动化/手工用例执行过的精确行号与分支，建立 **`方法/代码行 ↔ 用例 ID`** 双向映射库。
-  3. **真实流量录制与回放 Diff**：录制线上脱敏请求，在新版本/泳道环境确定性重放并做字段级响应 Diff（自动忽略时间戳/TraceId 等噪声字段）。
+- **定位边界（纯粹聚焦代码覆盖率系统）**：回答“**改了哪些代码、测试跑到了多少行/分支、哪些新增高危代码还没测、该跑哪几条存量用例**”（流量录制回放独立归属 `qualityos-replay`，不混杂于此）。
+- **核心确定性能力 + AI 协同**：
+  1. **全量 & 增量代码覆盖率（核心主业）**：支持 Java（JaCoCo 字节码插桩）、Go（go cover）、Python（coverage.py）、前端（Istanbul/V8）实时或离线采集；结合 Git Diff 精确计算本次 MR / 版本的**增量行覆盖率与增量分支覆盖率**，提供源码级红绿染色视图与发版红线门禁。
+  2. **方法/代码行 ↔ 用例 ID 双向映射**：记录每条自动化与手工用例实际覆盖到的类、方法与代码行，沉淀精确映射关系。
+  3. **AST 静态调用链（Call Graph）反查**：解析变更方法沿调用图向上追溯到受影响的 Controller API、MQ 消费者、定时任务与页面入口。
   4. **与 `qualityos-agent` 联动（`precision.*` MCP）**：
-     - `precision.analyze_diff_impact`：MR 提交时，1 秒算出“受影响的存量最小回归集”交由 `qualityos-hub` 零 Token 跑测；
-     - `precision.find_uncovered_changes`：把**尚无用例覆盖的新增/高危分支代码**交给 `PR-CaseGen` / `PR-TestGen` 精准补用例，避免盲目生成垃圾用例。
+     - `precision.analyze_diff_impact`：MR 提交时秒级算出受影响的存量最小回归集交由 `qualityos-hub` 零 Token 跑测；
+     - `precision.find_uncovered_changes`：把**增量覆盖率为 0 的新增/高危代码行**精准交给 `PR-CaseGen` / `PR-TestGen` 补用例，彻底消灭盲目生成。
+
+### 3.1b AI 流量录制与回放平台（`qualityos-replay`）
+
+- **解决什么痛点**：手工构造复杂线上参数太难、联调环境不稳定、大促或核心重构回归害怕遗漏隐性线上场景。
+- **确定性子调用 Mock + AI 降噪与反演**：
+  1. **全量入口 + 子调用录制与零依赖回放**：借鉴阿里 Doom / JVM-Sandbox-Repeater / Keploy 思路，录制线上 HTTP/RPC 入口请求的同时，将执行链路中的 **DB、Redis、MQ、下游 RPC 返回值原样录制为 Mock 桩**，回放新版本代码时零外部依赖、零污染测试库。
+  2. **AI 语义聚类去重与黄金集筛选**：自动过滤心跳/重试/等价重复流量，从百万线上请求中按业务语义筛选出覆盖全部分支的几百条“黄金回归流量”。
+  3. **AI 智能 Diff 降噪**：无需手写海量动态字段（`timestamp`、`traceId`、`uuid`、排序抖动）忽略正则，AI 结合业务语义自动判别字段差异是“动态噪声”还是“真回归 Bug”。
+  4. **流量逆向反演资产**：将聚类后的真实业务流量反演生成 OpenAPI 契约、接口测试用例与压测配比模型。
+
+### 3.1c AI 自主探索与线上录屏复现平台（`qualityos-explorer`）
+
+- **解决什么痛点**：固定脚本只能测“想到的路径”，测不出意料之外的交互死胡同；线上偶发诡异 Bug 经常“开发本地复现不了”。
+- **两大 AI 原生能力**：
+  1. **多画像 AI 仿真虚拟用户自主探索**：不写死步骤，给目标与性格画像（如“手抖狂点提交的新客”“专薅券漏洞的羊毛党”“弱网切换用户”），由多模态 Agent（无障碍树 + Vision）自主漫游新版本 Web/App，自动抓死链、白屏、按钮失效、逻辑死循环与 Console/5xx 报错，收敛输出**最小复现步骤 + 录屏 + Playwright 脚本**；
+  2. **线上用户操作录屏 → 自动生成复现用例**：前端轻量录屏（rrweb / Sentry Replay 机制）记录线上报错前 30 秒脱敏交互与网络请求，AI 一键翻译为可在测试环境直接运行的 Playwright 复现脚本与接口重放包。
 
 ### 3.2 AI 智能压测平台（`qualityos-perf`）
 
@@ -178,7 +197,7 @@ flowchart TB
     1. **黄金评测集与场景库**：按业务域版本化管理标准题库、线上坏案例（Bad Case）一键回流转评测样本；
     2. **多模型 / 多 Prompt / 多 RAG 策略 A/B 横评**：同一评测集一键并发对比不同模型/参数/Prompt，展示得分、延迟 P95、单题成本三维雷达图；
     3. **双层裁判体系**：确定性规则评分（JSON Schema、工具轨迹、代码可执行率、`qualityos-design` 验收规则）+ 可配置 Rubric 的 LLM-as-a-Judge + 人工抽检校准（检验裁判自身准确率）；
-    4. **安全与鲁棒性红队评测**：Prompt 注入、越权调工具、跨项目知识套取、幻觉率专项测试集；
+    4. **AI 安全红队对抗评测（Red Teaming）**：借鉴 PyRIT / Promptfoo Red Team / Garak 思路，用攻击型 Red-Team Agent 自动多轮套话、编码绕过与角色诱导，专项压测内部 AI 应用与 Agent 的 **Prompt 越狱注入、系统提示词套取、RAG 知识投毒、工具越权调用与隐私泄露**，定期输出红队体检报告（联动 `qualityos-sec`）；
     5. **CI 回归门禁联动**：评测退化直接阻断 Prompt/Skill/模型版本上线。
 
 ### 3.5 UI 自动化测试平台（`qualityos-ui`）
@@ -236,10 +255,12 @@ flowchart TB
 2. **线上拨测与灰度验收平台（`qualityos-canary`）**：主动右移防线——定时使用测试/影子账号拨测黄金交易链路，发版切灰度时自动对比基准组 vs 灰度组错误率/RT/核心转化指标（Canary Analysis），异常自动阻断或触发回滚，并将失败 Trace + 截图交给 `CI-Failure-Triage` 快速定性。
 3. **造数工厂 + 挡板虚拟化 + 时间穿越 + 测开百宝箱（`qualityos-data` 深化）**：除场景化一键造数、第三方服务虚拟化（Service Virtualization，可注入超时/验签失败/余额不足）与**时间穿越/时钟漂移工具**外，内置 **50+ 测开高频小工具**（JWT/编解码/加解密/正则/JSONPath/Crontab/随机中文数据）及 **可编程自定义变量函数 DSL + AI 辅助生成变量函数（`{{fn()}}` 全局供接口与 UI 用例引用）**。
 4. **IAST 灰盒与业务安全平台（`qualityos-sec` 深化）**：重点覆盖 **IAST 插桩灰盒**（功能/接口自动化执行期间顺带捕获 SQL 注入、SSRF、敏感明文回显）、**水平/垂直越权与并发防刷专项**（防超卖/重复领券/重复扣款）、开源依赖 SCA/CVE 扫描及隐私脱敏合规巡检。
-5. **聚合归属原则（控制平台数量）**：
-   - 异步消息（Kafka/RocketMQ 造消息、幂等/乱序/死信）与定时任务触发断言 → 并入 **`qualityos-api`**；
+5. **前沿 AI 白盒/协议专项挂载与平台聚合边界（控制平台数量、不污染覆盖率平台）**：
+   - **AI 变异测试（专治 AI 写代码的「绿色幻觉」）**：与 `qualityos-precision` 形成互补（覆盖率系统答“代码跑到没”，变异测试答“测试断言真能抓到 Bug 吗”）；LLM 仅对 MR 资损/风控核心路径定向注入高价值变异体（改 `>=` 为 `>`、删校验等），幸存变异体直接交给 `PR-TestGen` 补强断言 → 归入白盒质量门禁；
+   - **LLM 引导智能模糊测试（Fuzzing）与业务不变量测试（Property-Based）**：语义 + 覆盖率双引导构造畸形/极端输入爆破深层分支，并由 AI 提炼业务不变量（如账户余额永不为负、总账恒守恒）跑万级随机操作序列找反例 → 并入 **`qualityos-api` / `qualityos-sec`**；
+   - **消费者驱动契约（Pact / Protobuf / OpenAPI / MQ Schema）与数据库 DDL 影子库迁移仿真**（检锁表/索引失效/回滚脚本）+ 异步消息（Kafka/RocketMQ 造消息、幂等/乱序/死信）与定时任务触发断言 → 并入 **`qualityos-api`** 与 **`qualityos-hub` 发布门禁**；
    - 云真机（含 APK/IPA 安装包库）/ 客户端性能 / i18n / A11y → 并入 **`qualityos-ui`**；
-   - 发布准入“变更三板斧”（SQL 风险审查、配置变更 Diff、告警完备性与回滚预案校验）、版本规划、缺陷流、用例三层评审模板（整体/用例/步骤级）、通知模板路由与 **统一 MCP 治理台（目录/权限/待审批队列/调用审计）** → 并入 **`qualityos-hub`**。
+   - 发布准入“变更三板斧”、版本规划、缺陷流、用例三层评审模板（整体/用例/步骤级）、通知模板路由与 **统一 MCP 治理台（目录/权限/待审批队列/调用审计）** → 并入 **`qualityos-hub`**。
 
 ### 3.9 端侧采集、零门槛录入与跨模块“资产一键转化”飞轮（吸收实战提效能力）
 
@@ -288,6 +309,6 @@ flowchart TB
 | **Phase 0（✅ 已完成）** | **Q01 (`066`, V24)**：清理历史课程包袱、11 模块更名 `qualityos-*`、保留 Vue 调试台与知识库 | `mvn -B clean verify` 全绿 |
 | **Phase 1（✅ 已完成）** | **引擎内核补强（Q02–Q06）**：双模与项目隔离（Q02 ✅）、JSON Schema 结构化输出（Q03 ✅）、多模态 Vision（Q04 ✅, V26）、异步长任务/Webhook/证据归档（Q05 ✅, V27）、Docker 容器沙箱与跨 Agent 委派（Q06 ✅, V28） | `qualityos-agent` 引擎内核全部就绪 |
 | **Phase 2（引擎侧 Q08/Q07/Q09 ✅ → 建设 Hub + 浏览器扩展）** | 1. 引擎侧 **Q08（V29 测开知识库 ✅）**、**Q07（V30 确定性工作流 ✅）** 与 **Q09（V31 评测内核与 MCP 自检 ✅）** 已全线验收（2,739 项测试全绿）<br>2. 建设 **`qualityos-hub` v1**（统一用例管理/三层评审/缺陷与版本/统一 MCP 治理台 + `case.*` MCP）与 **`qualityos-doc-ocr`**（Axure/Tika/OCR + AI 需求评审），接入 GitHub 官方 / CODING 薄封装 `git.*` MCP 与 `qualityos-design`<br>3. 融合上线 **`qualityos-chrome-extension`**（已有 Chrome 抓接口存用例工具 + UI 录制插件 + 登录态复用） | 跑通「需求评审 → MR 零 Clone 生成用例入草稿箱 + Chrome 一键抓包/录制转用例 + CI 失败自动归因」生产闭环 |
-| **Phase 3（UI 平台 + 接口 + 精准 + 端侧代理 + 数据环境）** | 1. 建设 **`qualityos-ui`（UI 自动化测试平台）**（Playwright 无障碍树 + Q04 Vision 兜底与视觉回归 + 云真机/i18n/A11y + 定位器自愈）与 **`device-agent`**（真机/scrcpy/手机抓包转用例）<br>2. 建设 **`qualityos-api`**（接口契约 + OpenAPI Breaking Change + 异步 MQ/Job + AI 用例裂变）<br>3. 建设 **`qualityos-precision`（精准测试平台）**（AST 调用链 + 动态覆盖率 + 最小回归集 + 未覆盖变更补测）<br>4. 建设 **`qualityos-data`（造数/挡板/时间穿越/百宝箱+变量 DSL）** 与 **`qualityos-env` + `ops-agent`**（环境锁/自检/Text2SQL/日志取证/服务巡检） | MR 变更实现“精准圈选最小回归集 + 缺口补测 + 资产一键互转 + UI 多模态分诊与定位器自愈” |
-| **Phase 4（AI 压测 + 捣蛋演练 + 对账/灰度/安全 + AI 度量与评测平台）** | 1. 基于引擎 Q09 内核向上建设独立 **`qualityos-eval-platform`（AI 评测平台）**（黄金集/多模型 A/B/红队大盘）<br>2. 建设 **`qualityos-perf` + `perf-agent`（AI 智能压测平台）**（接口用例一键转压测 + AI 建模 + 分布式施压硬熔断 + AI 瓶颈诊断）<br>3. 建设 **`qualityos-chaos`（混沌工程与捣蛋演练平台）**（三层故障注入 + 爆炸半径与秒级自动止损 + AI 剧本编排与 GameDay 复盘）<br>4. 建设 **`qualityos-recon`（数据一致性与对账）**、**`qualityos-canary`（线上拨测与灰度验收）**、**`qualityos-sec`（IAST 灰盒 + 越权并发防刷）**<br>5. 在 `qualityos-hub` 上线 **质量与 AI 效能度量 BI 中心（`metrics.*` MCP + ChatBI 周报 + AI ROI 统计）** 并打通线上事故反哺飞轮 | 建成覆盖全生命周期、端到端闭环的完整 QualityOS 工程体系 |
+| **Phase 3（UI/探索 + 接口/契约/Fuzz + 覆盖率 + 流量回放 + 端侧代理 + 数据环境）** | 1. 建设 **`qualityos-ui`（UI 自动化）** + **`qualityos-explorer`（多画像 AI 仿真探索 + 线上录屏转复现脚本）** 与 **`device-agent`**（真机/scrcpy/手机抓包转用例）<br>2. 建设 **`qualityos-api`**（接口契约/Pact/DDL 仿真 + 异步 MQ/Job + AI 用例裂变 + LLM 智能 Fuzz）<br>3. 建设 **`qualityos-precision`（代码覆盖率平台）**（全量/增量 Git Diff 覆盖率 + `代码行↔用例` 映射 + AST 调用链 + 未覆盖缺口补测）与白盒 **AI 变异测试**（防绿色幻觉）<br>4. 建设 **`qualityos-replay`（AI 流量录制与回放平台）**（子调用 Mock + AI 语义去重 + 智能 Diff 降噪）<br>5. 建设 **`qualityos-data`（造数/挡板/时间穿越/百宝箱+变量 DSL）** 与 **`qualityos-env` + `ops-agent`**（环境锁/自检/Text2SQL/日志取证/服务巡检） | MR 变更实现“增量覆盖率门禁 + 零依赖流量回放 + 变异防假绿 + 资产一键互转 + 自主探索与自愈” |
+| **Phase 4（AI 压测 + 捣蛋演练 + 对账/灰度/安全 + AI 度量与评测红队）** | 1. 基于引擎 Q09 内核向上建设独立 **`qualityos-eval-platform`（AI 评测与红队对抗平台）**（黄金集/多模型 A/B/AI 红队大盘）<br>2. 建设 **`qualityos-perf` + `perf-agent`（AI 智能压测平台）**（接口用例一键转压测 + AI 建模 + 分布式施压硬熔断 + AI 瓶颈诊断）<br>3. 建设 **`qualityos-chaos`（混沌工程与捣蛋演练平台）**（三层故障注入 + 爆炸半径与秒级自动止损 + AI 剧本编排与 GameDay 复盘）<br>4. 建设 **`qualityos-recon`（数据一致性与对账）**、**`qualityos-canary`（线上拨测与灰度验收）**、**`qualityos-sec`（IAST 灰盒 + 越权并发防刷）**<br>5. 在 `qualityos-hub` 上线 **质量与 AI 效能度量 BI 中心（`metrics.*` MCP + ChatBI 周报 + AI ROI 统计）** 并打通线上事故反哺飞轮 | 建成覆盖全生命周期、端到端闭环的完整 QualityOS 工程体系 |
 | **Phase 5（独立官网与生态发布）** | 独立建仓 **`qualityos-docs`**（VitePress / Docusaurus）：发布 QualityOS 全景架构、各子平台文档、14 域 MCP 接入指南与实战案例 | 形成可对外开源/展示的完整测开技术体系门面 |
