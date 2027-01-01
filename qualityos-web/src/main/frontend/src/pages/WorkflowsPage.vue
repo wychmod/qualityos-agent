@@ -78,6 +78,8 @@ function shortNodeType(nodeType: string): string {
   return nodeType
 }
 
+let detailSeq = 0
+
 function stopPolling(): void {
   if (pollTimer !== null) {
     window.clearInterval(pollTimer)
@@ -98,8 +100,12 @@ async function pollSelected(runId: string): Promise<void> {
     stopPolling()
     return
   }
+  const seq = detailSeq
   try {
     const next = await getWorkflowRun(runId)
+    if (seq !== detailSeq || selectedId.value !== runId) {
+      return
+    }
     detail.value = next
     const idx = runs.value.findIndex((r) => r.workflowRunId === runId)
     if (idx >= 0) {
@@ -109,12 +115,13 @@ async function pollSelected(runId: string): Promise<void> {
       stopPolling()
     }
   } catch {
-    stopPolling()
+    if (seq === detailSeq) {
+      stopPolling()
+    }
   }
 }
 
 async function load(): Promise<void> {
-  stopPolling()
   loading.value = true
   error.value = null
   try {
@@ -128,8 +135,16 @@ async function load(): Promise<void> {
     definitions.value = nextDefinitions
     runs.value = nextRuns
     if (selectedId.value && !nextRuns.some((r) => r.workflowRunId === selectedId.value)) {
+      detailSeq += 1
       selectedId.value = ''
       detail.value = null
+      stopPolling()
+    } else if (detail.value && selectedId.value === detail.value.run.workflowRunId) {
+      const latestRow = nextRuns.find((r) => r.workflowRunId === selectedId.value)
+      const activeStatus = latestRow?.status ?? detail.value.run.status
+      if (isWorkflowActiveStatus(activeStatus)) {
+        ensurePolling(selectedId.value, activeStatus)
+      }
     }
   } catch (caught) {
     error.value = normalizeError(caught)
@@ -140,20 +155,28 @@ async function load(): Promise<void> {
 }
 
 async function selectRun(runId: string): Promise<void> {
+  const seq = ++detailSeq
   selectedId.value = runId
   detailLoading.value = true
   detailError.value = null
+  stopPolling()
   try {
     const next = await getWorkflowRun(runId)
+    if (seq !== detailSeq || selectedId.value !== runId) {
+      return
+    }
     detail.value = next
     selectedNodeId.value = next.nodeExecutions[0]?.executionId ?? ''
     ensurePolling(runId, next.run.status)
   } catch (caught) {
+    if (seq !== detailSeq) return
     detail.value = null
     detailError.value = normalizeError(caught)
     stopPolling()
   } finally {
-    detailLoading.value = false
+    if (seq === detailSeq) {
+      detailLoading.value = false
+    }
   }
 }
 
@@ -163,6 +186,7 @@ function openStart(name: string): void {
 }
 
 function handleStarted(startedDetail: WorkflowRunDetailView): void {
+  detailSeq += 1
   startDrawerOpen.value = false
   detail.value = startedDetail
   selectedId.value = startedDetail.run.workflowRunId
@@ -201,11 +225,16 @@ async function handleResume(): Promise<void> {
   actionLoading.value = true
   try {
     const updated = await resumeWorkflowRun(detail.value.run.workflowRunId)
+    detailSeq += 1
     detail.value = updated
+    selectedId.value = updated.run.workflowRunId
     selectedNodeId.value = updated.nodeExecutions[0]?.executionId ?? ''
-    ensurePolling(updated.run.workflowRunId, updated.run.status)
+    runs.value = [
+      updated.run,
+      ...runs.value.filter((r) => r.workflowRunId !== updated.run.workflowRunId),
+    ]
     pushToast(t('工作流已从断点恢复执行'), 'success')
-    void load()
+    ensurePolling(updated.run.workflowRunId, updated.run.status)
   } catch (caught) {
     reportError(normalizeError(caught))
   } finally {
@@ -218,10 +247,13 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  detailSeq += 1
   stopPolling()
 })
 
 watch(refreshTick, () => {
+  detailSeq += 1
+  stopPolling()
   detail.value = null
   selectedId.value = ''
   void load()

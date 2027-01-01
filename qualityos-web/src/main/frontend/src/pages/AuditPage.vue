@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed, markRaw, reactive, ref, watch } from 'vue'
+import { computed, markRaw, onMounted, reactive, ref, watch } from 'vue'
+import { useRoute } from 'vue-router'
 import AppIcon from '../components/AppIcon.vue'
 import CopyButton from '../components/CopyButton.vue'
 import EmptyState from '../components/EmptyState.vue'
@@ -8,15 +9,60 @@ import PageHeader from '../components/PageHeader.vue'
 import SkeletonBlock from '../components/SkeletonBlock.vue'
 import StatusChip from '../components/StatusChip.vue'
 import { normalizeError, type ApiError } from '../api/client'
-import { listSessionAudit, listTraceAudit } from '../api/endpoints'
+import { listRunAudit, listSessionAudit, listTraceAudit } from '../api/endpoints'
 import { refreshTick } from '../composables/useRefreshSignal'
 import { openDiagnostics, pushToast, reportError } from '../composables/useUiFeedback'
 import { t } from '../i18n'
 import { formatDateTime, formatLatency } from '../utils/format'
-import type { SessionAuditView, TraceAuditView } from '../types/api'
+import type {
+  AuditUsageView,
+  LlmCallAuditView,
+  RunAuditView,
+  SessionAuditView,
+  TraceAuditView,
+} from '../types/api'
 
-type AuditMode = 'session' | 'trace'
-type AuditResult = SessionAuditView | TraceAuditView
+type AuditMode = 'session' | 'trace' | 'run'
+type AuditResult = SessionAuditView | TraceAuditView | NormalizedRunAuditView
+
+interface NormalizedRunAuditView {
+  runId: string
+  sessionId: string
+  traceId: string | null
+  llmCalls: { items: LlmCallAuditView[]; hasMore: boolean; nextCursor: number | null }
+  toolInvocations: {
+    items: RunAuditView['toolInvocations']
+    hasMore: boolean
+    nextCursor: number | null
+  }
+  usage: AuditUsageView
+}
+
+function summarizeRunUsage(calls: LlmCallAuditView[]): AuditUsageView {
+  const sumOrNull = (vals: (number | null)[]) => {
+    const present = vals.filter((v): v is number => typeof v === 'number')
+    return present.length === 0 ? null : present.reduce((a, b) => a + b, 0)
+  }
+  return {
+    promptTokens: sumOrNull(calls.map((c) => c.promptTokens)),
+    completionTokens: sumOrNull(calls.map((c) => c.completionTokens)),
+    totalTokens: sumOrNull(calls.map((c) => c.totalTokens)),
+    cacheReadTokens: null,
+    cacheWriteTokens: null,
+    llmCallCount: calls.length,
+  }
+}
+
+function normalizeRunAudit(raw: RunAuditView): NormalizedRunAuditView {
+  return {
+    runId: raw.runId,
+    sessionId: raw.sessionId,
+    traceId: raw.traceId,
+    llmCalls: { items: raw.llmCalls ?? [], hasMore: false, nextCursor: null },
+    toolInvocations: { items: raw.toolInvocations ?? [], hasMore: false, nextCursor: null },
+    usage: summarizeRunUsage(raw.llmCalls ?? []),
+  }
+}
 
 /**
  * 每种查询模式各自一份状态。
@@ -53,16 +99,18 @@ function emptyState(): ModeState {
   }
 }
 
+const route = useRoute()
 const mode = ref<AuditMode>('session')
 const states = reactive<Record<AuditMode, ModeState>>({
   session: emptyState(),
   trace: emptyState(),
+  run: emptyState(),
 })
 const state = computed(() => states[mode.value])
 const fieldError = ref('')
 
 /** 每个模式一个请求序号：迟到的旧响应用序号不匹配直接丢弃。 */
-const requestSeq: Record<AuditMode, number> = { session: 0, trace: 0 }
+const requestSeq: Record<AuditMode, number> = { session: 0, trace: 0, run: 0 }
 
 const llmSlice = computed(() => state.value.result?.llmCalls ?? null)
 const toolSlice = computed(() => state.value.result?.toolInvocations ?? null)
@@ -85,6 +133,7 @@ const showTables = computed(
 const resultTarget = computed(() => {
   const result = state.value.result
   if (!result) return ''
+  if ('runId' in result) return result.runId
   return 'sessionId' in result ? result.sessionId : result.traceId
 })
 
@@ -107,9 +156,9 @@ function errorTitle(error: ApiError | null, current: AuditMode = mode.value): st
     case 403:
       return t('无权查看该目标（会话 / traceId）的审计记录')
     case 404:
-      return current === 'session'
-        ? t('该会话不存在')
-        : t('该 traceId 没有可查询的审计记录')
+      if (current === 'session') return t('该会话不存在')
+      if (current === 'run') return t('该运行不存在')
+      return t('该 traceId 没有可查询的审计记录')
     case 400:
       return t('查询参数不合法')
     default:
@@ -117,11 +166,11 @@ function errorTitle(error: ApiError | null, current: AuditMode = mode.value): st
   }
 }
 
-const queryHint = computed(() =>
-  mode.value === 'session'
-    ? t('输入完整会话 ID，例如 web:admin:demo')
-    : t('输入 32 位小写十六进制 traceId'),
-)
+const queryHint = computed(() => {
+  if (mode.value === 'session') return t('输入完整会话 ID，例如 web:admin:demo')
+  if (mode.value === 'run') return t('输入运行 ID（runId），可从工作流或评测页面一键下钻')
+  return t('输入 32 位小写十六进制 traceId')
+})
 
 /** 表格里的空值统一显示破折号，绝不出现 null / undefined。 */
 function cell(value: string | number | null | undefined): string {
@@ -164,10 +213,12 @@ async function runQuery(): Promise<void> {
       toolBefore:
         snapshot.toolPage === 0 ? null : (snapshot.toolCursors[snapshot.toolPage - 1] ?? null),
     }
-    const result =
+    const result: AuditResult =
       key === 'session'
         ? await listSessionAudit(target, options)
-        : await listTraceAudit(target, options)
+        : key === 'run'
+          ? normalizeRunAudit(await listRunAudit(target))
+          : await listTraceAudit(target, options)
     if (seq !== requestSeq[key]) return
     // markRaw：响应体与 ApiError 都是只读快照，深度代理既无必要也会放大行数开销。
     snapshot.result = markRaw(result)
@@ -185,7 +236,11 @@ function submit(): void {
   const target = current.input.trim()
   if (!target) {
     fieldError.value =
-      mode.value === 'session' ? t('请输入会话 ID。') : t('请输入 traceId。')
+      mode.value === 'session'
+        ? t('请输入会话 ID。')
+        : mode.value === 'run'
+          ? t('请输入运行 ID。')
+          : t('请输入 traceId。')
     return
   }
   fieldError.value = ''
@@ -256,6 +311,36 @@ watch(
   },
 )
 
+function applyRouteQuery(): void {
+  const runId = typeof route.query.runId === 'string' ? route.query.runId.trim() : ''
+  const sessionId = typeof route.query.sessionId === 'string' ? route.query.sessionId.trim() : ''
+  const traceId = typeof route.query.traceId === 'string' ? route.query.traceId.trim() : ''
+  if (runId) {
+    mode.value = 'run'
+    states.run.input = runId
+    submit()
+  } else if (sessionId) {
+    mode.value = 'session'
+    states.session.input = sessionId
+    submit()
+  } else if (traceId) {
+    mode.value = 'trace'
+    states.trace.input = traceId
+    submit()
+  }
+}
+
+onMounted(() => {
+  applyRouteQuery()
+})
+
+watch(
+  () => [route.query.runId, route.query.sessionId, route.query.traceId],
+  () => {
+    applyRouteQuery()
+  },
+)
+
 watch(refreshTick, () => {
   if (state.value.target) {
     void runQuery()
@@ -308,12 +393,22 @@ watch(refreshTick, () => {
           <AppIcon name="pulse" size="14" />
           {{ t('按 traceId') }}
         </button>
+        <button
+          type="button"
+          class="mode-tab"
+          :class="{ 'mode-tab--active': mode === 'run' }"
+          :aria-pressed="mode === 'run'"
+          @click="mode = 'run'"
+        >
+          <AppIcon name="terminal" size="14" />
+          {{ t('按 runId') }}
+        </button>
       </div>
 
       <form class="query-form" @submit.prevent="submit">
         <div class="form-field query-field">
           <label class="form-label" for="audit-target">
-            {{ mode === 'session' ? t('会话 ID') : 'traceId' }}
+            {{ mode === 'session' ? t('会话 ID') : mode === 'run' ? 'runId' : 'traceId' }}
           </label>
           <input
             id="audit-target"
@@ -322,7 +417,13 @@ watch(refreshTick, () => {
             type="text"
             autocomplete="off"
             spellcheck="false"
-            :placeholder="mode === 'session' ? 'web:admin:demo' : '0123456789abcdef0123456789abcdef'"
+            :placeholder="
+              mode === 'session'
+                ? 'web:admin:demo'
+                : mode === 'run'
+                  ? 'run-xxxxxxxx'
+                  : '0123456789abcdef0123456789abcdef'
+            "
             :aria-invalid="fieldError ? 'true' : undefined"
           />
           <p v-if="fieldError" class="field-error">{{ fieldError }}</p>

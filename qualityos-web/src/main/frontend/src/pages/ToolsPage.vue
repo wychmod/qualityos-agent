@@ -157,16 +157,22 @@ onMounted(() => {
           </div>
           <div class="mcp-card__meta">
             <span class="chip mono">{{ srv.transport || 'stdio' }}</span>
-            <span class="chip mono">scope: {{ srv.projectId || '*' }} / {{ srv.targetEnv || '*' }}</span>
+            <span class="chip mono">scope: {{ srv.projectId || '*' }} / {{ srv.env || '*' }}</span>
           </div>
-          <p v-if="srv.endpointSummary" class="mcp-card__endpoint mono">
-            {{ srv.endpointSummary }}
+          <p v-if="srv.endpointSummary || srv.command" class="mcp-card__endpoint mono">
+            {{ srv.endpointSummary || srv.command }}
           </p>
-          <div v-if="srv.headers && Object.keys(srv.headers).length > 0" class="mcp-card__headers">
+          <div v-if="srv.authHeaderName || srv.credentialRef" class="mcp-card__headers">
             <span class="eyebrow">{{ t('自定义 HTTP Headers（已脱敏）') }}</span>
             <div class="mcp-header-list">
-              <span v-for="(val, key) in srv.headers" :key="key" class="chip mono">
-                {{ key }}: {{ maskMcpHeaderValue(String(key), String(val)) }}
+              <span class="chip mono">
+                {{ srv.authHeaderName || 'Authorization' }}:
+                {{ srv.authScheme ? `${srv.authScheme} ` : '' }}{{
+                  maskMcpHeaderValue(
+                    srv.authHeaderName || 'Authorization',
+                    srv.credentialRef || 'configured',
+                  )
+                }}
               </span>
             </div>
           </div>

@@ -3,15 +3,11 @@ import type { QaDocTypeValue } from '../utils/qaConsole'
 
 export interface QaKnowledgeDocumentItem {
   docId: string
-  projectId: string
-  env: string
   sourceKey: string
   docType: QaDocTypeValue
   version: string | null
-  tags: string[]
-  chunkCount?: number
-  updatedAt?: string
-  createdAt?: string
+  sha256: string
+  chunkCount: number
 }
 
 export interface QaKnowledgeHitItem {
@@ -27,9 +23,9 @@ export interface QaKnowledgeHitItem {
 }
 
 export interface QaKnowledgeSearchResponse {
+  projectId: string
+  degradedMode: 'NONE' | 'LEXICAL_ONLY' | string
   hits: QaKnowledgeHitItem[]
-  degraded?: boolean
-  degradeReason?: string | null
 }
 
 export interface QaDocumentIngestPayload {

@@ -701,6 +701,15 @@ export interface TraceAuditView {
   usage: AuditUsageView
 }
 
+/** GET /api/v1/runs/{runId}/audit 的 data 载荷（RunAuditView）。 */
+export interface RunAuditView {
+  runId: string
+  sessionId: string
+  traceId: string | null
+  llmCalls: LlmCallAuditView[]
+  toolInvocations: ToolInvocationAuditView[]
+}
+
 // ---------------------------------------------------------------- 062：人格库
 
 export type PersonaSource = 'BUILTIN' | 'CUSTOM'

@@ -39,8 +39,8 @@
 | 门禁层 | 验证命令 / 检查项 | 实跑结果 |
 | --- | --- | --- |
 | **H1 · 静态与架构门禁** | `mvn -B spotless:check` + Checkstyle + 阿里 P3C PMD 6.55 + SpotBugs + Find Security Bugs + ArchUnit | **PASS**（0 违规、0 BugInstance） |
-| **H2 · 后端自动化测试** | `mvn -B verify`（XML 汇总口径 `qualityos-*/target/{surefire,failsafe}-reports/TEST-*.xml`） | **PASS**：Surefire **2,734** + Failsafe **15** = **2,749**（0 Failures, 0 Errors, 4 Skipped；较基线 2,747 净增 `EvalApiQuerySecurityTest` +2） |
-| **H2 · 前端自动化测试** | `npm run test`（含 `scripts/qa-console.test.mjs` 9 项回归） | **PASS**：**55 / 55**（0 Fail） |
+| **H2 · 后端自动化测试** | `mvn -B verify`（XML 汇总口径 `qualityos-*/target/{surefire,failsafe}-reports/TEST-*.xml`） | **PASS**：Surefire **2,735** + Failsafe **15** = **2,750**（0 Failures, 0 Errors, 4 Skipped；含 `EvalApiQuerySecurityTest` +2 与 `JpaEvalStoreListRunsTest` +1） |
+| **H2 · 前端自动化测试** | `npm run test`（含 `scripts/qa-console.test.mjs` 10 项回归与 API 契约断言） | **PASS**：**56 / 56**（0 Fail） |
 | **H3 · 前端类型与打包** | `vue-tsc --noEmit && vite build` | **PASS**（0 TS 错误，209 modules 构建至 `qualityos-web/src/main/resources/static/admin/**`，零外部 CDN） |
 | **H4 · 端到端冒烟与契约** | `py -3 examples/quickstart/verify.py qualityos-boot/target/qualityos-boot-0.2.0.jar` | **PASS**：`OpenAPI paths=108`（+2），CLI/Web/Memory/DB 审计全绿；前端全量源码零 `v-html`、零 `eval()`、零 URL Token 透传 |
 | **H5 · 验收留证** | 本验收报告 + 更新 `docs/requirements/qualityos/README.md` | **PASS** |
@@ -56,3 +56,11 @@
 | `TC-Q10-03` | 评测门禁原因翻译、基线 Δ 计算、工作流 JSON 校验与终态判定 | `scripts/qa-console.test.mjs` | PASS |
 | `TC-Q10-04` | 知识库双视图文案完整性与安全约束（零 `v-html` / 零 `eval`） | `scripts/knowledge.test.mjs` + `scripts/qa-console.test.mjs` | PASS |
 | `TC-Q10-05` | 内嵌控制台资源路由、QualityOS favicon 品牌校验与 OpenAPI 108 路径 | `AdminConsoleConfigurationTest` + `verify.py` | PASS |
+| `TC-Q10-06` | `JpaEvalStore.listRuns` 真实 SQLite/JPA 项目隔离、倒序与过滤 | `JpaEvalStoreListRunsTest`（1 test） | PASS |
+
+---
+
+## 4. 独立空白上下文审查修复留痕（14/14 全部闭环）
+- **P0（2 项）**：修正 `evidence.ts` 路径为复数 `/evidences`；`TestEvidenceView` 与 `EvidencePreviewModal` 全面对齐 `mimeType` / `evidenceId` / `caseId` / `buildId`，彻底消除文本预览 `TypeError`。
+- **P1（7 项）**：对齐 `WebhookDeliveryStatus` 6 态与 `WebhookDeliveryView` 真实字段（重放仅对 `DEAD_LETTER`/`FAILED_SANDBOX` 开放）；`AuditPage.vue` 新增按 `runId` 模式并自动读取 `route.query` 下钻；`QaKnowledgePanel` 对齐 `degradedMode === 'LEXICAL_ONLY'` 与 `chunkCount`/`sha256`；`ToolsPage` 对齐 `McpServerView.env` 与脱敏认证头引用；`WorkflowsPage` 续跑与刷新保留活跃轮询；`OperationsPage` 切换作用域清理非活动 Tab 缓存；`SessionsPage` 选择 QA Schema 时无令牌亦走流式契约路径。
+- **P2（5 项）**：`EvidencePreviewModal` / `WorkflowsPage` / `EvalPage` 补齐请求代次与 `ObjectURL` 清理保护；`SessionsPage` 异步提交禁纯图/带图提示；`KnowledgePage` 响应 `refreshTick` 并卸载清理 `setTimeout`；补齐 `JpaEvalStoreListRunsTest` 真实 SQLite 存储测试。

@@ -20,7 +20,6 @@ import {
 import { refreshTick } from '../composables/useRefreshSignal'
 import { pushToast, reportError } from '../composables/useUiFeedback'
 import { t } from '../i18n'
-import { formatDateTime } from '../utils/format'
 import {
   QA_DOC_TYPES,
   inferQaDocTypeFromFilename,
@@ -53,8 +52,7 @@ const searchTag = ref('')
 const searchTopK = ref(5)
 const searching = ref(false)
 const searchHits = ref<QaKnowledgeHitItem[]>([])
-const searchDegraded = ref(false)
-const searchDegradeReason = ref('')
+const searchDegradedMode = ref<'NONE' | 'LEXICAL_ONLY' | string>('NONE')
 const hasSearched = ref(false)
 
 async function loadDocuments(): Promise<void> {
@@ -152,8 +150,7 @@ async function runSearch(): Promise<void> {
       topK: searchTopK.value,
     })
     searchHits.value = Array.isArray(res?.hits) ? res.hits : []
-    searchDegraded.value = Boolean(res?.degraded)
-    searchDegradeReason.value = res?.degradeReason ?? ''
+    searchDegradedMode.value = res?.degradedMode ?? 'NONE'
   } catch (caught) {
     reportError(normalizeError(caught))
   } finally {
@@ -240,8 +237,8 @@ watch(refreshTick, () => {
               <th>{{ t('类型') }}</th>
               <th>sourceKey</th>
               <th>{{ t('版本') }}</th>
-              <th>{{ t('标签') }}</th>
-              <th>{{ t('更新时间') }}</th>
+              <th class="num">{{ t('分块数') }}</th>
+              <th>SHA-256</th>
               <th class="num">{{ t('操作') }}</th>
             </tr>
           </thead>
@@ -250,12 +247,8 @@ watch(refreshTick, () => {
               <td><StatusChip :label="doc.docType" tone="accent" /></td>
               <td class="mono">{{ doc.sourceKey }}</td>
               <td class="mono">{{ doc.version || '—' }}</td>
-              <td>
-                <div class="button-row">
-                  <span v-for="tag in doc.tags || []" :key="tag" class="chip">{{ tag }}</span>
-                </div>
-              </td>
-              <td class="mono">{{ formatDateTime(doc.updatedAt || doc.createdAt) }}</td>
+              <td class="num mono tabular">{{ doc.chunkCount }}</td>
+              <td class="mono">{{ doc.sha256 ? doc.sha256.slice(0, 12) : '—' }}</td>
               <td class="num">
                 <UiButton variant="danger" size="sm" @click="deleteTarget = doc">
                   {{ t('删除') }}
@@ -298,10 +291,9 @@ watch(refreshTick, () => {
           </UiButton>
         </form>
 
-        <div v-if="searchDegraded" class="inline-alert inline-alert--warning">
+        <div v-if="searchDegradedMode === 'LEXICAL_ONLY'" class="inline-alert inline-alert--warning">
           <span>
-            {{ t('当前未配置外部向量模型，已自动降级为本地 BM25 词法检索') }}
-            <template v-if="searchDegradeReason">（{{ searchDegradeReason }}）</template>
+            {{ t('当前未配置外部向量模型，已自动降级为本地 BM25 词法检索（LEXICAL_ONLY）') }}
           </span>
         </div>
 

@@ -2,34 +2,40 @@ import { request, requestBlob } from './client'
 
 export interface TestEvidenceView {
   evidenceId: string
-  runId: string
-  projectId: string
-  env: string
+  artifactId: string
+  runId: string | null
+  buildId: string | null
+  caseId: string | null
   evidenceType: string
-  filename: string
-  contentType: string
+  mimeType: string
   sizeBytes: number
   sha256: string
-  createdAt: string
+  storageBackend: string
+  downloadUrl: string | null
+  createdAt: string | null
+  projectId: string
+  env: string
 }
 
 export function listTestEvidence(filters?: {
   runId?: string
-  evidenceType?: string
+  buildId?: string
+  caseId?: string
   limit?: number
 }): Promise<TestEvidenceView[]> {
   const params = new URLSearchParams()
   if (filters?.runId) params.set('runId', filters.runId)
-  if (filters?.evidenceType) params.set('evidenceType', filters.evidenceType)
+  if (filters?.buildId) params.set('buildId', filters.buildId)
+  if (filters?.caseId) params.set('caseId', filters.caseId)
   if (filters?.limit) params.set('limit', String(filters.limit))
   const qs = params.toString()
-  return request<TestEvidenceView[]>(`/evidence${qs ? `?${qs}` : ''}`, { timeoutMs: 15_000 })
+  return request<TestEvidenceView[]>(`/evidences${qs ? `?${qs}` : ''}`, { timeoutMs: 15_000 })
 }
 
 export function fetchEvidenceContent(
   evidenceId: string,
 ): Promise<{ blob: Blob; contentType: string }> {
-  return requestBlob(`/evidence/${encodeURIComponent(evidenceId)}/content`, 30_000)
+  return requestBlob(`/evidences/${encodeURIComponent(evidenceId)}/content`, 30_000)
 }
 
 export function uploadTestEvidence(
@@ -41,7 +47,7 @@ export function uploadTestEvidence(
   form.append('runId', runId)
   form.append('evidenceType', evidenceType)
   form.append('file', file)
-  return request<TestEvidenceView>('/evidence', {
+  return request<TestEvidenceView>('/evidences', {
     method: 'POST',
     form,
     timeoutMs: 60_000,

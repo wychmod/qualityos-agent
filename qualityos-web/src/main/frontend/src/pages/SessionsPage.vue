@@ -183,6 +183,12 @@ const canSend = computed(
     (messageDraft.value.trim().length > 0 || pendingImages.value.length > 0) &&
     !overLimit.value,
 )
+const canSubmitAsync = computed(
+  () =>
+    canSend.value &&
+    messageDraft.value.trim().length > 0 &&
+    pendingImages.value.length === 0,
+)
 
 const statusLabel = computed(() =>
   currentSession.value?.status === 'archived' ? t('archived · 已归档') : t('active · 活跃'),
@@ -630,7 +636,7 @@ async function sendMessage(): Promise<void> {
   resetLiveProgress()
 
   try {
-    if (bearerToken()) {
+    if (bearerToken() || selectedSchema.value) {
       await streamInteractiveRun(sessionId, content, mediaIds)
       if (liveStatus.value && liveStatus.value !== 'COMPLETED' && liveRunId.value) {
         const status = await getRunStatus(liveRunId.value)
@@ -700,7 +706,7 @@ async function streamInteractiveRun(
 }
 
 async function submitAsyncFromComposer(): Promise<void> {
-  if (!canSend.value || !currentSession.value || submittingAsync.value) return
+  if (!canSubmitAsync.value || !currentSession.value || submittingAsync.value) return
   submittingAsync.value = true
   sendError.value = null
   try {
@@ -1703,7 +1709,12 @@ onMounted(async () => {
                 <button
                   type="button"
                   class="btn btn--secondary"
-                  :disabled="!canSend || submittingAsync"
+                  :disabled="!canSubmitAsync || submittingAsync"
+                  :title="
+                    pendingImages.length > 0
+                      ? t('异步长任务入口暂不支持附带图片，请移除图片或使用流式发送')
+                      : undefined
+                  "
                   @click="submitAsyncFromComposer"
                 >
                   <AppIcon name="clock" size="14" />

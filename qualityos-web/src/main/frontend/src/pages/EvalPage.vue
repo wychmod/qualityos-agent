@@ -124,24 +124,39 @@ async function load(): Promise<void> {
   }
 }
 
+let detailSeq = 0
+let datasetSeq = 0
+
 async function openDatasetDetail(datasetId: string): Promise<void> {
+  const seq = ++datasetSeq
   try {
-    selectedDataset.value = await getEvalDatasetDetail(datasetId)
+    const next = await getEvalDatasetDetail(datasetId)
+    if (seq !== datasetSeq) return
+    selectedDataset.value = next
     datasetDrawerOpen.value = true
   } catch (caught) {
-    reportError(normalizeError(caught))
+    if (seq === datasetSeq) {
+      reportError(normalizeError(caught))
+    }
   }
 }
 
 async function selectRun(evalRunId: string): Promise<void> {
+  const seq = ++detailSeq
   detailLoading.value = true
   try {
-    selectedRun.value = await getEvalRunDetail(evalRunId)
+    const next = await getEvalRunDetail(evalRunId)
+    if (seq !== detailSeq) return
+    selectedRun.value = next
     expandedResultId.value = ''
   } catch (caught) {
-    reportError(normalizeError(caught))
+    if (seq === detailSeq) {
+      reportError(normalizeError(caught))
+    }
   } finally {
-    detailLoading.value = false
+    if (seq === detailSeq) {
+      detailLoading.value = false
+    }
   }
 }
 
@@ -155,6 +170,7 @@ function handleImported(): void {
 }
 
 function handleEvalCompleted(detail: EvalRunDetailView): void {
+  detailSeq += 1
   startDrawerOpen.value = false
   selectedRun.value = detail
   runs.value = [detail.run, ...runs.value.filter((r) => r.evalRunId !== detail.run.evalRunId)]
@@ -165,8 +181,11 @@ onMounted(() => {
 })
 
 watch(refreshTick, () => {
+  detailSeq += 1
+  datasetSeq += 1
   selectedRun.value = null
   selectedDataset.value = null
+  datasetDrawerOpen.value = false
   void load()
 })
 </script>

@@ -1,0 +1,1 @@
+import{m as a,T as t,a_ as f,W as u}from"./index-BNFC4cv5.js";const i=a([]),e=a(!1),r=t(null),s=a(!1);let l=null;async function p(o=!1){if(l)return l;if(!(s.value&&!o))return l=(async()=>{e.value=!0,r.value=null;try{i.value=await f(),s.value=!0}catch(n){r.value=u(n)}finally{e.value=!1,l=null}})(),l}export{r as a,e as b,p as l,i as p};

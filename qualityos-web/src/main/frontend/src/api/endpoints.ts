@@ -21,6 +21,7 @@ import type {
   PreflightAcceptedView,
   PreflightReportView,
   ReplyView,
+  RunAuditView,
   RunInteractionView,
   ScheduleExecution,
   ScheduleView,
@@ -107,14 +108,19 @@ export interface McpServerAdminView {
   name: string
   transport: string
   enabled: boolean
+  command?: string | null
+  endpointSummary?: string | null
+  credentialRef?: string | null
+  authHeaderName?: string | null
+  authScheme?: string | null
+  connectTimeoutMs?: number
+  readTimeoutMs?: number
   source?: string
-  endpointSummary?: string
-  status?: string
-  loadedToolCount?: number
-  loadedToolNames?: string[]
+  createdBy?: string | null
+  createdAt?: string | null
+  updatedAt?: string | null
   projectId?: string
-  targetEnv?: string
-  headers?: Record<string, string>
+  env?: string
 }
 
 export function listMcpServers(): Promise<McpServerAdminView[]> {
@@ -625,4 +631,9 @@ export function listTraceAudit(
     `/audit/traces/${encodeURIComponent(traceId)}${auditQuery(options)}`,
     { timeoutMs: 15_000 },
   )
+}
+
+/** 按 runId 查询该次运行的模型审计与工具审计。 */
+export function listRunAudit(runId: string): Promise<RunAuditView> {
+  return request<RunAuditView>(`${runPath(runId)}/audit`, { timeoutMs: 15_000 })
 }

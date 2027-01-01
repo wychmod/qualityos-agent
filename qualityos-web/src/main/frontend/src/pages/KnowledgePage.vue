@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref, shallowRef, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, reactive, ref, shallowRef, watch } from 'vue'
 import AppIcon from '../components/AppIcon.vue'
 import ConfirmDialog from '../components/ConfirmDialog.vue'
 import EmptyState from '../components/EmptyState.vue'
@@ -21,6 +21,7 @@ import {
   searchKnowledgeBase,
   uploadKnowledgeDocument,
 } from '../api/knowledge'
+import { refreshTick } from '../composables/useRefreshSignal'
 import { openDiagnostics, pushToast, reportError } from '../composables/useUiFeedback'
 import type {
   KnowledgeBaseView,
@@ -129,6 +130,21 @@ onMounted(() => {
   void refreshList()
 })
 
+watch(refreshTick, () => {
+  if (activeTab.value === 'generic') {
+    void refreshAll()
+  }
+})
+
+let rebuildTimer: number | null = null
+
+onBeforeUnmount(() => {
+  if (rebuildTimer !== null) {
+    window.clearTimeout(rebuildTimer)
+    rebuildTimer = null
+  }
+})
+
 // ---------------------------------------------------------------- 新建知识库
 const createOpen = ref(false)
 const createPending = ref(false)
@@ -235,7 +251,11 @@ async function rebuildIndex(): Promise<void> {
     await refreshDetail()
     await refreshList()
     // 构建在服务端异步执行：短暂等待后自动刷新一次；长任务可随时手动刷新。
-    window.setTimeout(() => {
+    if (rebuildTimer !== null) {
+      window.clearTimeout(rebuildTimer)
+    }
+    rebuildTimer = window.setTimeout(() => {
+      rebuildTimer = null
       if (selectedId.value === base.id) {
         void refreshAll()
       }

@@ -133,3 +133,20 @@ test('Q10 新增页面与组件不含 v-html 或不安全动态执行', () => {
     assert.equal(/\beval\s*\(/.test(content), false, `${rel} 不得使用 eval()`)
   }
 })
+
+test('Q10 前后端 API 路径与响应字段契约防回归检查', () => {
+  const evidenceApi = readFileSync(resolve(frontendRoot, 'src/api/evidence.ts'), 'utf8')
+  assert.match(evidenceApi, /\/evidences/, 'evidence.ts 必须使用复数路径 /evidences')
+  assert.equal(evidenceApi.includes("'/evidence'"), false, '禁止单数路径 /evidence')
+  assert.equal(evidenceApi.includes("`/evidence/"), false, '禁止单数路径 /evidence/')
+  assert.match(evidenceApi, /mimeType:\s*string/, 'TestEvidenceView 必须使用后端字段 mimeType')
+
+  const webhookApi = readFileSync(resolve(frontendRoot, 'src/api/webhooks.ts'), 'utf8')
+  assert.match(webhookApi, /FAILED_SANDBOX/, 'Webhook 枚举必须包含 FAILED_SANDBOX')
+  assert.match(webhookApi, /DEAD_LETTER/, 'Webhook 枚举必须包含 DEAD_LETTER')
+  assert.equal(webhookApi.includes("'FAILED'"), false, 'Webhook 枚举不得包含后端不存在的 FAILED')
+  assert.match(webhookApi, /lastHttpStatus/, 'WebhookDeliveryView 必须对齐 lastHttpStatus')
+
+  const qaKbApi = readFileSync(resolve(frontendRoot, 'src/api/qaKnowledge.ts'), 'utf8')
+  assert.match(qaKbApi, /degradedMode/, 'QA 知识库检索响应必须对齐 degradedMode')
+})

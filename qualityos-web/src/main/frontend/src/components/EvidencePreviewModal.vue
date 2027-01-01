@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onBeforeUnmount, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import CopyButton from './CopyButton.vue'
 import UiButton from './UiButton.vue'
 import UiCodeBlock from './UiCodeBlock.vue'
@@ -20,8 +20,42 @@ const loading = ref(false)
 const errorText = ref('')
 const objectUrl = ref('')
 const textContent = ref('')
+const resolvedContentType = ref('')
 const isImage = ref(false)
 const isText = ref(false)
+let loadSeq = 0
+
+function inferExtension(mime: string): string {
+  const lower = mime.toLowerCase()
+  if (lower.includes('png')) return '.png'
+  if (lower.includes('jpeg') || lower.includes('jpg')) return '.jpg'
+  if (lower.includes('webp')) return '.webp'
+  if (lower.includes('json')) return '.json'
+  if (lower.includes('xml')) return '.xml'
+  if (lower.includes('yaml') || lower.includes('yml')) return '.yaml'
+  if (lower.includes('html')) return '.html'
+  if (lower.startsWith('text/')) return '.txt'
+  if (lower.includes('zip')) return '.zip'
+  return ''
+}
+
+const effectiveMime = computed(() =>
+  (props.evidence?.mimeType || resolvedContentType.value || 'application/octet-stream').trim(),
+)
+
+const displayTitle = computed(() => {
+  if (!props.evidence) return t('证据预览')
+  return props.evidence.caseId
+    ? `${props.evidence.caseId} · ${props.evidence.evidenceId}`
+    : props.evidence.evidenceId
+})
+
+const downloadFilename = computed(() => {
+  if (!props.evidence) return 'evidence'
+  return `${props.evidence.evidenceId}${inferExtension(effectiveMime.value)}`
+})
+
+const isJsonText = computed(() => effectiveMime.value.toLowerCase().includes('json'))
 
 function revokeUrl(): void {
   if (objectUrl.value) {
@@ -33,37 +67,61 @@ function revokeUrl(): void {
 watch(
   () => props.evidence,
   async (item) => {
+    const seq = ++loadSeq
     revokeUrl()
     textContent.value = ''
+    resolvedContentType.value = ''
     errorText.value = ''
     isImage.value = false
     isText.value = false
-    if (!item) return
+    if (!item) {
+      loading.value = false
+      return
+    }
 
     loading.value = true
     try {
       const { blob, contentType } = await fetchEvidenceContent(item.evidenceId)
-      objectUrl.value = URL.createObjectURL(blob)
-      if (contentType.startsWith('image/')) {
+      if (seq !== loadSeq || props.evidence?.evidenceId !== item.evidenceId) {
+        return
+      }
+      const mime = (contentType || item.mimeType || '').toLowerCase()
+      resolvedContentType.value = mime
+      const nextUrl = URL.createObjectURL(blob)
+      if (seq !== loadSeq || props.evidence?.evidenceId !== item.evidenceId) {
+        URL.revokeObjectURL(nextUrl)
+        return
+      }
+      objectUrl.value = nextUrl
+      if (mime.startsWith('image/')) {
         isImage.value = true
       } else if (
-        contentType.startsWith('text/') ||
-        contentType.includes('json') ||
-        contentType.includes('xml') ||
-        contentType.includes('yaml')
+        mime.startsWith('text/') ||
+        mime.includes('json') ||
+        mime.includes('xml') ||
+        mime.includes('yaml')
       ) {
+        const text = await blob.text()
+        if (seq !== loadSeq || props.evidence?.evidenceId !== item.evidenceId) {
+          return
+        }
         isText.value = true
-        textContent.value = await blob.text()
+        textContent.value = text
       }
     } catch (caught) {
-      errorText.value = normalizeError(caught).message
+      if (seq === loadSeq) {
+        errorText.value = normalizeError(caught).message
+      }
     } finally {
-      loading.value = false
+      if (seq === loadSeq) {
+        loading.value = false
+      }
     }
   },
 )
 
 onBeforeUnmount(() => {
+  loadSeq += 1
   revokeUrl()
 })
 </script>
@@ -72,8 +130,8 @@ onBeforeUnmount(() => {
   <UiModal
     :open="evidence !== null"
     max-width="860px"
-    :title="evidence ? evidence.filename : t('证据预览')"
-    :subtitle="evidence ? `${evidence.evidenceType} · ${evidence.contentType}` : ''"
+    :title="displayTitle"
+    :subtitle="evidence ? `${evidence.evidenceType} · ${effectiveMime}` : ''"
     @close="emit('close')"
   >
     <div v-if="evidence" class="page-stack">
@@ -89,13 +147,13 @@ onBeforeUnmount(() => {
         <span>{{ errorText }}</span>
       </div>
       <div v-else-if="isImage && objectUrl" class="image-stage">
-        <img :src="objectUrl" :alt="evidence.filename" class="image-stage__img" />
+        <img :src="objectUrl" :alt="displayTitle" class="image-stage__img" />
       </div>
       <UiCodeBlock
         v-else-if="isText"
         :code="textContent"
-        :label="evidence.filename"
-        :format-json="evidence.contentType.includes('json')"
+        :label="downloadFilename"
+        :format-json="isJsonText"
         max-height="460px"
       />
       <div v-else class="inline-alert">
@@ -108,7 +166,7 @@ onBeforeUnmount(() => {
       <a
         v-if="evidence && objectUrl"
         :href="objectUrl"
-        :download="evidence.filename"
+        :download="downloadFilename"
         class="btn btn--primary"
       >
         {{ t('下载原文件') }}

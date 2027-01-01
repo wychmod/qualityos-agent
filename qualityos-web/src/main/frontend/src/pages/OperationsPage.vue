@@ -10,11 +10,12 @@ import EvidencePreviewModal from '../components/EvidencePreviewModal.vue'
 import PageHeader from '../components/PageHeader.vue'
 import StatusChip, { type StatusTone } from '../components/StatusChip.vue'
 import UiButton from '../components/UiButton.vue'
-import UiCodeBlock from '../components/UiCodeBlock.vue'
 import UiSegmented from '../components/UiSegmented.vue'
 import { normalizeError, type ApiError } from '../api/client'
 import { readPanel, type RunPanels } from '../api/operations'
 import {
+  WEBHOOK_DELIVERY_STATUSES,
+  canReplayWebhookStatus,
   listWebhookDeliveries,
   replayWebhookDelivery,
   type WebhookDeliveryView,
@@ -89,7 +90,8 @@ const replaying = ref(false)
 
 function deliveryTone(status: string): StatusTone {
   if (status === 'DELIVERED' || status === 'SUCCEEDED') return 'success'
-  if (status === 'FAILED' || status === 'DEAD_LETTER') return 'failure'
+  if (status === 'DEAD_LETTER' || status === 'FAILED_SANDBOX') return 'failure'
+  if (status === 'DISPATCHING') return 'ai'
   if (status === 'PENDING' || status === 'RETRYING') return 'warning'
   return 'neutral'
 }
@@ -128,7 +130,7 @@ async function confirmReplay(): Promise<void> {
 
 // Tab 3: Test Evidence Archive
 const evidenceRunFilter = ref('')
-const evidenceTypeFilter = ref('')
+const evidenceBuildFilter = ref('')
 const evidences = ref<TestEvidenceView[]>([])
 const evidenceLoading = ref(false)
 const evidenceError = ref<ApiError | null>(null)
@@ -143,7 +145,7 @@ async function loadEvidence(): Promise<void> {
   try {
     const res = await listTestEvidence({
       runId: evidenceRunFilter.value.trim() || undefined,
-      evidenceType: evidenceTypeFilter.value || undefined,
+      buildId: evidenceBuildFilter.value.trim() || undefined,
     })
     evidences.value = Array.isArray(res) ? res : []
   } catch (caught) {
@@ -181,6 +183,16 @@ function formatBytes(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(2)} MiB`
 }
 
+function clearSecondaryTabCaches(): void {
+  webhooks.value = []
+  webhooksError.value = null
+  expandedDeliveryId.value = ''
+  replayTarget.value = null
+  evidences.value = []
+  evidenceError.value = null
+  previewItem.value = null
+}
+
 watch(
   target,
   (value) => {
@@ -190,7 +202,10 @@ watch(
       evidenceRunFilter.value = value
       uploadRunId.value = value
     }
+    clearSecondaryTabCaches()
     refreshRunPanels()
+    if (activeTab.value === 'webhooks') void loadWebhooks()
+    if (activeTab.value === 'evidence') void loadEvidence()
   },
   { immediate: true },
 )
@@ -201,6 +216,7 @@ watch(activeTab, (tab) => {
 })
 
 watch(refreshTick, () => {
+  clearSecondaryTabCaches()
   refreshRunPanels()
   if (activeTab.value === 'webhooks') void loadWebhooks()
   if (activeTab.value === 'evidence') void loadEvidence()
@@ -339,9 +355,7 @@ watch(refreshTick, () => {
           />
           <select v-model="webhookStatusFilter" class="select filter-sm" @change="loadWebhooks">
             <option value="">{{ t('全部状态') }}</option>
-            <option value="DELIVERED">DELIVERED</option>
-            <option value="FAILED">FAILED</option>
-            <option value="PENDING">PENDING</option>
+            <option v-for="st in WEBHOOK_DELIVERY_STATUSES" :key="st" :value="st">{{ st }}</option>
           </select>
           <UiButton variant="secondary" size="sm" :loading="webhooksLoading" @click="loadWebhooks">
             {{ t('查询') }}
@@ -363,10 +377,10 @@ watch(refreshTick, () => {
             <tr>
               <th>deliveryId</th>
               <th>runId</th>
-              <th>{{ t('目标 URL') }}</th>
               <th>{{ t('状态') }}</th>
               <th class="num">HTTP</th>
-              <th class="num">{{ t('重试') }}</th>
+              <th class="num">{{ t('尝试次数') }}</th>
+              <th>{{ t('下次重试 / 更新') }}</th>
               <th class="num">{{ t('操作') }}</th>
             </tr>
           </thead>
@@ -375,10 +389,10 @@ watch(refreshTick, () => {
               <tr>
                 <td class="mono">{{ item.deliveryId }}</td>
                 <td class="mono">{{ item.runId }}</td>
-                <td class="mono truncate url-cell">{{ item.callbackUrl }}</td>
                 <td><StatusChip :label="item.status" :tone="deliveryTone(item.status)" /></td>
-                <td class="num mono tabular">{{ item.httpStatus ?? '—' }}</td>
-                <td class="num mono tabular">{{ item.attemptCount }}</td>
+                <td class="num mono tabular">{{ item.lastHttpStatus ?? '—' }}</td>
+                <td class="num mono tabular">{{ item.attemptCount }} / {{ item.maxAttempts }}</td>
+                <td class="mono">{{ formatDateTime(item.nextRetryAt || item.updatedAt || item.createdAt) }}</td>
                 <td class="num">
                   <div class="button-row button-row--end">
                     <UiButton
@@ -389,9 +403,19 @@ watch(refreshTick, () => {
                           expandedDeliveryId === item.deliveryId ? '' : item.deliveryId
                       "
                     >
-                      {{ t('载荷') }}
+                      {{ t('详情') }}
                     </UiButton>
-                    <UiButton variant="secondary" size="sm" @click="replayTarget = item">
+                    <UiButton
+                      variant="secondary"
+                      size="sm"
+                      :disabled="!canReplayWebhookStatus(item.status)"
+                      :title="
+                        canReplayWebhookStatus(item.status)
+                          ? t('重新触发死信/沙箱拦截投递')
+                          : t('仅 DEAD_LETTER 或 FAILED_SANDBOX 状态支持重放')
+                      "
+                      @click="replayTarget = item"
+                    >
                       {{ t('重放') }}
                     </UiButton>
                   </div>
@@ -402,12 +426,12 @@ watch(refreshTick, () => {
                   <div v-if="item.lastError" class="inline-alert inline-alert--danger">
                     <span>{{ item.lastError }}</span>
                   </div>
-                  <UiCodeBlock
-                    v-if="item.payloadJson"
-                    :code="item.payloadJson"
-                    :label="`Webhook Payload · ${item.deliveryId}`"
-                    :format-json="true"
-                  />
+                  <div class="panel__meta mono">
+                    {{ t('作用域') }}: {{ item.projectId }}/{{ item.env }} ·
+                    {{ t('受理时间') }}: {{ formatDateTime(item.createdAt) }} ·
+                    {{ t('回调头名（脱敏）') }}:
+                    {{ item.headerNames.length > 0 ? item.headerNames.join(', ') : '—' }}
+                  </div>
                 </td>
               </tr>
             </template>
@@ -428,6 +452,13 @@ watch(refreshTick, () => {
             class="input mono filter-sm"
             type="text"
             :placeholder="t('按 runId 筛选')"
+            @change="loadEvidence"
+          />
+          <input
+            v-model="evidenceBuildFilter"
+            class="input mono filter-sm"
+            type="text"
+            :placeholder="t('按 buildId 筛选')"
             @change="loadEvidence"
           />
           <UiButton variant="secondary" size="sm" :loading="evidenceLoading" @click="loadEvidence">
@@ -460,8 +491,8 @@ watch(refreshTick, () => {
           <thead>
             <tr>
               <th>{{ t('类型') }}</th>
-              <th>{{ t('文件名') }}</th>
-              <th>runId</th>
+              <th>evidenceId / MIME</th>
+              <th>runId / buildId</th>
               <th class="num">{{ t('大小') }}</th>
               <th>SHA-256</th>
               <th>{{ t('时间') }}</th>
@@ -471,8 +502,16 @@ watch(refreshTick, () => {
           <tbody>
             <tr v-for="ev in evidences" :key="ev.evidenceId">
               <td><StatusChip :label="ev.evidenceType" tone="info" /></td>
-              <td class="mono">{{ ev.filename }}</td>
-              <td class="mono">{{ ev.runId }}</td>
+              <td class="mono">
+                <div>{{ ev.evidenceId }}</div>
+                <div class="panel__meta">{{ ev.mimeType }}</div>
+              </td>
+              <td class="mono">
+                <div>{{ ev.runId || '—' }}</div>
+                <div v-if="ev.buildId || ev.caseId" class="panel__meta">
+                  {{ [ev.buildId, ev.caseId].filter(Boolean).join(' · ') }}
+                </div>
+              </td>
               <td class="num mono tabular">{{ formatBytes(ev.sizeBytes) }}</td>
               <td>
                 <div class="button-row">
@@ -498,7 +537,14 @@ watch(refreshTick, () => {
     <ConfirmDialog
       :open="replayTarget !== null"
       :title="t('确认重放该 Webhook 投递？')"
-      :description="replayTarget ? t('将原样重发固化载荷至 {url}。', { url: replayTarget.callbackUrl }) : ''"
+      :description="
+        replayTarget
+          ? t('将重新投递记录 {id}（runId: {runId}）。', {
+              id: replayTarget.deliveryId,
+              runId: replayTarget.runId,
+            })
+          : ''
+      "
       :confirm-label="t('确认重放')"
       :pending="replaying"
       @cancel="replayTarget = null"

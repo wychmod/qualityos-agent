@@ -1,18 +1,34 @@
 import { request } from './client'
 
+export const WEBHOOK_DELIVERY_STATUSES = [
+  'PENDING',
+  'DISPATCHING',
+  'RETRYING',
+  'DELIVERED',
+  'DEAD_LETTER',
+  'FAILED_SANDBOX',
+] as const
+
+export type WebhookDeliveryStatusValue = (typeof WEBHOOK_DELIVERY_STATUSES)[number]
+
 export interface WebhookDeliveryView {
   deliveryId: string
   runId: string
-  projectId?: string
-  env?: string
-  callbackUrl: string
+  projectId: string
+  env: string
   status: string
-  httpStatus: number | null
   attemptCount: number
-  payloadJson: string | null
+  maxAttempts: number
+  nextRetryAt: string | null
+  lastHttpStatus: number | null
   lastError: string | null
-  createdAt: string
+  headerNames: string[]
+  createdAt: string | null
   updatedAt: string | null
+}
+
+export function canReplayWebhookStatus(status: string): boolean {
+  return status === 'DEAD_LETTER' || status === 'FAILED_SANDBOX'
 }
 
 export function listWebhookDeliveries(filters?: {

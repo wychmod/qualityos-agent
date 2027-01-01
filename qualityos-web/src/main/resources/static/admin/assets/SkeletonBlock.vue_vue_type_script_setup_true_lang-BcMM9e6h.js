@@ -1,1 +1,0 @@
-import{d as a,q as t,c as s,av as i}from"./index-BtPhR3MG.js";const r=a({__name:"SkeletonBlock",props:{width:{default:"100%"},height:{default:"16px"},radius:{default:"var(--radius-sm)"}},setup(e){return(l,d)=>(t(),s("span",{class:"skeleton","aria-hidden":"true",style:i({width:e.width,height:e.height,borderRadius:e.radius,display:"block"})},null,4))}});export{r as _};
