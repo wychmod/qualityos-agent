@@ -2,7 +2,7 @@
 
 > **全局架构蓝图**：见 [ARCHITECTURE-BLUEPRINT.md](./ARCHITECTURE-BLUEPRINT.md)（已纳入 `qualityos-design` / 原 `test-generator` 能力资产包定位与全栈路线图）。
 >
-> **本总索引是干什么的**：将原 `SableOS`（含上游 041–063 全量增强）改造为 **QualityOS 全栈测开体系的智能体引擎（`qualityos-agent`，以测试与质量保障为主业、兼容普通通用 Agent 并保留 Vue 调试控制台）** 的全部工作，拆分为 **11 份独立、串行有序、带强 Harness 验收门槛的 PRD（`Q01` – `Q11`）**（其中 `Q01`–`Q09` 为后端内核与测开业务闭环，`Q10`–`Q11` 为 Vue 3 调试控制台功能补齐与现代设计系统重构）。每一份 PRD 必须通过其定义的 **H1–H5 Harness 全部验证项**，才能勾选完成并进入下一阶段。
+> **本总索引是干什么的**：将原 `SableOS`（含上游 041–063 全量增强）改造为 **QualityOS 全栈测开体系的智能体引擎（`qualityos-agent`，以测试与质量保障为主业、兼容普通通用 Agent 并保留 Vue 调试控制台）** 的全部工作，拆分为 **12 份独立、串行有序、带强 Harness 验收门槛的 PRD（`Q01` – `Q12`）**（其中 `Q01`–`Q09` 为后端内核与测开业务闭环，`Q10`–`Q11` 为 Vue 3 调试控制台功能补齐与现代设计系统重构，`Q12` 为零依赖 CLI 分发与持续自更新体系）。每一份 PRD 必须通过其定义的 **H1–H5 Harness 全部验证项**，才能勾选完成并进入下一阶段。
 
 ---
 
@@ -32,6 +32,7 @@ flowchart LR
     Q08 --> Q10
     Q09 --> Q10
     Q10 --> Q11["Q11 Vue 控制台视觉重构 (DESIGN.md: Stripe + Linear + Warp)"]
+    Q11 --> Q12["Q12 CLI 零依赖分发与持续自更新 (qos-agent upgrade)"]
 ```
 
 | 序号 | PRD 文档 | 阶段 | 一句话定位 | 前置依赖 | Flyway 迁移 | Spec-Kit 包 | 状态 |
@@ -47,6 +48,7 @@ flowchart LR
 | **Q09** | [Q09-agent-eval-and-mcp-kit.md](./Q09-agent-eval-and-mcp-kit.md) | Phase 3–4 | 在既有 `evals/`（059）基础上扩展 `qualityos-eval` 退化门禁与 14 大测试域（含 `case`/`design`/`git`/`metrics`/`env`）MCP 契约自检器 | Q03, Q04, Q07 | **V31** | [074](../../../specs/074-qa-eval-mcp-kit/) | `[x]` 已交付（[验收报告](../../../specs/074-qa-eval-mcp-kit/acceptance-report.md)） |
 | **Q10** | [Q10-vue-qa-console-features.md](./Q10-vue-qa-console-features.md) | Phase 4 | 将工作流交互、评测中心、测开领域知识库、异步 Webhook/证据及对话 Schema 补齐到 Vue 控制台（含 2 个轻量后端只读接口） | Q05, Q07, Q08, Q09 | 无（复用 V27–V31） | [075](../../../specs/075-vue-qa-console-features/) | `[x]` 已交付（[验收报告](../../../specs/075-vue-qa-console-features/acceptance-report.md)） |
 | **Q11** | [Q11-vue-console-ui-redesign.md](./Q11-vue-console-ui-redesign.md) | Phase 4 | 深度 RE 现有暗黑单主题样式并落地全局 [DESIGN.md](../../../DESIGN.md)（Stripe + Linear + Warp 亮/暗双主题 Design Token 与交互体系） | Q10（可并行设计底座） | 无 | [076](../../../specs/076-vue-console-ui-redesign/) | `[x]` 已交付（[验收报告](../../../specs/076-vue-console-ui-redesign/acceptance-report.md)） |
+| **Q12** | [Q12-cli-distribution-and-self-update.md](./Q12-cli-distribution-and-self-update.md) | Phase 4 | 标准本地 CLI 分发（`qos-agent`/`qos`）、Windows 无锁原子自更新（`upgrade`）、`doctor` 体检、`serve --open`、一键脚本/薄 npm 包与 GitHub Release 自动发版 | Q11 | 无 | [077](../../../specs/077-cli-distribution-and-self-update/) | `[x]` 已交付（[验收报告](../../../specs/077-cli-distribution-and-self-update/acceptance-report.md)） |
 
 ---
 

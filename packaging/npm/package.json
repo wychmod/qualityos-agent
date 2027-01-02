@@ -1,0 +1,28 @@
+{
+  "name": "@qualityos/cli",
+  "version": "0.2.0",
+  "description": "QualityOS QA Agent CLI (qos-agent / qos) thin global launcher with SHA-256 verified auto-update",
+  "type": "module",
+  "license": "Apache-2.0",
+  "bin": {
+    "qos-agent": "bin/qos-agent.mjs",
+    "qos": "bin/qos-agent.mjs"
+  },
+  "files": [
+    "bin/",
+    "lib/",
+    "scripts/",
+    "README.md"
+  ],
+  "scripts": {
+    "postinstall": "node scripts/postinstall.mjs",
+    "test": "node --test test/*.test.mjs"
+  },
+  "engines": {
+    "node": ">=18.0.0"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/wychmod/qualityos-agent.git"
+  }
+}

@@ -2,23 +2,65 @@ package com.qualityos.cli.command;
 
 import com.qualityos.cli.QualityOsRuntime;
 import com.qualityos.core.scheduler.AgentScheduler;
+import java.awt.Desktop;
+import java.net.URI;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import org.springframework.boot.WebApplicationType;
 import org.springframework.boot.builder.SpringApplicationBuilder;
 import org.springframework.context.ConfigurableApplicationContext;
 import picocli.CommandLine.Command;
+import picocli.CommandLine.Option;
 
 /** 与 gateway 共享 Web 上下文，启动 REST、SSE、管理台和定时任务。 */
 @Command(name = "serve", description = "启动 HTTP 服务，供业务系统调用", mixinStandardHelpOptions = true)
 public class ServeCommand implements Runnable {
 
+  @Option(names = "--port", description = "覆盖监听端口（默认 8080）")
+  private Integer port;
+
+  @Option(names = "--host", description = "覆盖监听地址（默认 127.0.0.1）")
+  private String host;
+
+  @Option(names = "--open", description = "服务就绪后自动在默认浏览器打开 /admin/ 控制台")
+  private boolean openBrowser;
+
   @Override
   public void run() {
+    List<String> springArgs = new ArrayList<>(2);
+    if (port != null) {
+      springArgs.add("--server.port=" + port);
+    }
+    if (host != null && !host.isBlank()) {
+      springArgs.add("--server.address=" + host.trim());
+    }
     ConfigurableApplicationContext context =
-        new SpringApplicationBuilder(QualityOsRuntime.class).web(WebApplicationType.SERVLET).run();
+        new SpringApplicationBuilder(QualityOsRuntime.class)
+            .web(WebApplicationType.SERVLET)
+            .run(springArgs.toArray(String[]::new));
     startScheduler(context);
-    System.out.println("Web 服务与定时调度已启动。管理台路径 /admin/，按 Ctrl-C 退出。");
+    String actualHost = context.getEnvironment().getProperty("server.address", "127.0.0.1");
+    String actualPort =
+        context
+            .getEnvironment()
+            .getProperty("local.server.port", String.valueOf(port == null ? 8080 : port));
+    String adminUrl = "http://" + actualHost + ":" + actualPort + "/admin/";
+    System.out.println("Web 服务与定时调度已启动。控制台地址：" + adminUrl + "，按 Ctrl-C 退出。");
+    if (openBrowser) {
+      tryOpenBrowser(adminUrl);
+    }
     keepAlive();
+  }
+
+  private static void tryOpenBrowser(String url) {
+    try {
+      if (Desktop.isDesktopSupported() && Desktop.getDesktop().isSupported(Desktop.Action.BROWSE)) {
+        Desktop.getDesktop().browse(URI.create(url));
+      }
+    } catch (Exception ignored) {
+      // 无桌面环境（SSH / 容器）下静默忽略，地址已打印到控制台。
+    }
   }
 
   /**
